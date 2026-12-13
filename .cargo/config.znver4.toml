@@ -1,0 +1,19 @@
+# AMD Zen 4 (Ryzen 7000 / Z1 Extreme class) release config with PGO.
+#
+# This mirrors the local developer `.cargo/config.toml` (kept znver4 locally)
+# so CI can reproduce the same Zen 4 binary. `__PGO_PROFILE__` is replaced
+# with the absolute profile path by CI and by `tools/build-variant.ps1`.
+
+# C/C++ are compiled by tools/build-variant.ps1 with clang-cl and the same
+# ISA for local builds; CI uses MSVC `/arch:AVX2`, so it needs no specific
+# clang version.
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = [
+    "-C", "target-cpu=znver4",
+    "-C", "profile-use=__PGO_PROFILE__",
+]
+
+[unstable]
+build-std = ["std", "panic_unwind"]

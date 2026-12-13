@@ -1,0 +1,30 @@
+# Intel release config with PGO — any AVX2 CPU (Haswell/Zen 1 and newer).
+#
+# Baseline is `x86-64-v3` (AVX2/FMA/BMI2) plus only features that every AVX2
+# CPU of that era has: `+aes,+pclmulqdq,+adx,+rdrand,+rdseed,+prfchw,
+# +clflushopt`. It is deliberately NOT `+gfni,+vaes,+vpclmulqdq,+sha` (those
+# are Ice Lake / Rocket Lake and newer Intel, and Zen 3+): enabling them
+# globally SIGILLs (`0xC000001D`) on 10th Gen and older Intel or other hosts
+# that lack them, which is the "starts then dies" report. The BCPack texture
+# decoder and the rest reach their wider kernels through
+# `is_x86_feature_detected!` at runtime, so nothing is lost.
+#
+# There is no `-Z tune-cpu`: tuning for Alder Lake on a non-Intel host (Zen)
+# only hurts scheduling and buys no stability.
+#
+# `__PGO_PROFILE__` is replaced with the absolute profile path by CI and by
+# `tools/build-variant.ps1`.
+#
+# C/C++ (libdeflate, Opus, D3D12MemAlloc) go through MSVC `/arch:AVX2`, the
+# same proven path as the generic AVX2 build; do NOT add `-O3`/`/O3`.
+
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+rustflags = [
+    "-C", "target-cpu=x86-64-v3",
+    "-C", "target-feature=+aes,+pclmulqdq,+adx,+rdrand,+rdseed,+prfchw,+clflushopt",
+    "-C", "profile-use=__PGO_PROFILE__",
+]
+
+[unstable]
+build-std = ["std", "panic_unwind"]
