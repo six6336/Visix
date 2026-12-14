@@ -1374,12 +1374,18 @@ pub(crate) fn present(
             let mut state = abi::DlssgState::default();
             // SAFETY: a structure to fill, with the options it reads.
             let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, &options) };
-            let most = if code == abi::RESULT_OK {
-                state.num_frames_to_generate_max.max(1)
-            } else {
-                1
-            };
-            MOST.store(most, Relaxed);
+            // An out-of-VRAM warning still fills the state (8 GB cards near their budget):
+                // taking it as a failure held Skodar at 2x whatever was asked.
+                let filled = code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM;
+                let most = if filled { state.num_frames_to_generate_max.max(1) } else { 1 };
+                tracing::info!(
+                    most,
+                    asked = count,
+                    estimated_vram_mb = state.estimated_vram_usage_in_bytes / (1024 * 1024),
+                    result = abi::result_name(code),
+                    "Streamline frame generation: the driver offers at most {most} generated to each frame"
+                );
+                MOST.store(most, Relaxed);
             options.num_frames_to_generate = count.min(most);
         }
         // SAFETY: filled options for the viewport, on the presenting thread.
@@ -1441,7 +1447,7 @@ pub(crate) fn presented() {
     let viewport = abi::ViewportHandle::new(VIEWPORT);
     // SAFETY: a structure to fill, no options.
     let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, std::ptr::null()) };
-    if code != abi::RESULT_OK {
+    if code != abi::RESULT_OK && code != abi::RESULT_WARN_OUT_OF_VRAM {
         return;
     }
     SHOWN.store(state.num_frames_actually_presented, Relaxed);
