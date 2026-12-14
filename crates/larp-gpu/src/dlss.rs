@@ -352,6 +352,21 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
+
+/// `LARP_UPSCALER_AUTO_EXPOSURE=1`: DLSS and Ray Reconstruction find the
+/// exposure themselves where the title asks (or gives no exposure texture).
+/// Off by default: the upscaler's auto exposure made the picture dim and
+/// brighten at night; the title's own exposure is used (from larp-dilih 1.3).
+/// Read once, at the first dispatch.
+pub(crate) fn upscaler_auto_exposure() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_UPSCALER_AUTO_EXPOSURE")
+            .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
+        tracing::info!(on, "upscaler auto exposure (LARP_UPSCALER_AUTO_EXPOSURE): off by default; the title's exposure is used");
+        on
+    })
+}
 /// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: the preset requested by default.
 const PRESET_M: u32 = 13;
 
@@ -1769,7 +1784,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let (feature, old) = {
             let mut slot = ctx.feature.lock().unwrap_or_else(|e| e.into_inner());
             // With no exposure texture the feature finds the exposure.
-            let auto_exposure = ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none();
+            let auto_exposure = upscaler_auto_exposure() && (ctx.flags & FFX_AUTO_EXPOSURE != 0 || exposure.is_none());
             let fits = slot.as_ref().is_some_and(|f| {
                 f.output == upscale
                     && render[0] <= f.render[0]
