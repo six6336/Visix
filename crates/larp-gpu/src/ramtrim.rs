@@ -76,7 +76,10 @@ pub(crate) fn poke() {
     if !STARTED.swap(true, Ordering::AcqRel) {
         let _ = std::thread::Builder::new()
             .name("larp-ramtrim".into())
-            .spawn(worker_loop);
+            .spawn(|| {
+                crate::cpuclass::prefer_efficiency();
+                worker_loop()
+            });
     }
     if let Ok(mut pending) = pair.0.try_lock() {
         *pending = true;

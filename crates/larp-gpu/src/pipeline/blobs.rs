@@ -1231,6 +1231,7 @@ fn send(job: Job) -> bool {
         for i in 0..count {
             let (sender, jobs) = channel();
             let worker = std::thread::Builder::new().name(format!("larp-pipeline-blobs-{i}")).spawn(move || {
+                crate::cpuclass::prefer_efficiency();
                 // Below the title's threads and ours that it waits for.
                 // SAFETY: a plain call on our own thread.
                 unsafe {
