@@ -1320,6 +1320,7 @@ fn listed() {
     }
     HOLD.store(true, Ordering::Relaxed);
     let spawned = std::thread::Builder::new().name("larp-pipelines-listed".into()).spawn(|| {
+        crate::cpuclass::prefer_efficiency();
         let began = Instant::now();
         let bytes = super::created::container_bytes();
         let mut stored = super::created::ListedShaders::new(&bytes);

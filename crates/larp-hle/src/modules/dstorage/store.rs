@@ -235,6 +235,7 @@ pub(crate) fn open(dir: PathBuf) {
     let started = std::thread::Builder::new()
         .name("dstorage store".into())
         .spawn(move || {
+            larp_gpu::cpuclass::prefer_efficiency();
             let Some(store) = STORE.get() else { return };
             match load(store, &dir) {
                 Ok(files) => {
