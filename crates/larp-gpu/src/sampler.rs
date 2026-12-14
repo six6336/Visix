@@ -29,7 +29,12 @@ struct Fields {
 impl Fields {
     fn host(&self) -> D3D12_SAMPLER_DESC {
         let linear = |f: u32| u32::from(f == 1 || f == 3);
-        let aniso = self.mag >= 2 || self.min >= 2;
+        // CreateSamplerX encodes point sampling as ANISO_POINT on both
+        // axes. At 1x this is one point tap; D3D12's anisotropic filter
+        // would blend neighbouring texels and force linear mip filtering
+        // (from Legend, 7f2938b).
+        let point_1x = self.mag == 2 && self.min == 2 && self.anisotropy == 1;
+        let aniso = !point_1x && (self.mag >= 2 || self.min >= 2);
         // The console compares when the instruction says so, with the
         // sampler's function; the host needs a comparison sampler for that.
         // A sampler given a real test (less ... greater-or-equal) is one;
@@ -54,7 +59,7 @@ impl Fields {
             AddressW: D3D12_TEXTURE_ADDRESS_MODE(self.address[2] as i32),
             MipLODBias: self.bias,
             MaxAnisotropy: if aniso {
-                self.anisotropy.clamp(1, 16)
+                self.anisotropy.clamp(1, 16).max(anisotropy_floor())
             } else {
                 1
             },
@@ -69,6 +74,20 @@ impl Fields {
             },
         }
     }
+}
+
+/// The least anisotropy a sampler the title already made anisotropic gets
+/// (`LARP_ANISOTROPY`, 1 to 16; default 16, `1` or `off` keeps the title's
+/// own ratio). Only samplers that are anisotropic already are raised: point
+/// and bilinear ones, and 1x ANISO_POINT, are left as they are. Sharper
+/// roads and ground at a slant for a small cost (GhostX, larp-more-better).
+fn anisotropy_floor() -> u32 {
+    static FLOOR: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *FLOOR.get_or_init(|| match std::env::var("LARP_ANISOTROPY") {
+        Ok(v) if v.trim().eq_ignore_ascii_case("off") => 1,
+        Ok(v) => v.trim().parse::<u32>().map_or(16, |n| n.clamp(1, 16)),
+        Err(_) => 16,
+    })
 }
 
 /// The host's level bias for the console description's two, its LOD bias
@@ -128,6 +147,20 @@ mod tests {
         assert_eq!(console(&described(0.0, 0.0)).MipLODBias, 0.0);
         assert_eq!(console(&described(0.5, 0.0)).MipLODBias, 0.5);
         assert_eq!(console(&described(0.5, -1.5)).MipLODBias, -1.0);
+    }
+
+    #[test]
+    fn one_tap_aniso_point_stays_a_point_sampler() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        let mut words = [0u32; 27];
+        words[1..5].copy_from_slice(&[2, 2, 1, 0]);
+        words[10] = 12.0_f32.to_bits();
+        words[13] = 1;
+        let desc = console(&words);
+        assert_eq!(desc.Filter, D3D12_FILTER_MIN_MAG_MIP_POINT);
+        assert_eq!(desc.MaxAnisotropy, 1);
+        words[13] = 4;
+        assert_eq!(console(&words).Filter, D3D12_FILTER_ANISOTROPIC);
     }
 
     #[test]
