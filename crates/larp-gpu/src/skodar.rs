@@ -499,7 +499,9 @@ pub(crate) fn device_made(device: &ID3D12Device) -> Option<ID3D12CommandQueue> {
         None
     };
     // SAFETY: the native device.
+    crate::mfg::try_unlock_loaded_providers();
     let code = unsafe { (sl.set_d3d_device)(device.as_raw()) };
+    crate::mfg::try_unlock_loaded_providers();
     if code != abi::RESULT_OK {
         return fail(format!(
             "slSetD3DDevice failed: {} ({code})",
@@ -692,7 +694,7 @@ pub fn offered() -> Result<u32, String> {
     if FUNCTIONS.get().is_none() {
         return Err("Streamline did not start".into());
     }
-    Ok(MOST.load(Relaxed).max(1))
+    Ok(crate::mfg::effective_max_generated(MOST.load(Relaxed).max(1)).clamp(1, 5))
 }
 
 // Reflex, for `crate::reflex` while Streamline is in: Streamline's
@@ -1386,7 +1388,7 @@ pub(crate) fn present(
                     "Streamline frame generation: the driver offers at most {most} generated to each frame"
                 );
                 MOST.store(most, Relaxed);
-            options.num_frames_to_generate = count.min(most);
+            options.num_frames_to_generate = count.min(crate::mfg::effective_max_generated(most));
         }
         // SAFETY: filled options for the viewport, on the presenting thread.
         let code = unsafe { (functions.dlssg_set_options)(&viewport, &options) };
@@ -1498,7 +1500,7 @@ pub fn shown_each() -> u32 {
 pub(crate) fn generating() -> u32 {
     let given = given();
     if given.on {
-        given.count.min(MOST.load(Relaxed))
+        given.count.min(crate::mfg::effective_max_generated(MOST.load(Relaxed).max(1)).clamp(1, 5))
     } else {
         0
     }
