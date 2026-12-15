@@ -7,7 +7,7 @@
 //! (in the queue before a worker takes the request; from the title's
 //! Submit to the status entry it polls), the queue's depth, the staging
 //! refusals and the decoded-result store's counts. A release build keeps
-//! the same calls, which do nothing.
+//! the same calls, which do nothing; its waits are in [`super::waits`].
 
 /// Where a worker's time goes while it runs a request.
 #[derive(Clone, Copy)]
@@ -47,13 +47,19 @@ pub(super) use off::*;
 mod off {
     use super::{Phase, Served};
 
-    /// When a request or status entry was submitted (nothing kept).
+    use std::time::{Duration, Instant};
+
+    /// When a request or status entry was submitted.
     #[derive(Clone, Copy)]
-    pub(crate) struct Stamp;
+    pub(crate) struct Stamp(Instant);
 
     impl Stamp {
         pub(crate) fn now() -> Stamp {
-            Stamp
+            Stamp(Instant::now())
+        }
+
+        pub(crate) fn elapsed(self) -> Duration {
+            self.0.elapsed()
         }
     }
 
@@ -84,6 +90,10 @@ mod on {
     impl Stamp {
         pub(crate) fn now() -> Stamp {
             Stamp(Instant::now())
+        }
+
+        pub(crate) fn elapsed(self) -> std::time::Duration {
+            self.0.elapsed()
         }
     }
 

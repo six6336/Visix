@@ -36,6 +36,7 @@ use larp_gpu::mips::Destination;
 
 mod destinations;
 mod stats;
+mod waits;
 mod store;
 
 use stats::{Phase, Served, Stamp};
@@ -657,15 +658,32 @@ fn depth_now() -> (usize, usize) {
         .fold((0, 0), |(w, r), l| (w + l.reads.len(), r + l.running.len()))
 }
 
+/// Whether the workers run at normal priority: `LARP_DSTORAGE_PRIORITY`,
+/// `below` or `0` for below normal as before. Below the title's threads they
+/// do not get to run while those fill the processor, and the map comes late
+/// (Vodka a6ec222, MiniXS#501).
+fn normal_priority(asked: Option<&str>) -> bool {
+    !asked.map(str::trim).is_some_and(|v| ["0", "below", "off"].iter().any(|s| v.eq_ignore_ascii_case(s)))
+}
+
 /// A worker: runs the next read of the most deserving queue.
 fn work(scheduler: &'static Scheduler) {
     #[cfg(windows)]
-    // SAFETY: pseudo-handle is valid for the current thread; keep decompression below title threads.
-    unsafe {
-        windows_sys::Win32::System::Threading::SetThreadPriority(
-            windows_sys::Win32::System::Threading::GetCurrentThread(),
-            windows_sys::Win32::System::Threading::THREAD_PRIORITY_BELOW_NORMAL,
-        );
+    {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_NORMAL,
+        };
+        static NORMAL: OnceLock<bool> = OnceLock::new();
+        let normal = *NORMAL.get_or_init(|| {
+            let normal = normal_priority(std::env::var("LARP_DSTORAGE_PRIORITY").ok().as_deref());
+            tracing::info!(normal, "dstorage: workers' priority (LARP_DSTORAGE_PRIORITY)");
+            normal
+        });
+        let priority = if normal { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL };
+        // SAFETY: the pseudo-handle is valid for the current thread.
+        if unsafe { SetThreadPriority(GetCurrentThread(), priority) } == 0 {
+            tracing::warn!(priority, error = %std::io::Error::last_os_error(), "dstorage: setting a worker's priority failed");
+        }
     }
     let mut lanes = scheduler.lock();
     loop {
@@ -675,6 +693,7 @@ fn work(scheduler: &'static Scheduler) {
         };
         drop(lanes);
         stats::started(job.queued);
+        waits::queue(job.queued.elapsed());
         let result = execute(&job.request, job.into.as_ref());
         // Release source staging budget before synchronous mip landing so another
         // queued read can enter staging without waiting on GPU upload scheduling.
@@ -894,6 +913,7 @@ impl Lane {
                 .entry()
                 .store(first.unwrap_or(S_OK), Ordering::Release);
             stats::status_written(status.submitted);
+            waits::status(status.submitted.elapsed());
         }
     }
 }
@@ -1841,6 +1861,12 @@ mod queue_tests {
         assert!(!destination_in_flight(at, 32));
         release(a);
         release(b);
+    }
+
+    #[test]
+    fn workers_run_at_normal_priority_unless_asked_below() {
+        assert!(normal_priority(None) && normal_priority(Some("1")) && normal_priority(Some("normal")));
+        assert!(!normal_priority(Some("0 ")) && !normal_priority(Some("Below")));
     }
 
     #[test]
