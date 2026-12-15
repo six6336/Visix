@@ -452,7 +452,7 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
                 "; the streamed textures' heaps: {blocks} of {} MB, {spare} of them empty and kept (the oldest for {} s; \
                  at most {} MB of empty heaps at a look since the last line, under a ceiling of {} MB now), {} MB in \
                  heaps of one texture",
-                mb(crate::texheap::BLOCK),
+                mb(crate::texheap::block()),
                 oldest / 1000,
                 mb(most),
                 mb(ceiling),

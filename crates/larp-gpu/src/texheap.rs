@@ -50,7 +50,7 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 use windows::core::{HRESULT, IUnknown, Interface};
 
 unsafe extern "C" {
-    fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, heaps: *mut *mut c_void) -> HRESULT;
+    fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, track: i32, heaps: *mut *mut c_void) -> HRESULT;
     fn larp_d3d12ma_texture(
         heaps: *mut c_void,
         device: *mut c_void,
@@ -69,11 +69,71 @@ unsafe extern "C" {
     fn larp_d3d12ma_empty_bytes(heaps: *mut c_void) -> u64;
     fn larp_d3d12ma_oldest_empty_ms(heaps: *mut c_void) -> u64;
     fn larp_d3d12ma_keep_empty(heaps: *mut c_void, max_bytes: u64);
+    fn larp_d3d12ma_where(heaps: *mut c_void, texture: *mut c_void, heap: *mut u64, taken: *mut u64, size: *mut u64);
+    fn larp_d3d12ma_sparse(heaps: *mut c_void, most: u64, sparse: *mut u64, cap: u64, count: *mut u64, free: *mut u64);
+    fn larp_d3d12ma_relocate(
+        heaps: *mut c_void,
+        device: *mut c_void,
+        old: *mut c_void,
+        state: i32,
+        texture: *mut *mut c_void,
+        bytes: *mut u64,
+    ) -> HRESULT;
 }
 
 /// The size of a heap of the pools': textures of up to this are cut from
 /// such heaps (the allocator's own default size for its heaps).
 pub(crate) const BLOCK: u64 = 64 << 20;
+
+/// The same on a card under [`SMALL_CARD`]: a heap goes back to the card only
+/// once empty, so smaller heaps leave less of a full card in half-used ones.
+pub(crate) const SMALL_CARD_BLOCK: u64 = 32 << 20;
+pub(crate) const TINY_CARD_BLOCK: u64 = 16 << 20;
+const SMALL_CARD: u64 = 10 << 30;
+const TINY_CARD: u64 = 7 << 30;
+
+pub(crate) fn block_for(dedicated: u64) -> u64 {
+    match dedicated {
+        0 => BLOCK,
+        d if d < TINY_CARD => TINY_CARD_BLOCK,
+        d if d < SMALL_CARD => SMALL_CARD_BLOCK,
+        _ => BLOCK,
+    }
+}
+
+/// Whether textures are moved out of half-used heaps on such a card.
+pub(crate) fn compacting_card(dedicated: u64) -> bool {
+    dedicated != 0 && dedicated < SMALL_CARD
+}
+
+pub(crate) fn card_vram() -> Option<u64> {
+    crate::host::host_if_initialized().map(|h| h.adapter_memory()).filter(|&v| v > 0)
+}
+
+/// `LARP_TEXHEAP_COMPACT=0` leaves every texture where it was placed.
+fn compaction_asked() -> bool {
+    std::env::var("LARP_TEXHEAP_COMPACT").map_or(true, |v| v.trim() != "0")
+}
+
+/// `LARP_TEXHEAP_BLOCK_MB` (16, 32 or 64) over the card's own heap size.
+fn block_asked() -> Option<u64> {
+    let mb: u64 = std::env::var("LARP_TEXHEAP_BLOCK_MB").ok()?.trim().parse().ok()?;
+    matches!(mb, 16 | 32 | 64).then_some(mb << 20)
+}
+
+pub(crate) fn compacting() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    card_vram().is_some_and(|dedicated| *ON.get_or_init(|| compacting_card(dedicated) && compaction_asked()))
+}
+
+static CHOSEN: AtomicU64 = AtomicU64::new(BLOCK);
+
+pub(crate) fn block() -> u64 {
+    CHOSEN.load(Ordering::Relaxed)
+}
 
 extern "C" fn check_growth(bytes: u64) -> i32 {
     i32::from(crate::cardmem::may_grow(bytes))
@@ -101,7 +161,7 @@ mod tests {
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_11_0, &mut device)?;
             let device = device.expect("WARP D3D12 device");
             let mut heaps = std::ptr::null_mut();
-            larp_d3d12ma_create(device.as_raw(), adapter.as_raw(), BLOCK, &mut heaps).ok()?;
+            larp_d3d12ma_create(device.as_raw(), adapter.as_raw(), BLOCK, 0, &mut heaps).ok()?;
             let desc = D3D12_RESOURCE_DESC {
                 Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                 Width: 512, Height: 512, DepthOrArraySize: 1, MipLevels: 1,
@@ -165,8 +225,12 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                 (|| -> windows::core::Result<Allocator> {
                     let adapter: IDXGIAdapter = CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))?
                         .EnumAdapterByLuid(host.device.GetAdapterLuid())?;
+                    let dedicated = adapter.GetDesc().map_or(0, |d| d.DedicatedVideoMemory as u64);
+                    let block = block_asked().unwrap_or_else(|| block_for(dedicated));
+                    CHOSEN.store(block, Ordering::Relaxed);
+                    let track = i32::from(compacting_card(host.adapter_memory()) && compaction_asked());
                     let mut allocator = std::ptr::null_mut();
-                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), BLOCK, &mut allocator).ok()?;
+                    larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, track, &mut allocator).ok()?;
                     Ok(Allocator(allocator))
                 })()
             };
@@ -175,7 +239,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     tracing::info!(
                         "placed textures: host textures cut from D3D12 Memory Allocator's heaps of {} MB in the \
                          layer's pools, a heap made while the card's budget allows",
-                        BLOCK >> 20
+                        block() >> 20
                     );
                     Some(allocator)
                 }
@@ -395,7 +459,7 @@ pub(crate) fn govern(lower: bool) -> (u64, u64) {
     for heap in &to_raise {
         crate::residency::set_heap(&host.device, heap, crate::residency::Priority::Normal);
     }
-    (lowered, lowered * BLOCK)
+    (lowered, lowered * block())
 }
 
 /// The bytes of the heaps on the card and, of them, those in pieces taken
@@ -467,6 +531,80 @@ pub(crate) fn empty_since_line() -> Option<[u64; 3]> {
     ])
 }
 
+pub(crate) fn heap_of(texture: &ID3D12Resource) -> Option<u64> {
+    if !compacting() {
+        return None;
+    }
+    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let (mut heap, mut taken, mut size) = (0u64, 0u64, 0u64);
+    unsafe { larp_d3d12ma_where(allocator.0, texture.as_raw(), &mut heap, &mut taken, &mut size) };
+    (heap != 0).then_some(heap)
+}
+
+pub(crate) fn sparse(most_milli: u64, cap: usize) -> Option<(Vec<u64>, u64)> {
+    if !compacting() {
+        return None;
+    }
+    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let mut heaps = vec![0u64; cap];
+    let (mut count, mut free) = (0u64, 0u64);
+    unsafe { larp_d3d12ma_sparse(allocator.0, most_milli, heaps.as_mut_ptr(), cap as u64, &mut count, &mut free) };
+    heaps.truncate(count as usize);
+    Some((heaps, free))
+}
+
+pub(crate) fn relocate(host: &crate::host::Host, old: &ID3D12Resource) -> Option<(ID3D12Resource, u64)> {
+    use windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COPY_DEST;
+    if !compacting() {
+        return None;
+    }
+    let allocator = ALLOCATOR.get()?.as_ref()?;
+    let mut texture = std::ptr::null_mut();
+    let mut bytes = 0u64;
+    let made = unsafe {
+        larp_d3d12ma_relocate(
+            allocator.0,
+            host.device.as_raw(),
+            old.as_raw(),
+            D3D12_RESOURCE_STATE_COPY_DEST.0,
+            &mut texture,
+            &mut bytes,
+        )
+    };
+    if made.is_err() || texture.is_null() {
+        return None;
+    }
+    crate::made::at("texture moved to a fuller heap", bytes);
+    Some((unsafe { ID3D12Resource::from_raw(texture) }, bytes))
+}
+
+static COMPACT_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn compaction_hysteresis(heaps: u64, taken: u64, block: u64, over_target: bool) -> bool {
+    let next = compaction_step(COMPACT_ACTIVE.load(Ordering::Relaxed), heaps, taken, block, over_target);
+    COMPACT_ACTIVE.store(next, Ordering::Relaxed);
+    next
+}
+
+pub(crate) fn compaction_cool_down() {
+    COMPACT_ACTIVE.store(false, Ordering::Relaxed);
+}
+
+fn compaction_step(active: bool, heaps: u64, taken: u64, block: u64, over_target: bool) -> bool {
+    if block == 0 || heaps == 0 {
+        return false;
+    }
+    let free = heaps.saturating_sub(taken);
+    if active {
+        free >= block * COMPACT_STOP_BLOCKS && (over_target || free * 8 >= heaps)
+    } else {
+        free >= block * COMPACT_SLACK_BLOCKS && (over_target || free * 5 >= heaps)
+    }
+}
+
+const COMPACT_SLACK_BLOCKS: u64 = 3;
+const COMPACT_STOP_BLOCKS: u64 = 2;
+
 #[cfg(test)]
 mod heat_tests {
     use super::{LAST_USED, NO_SLOT, TOUCHED, touch, touch_at};
@@ -487,5 +625,388 @@ mod heat_tests {
         touch(slot);
         assert_eq!(TOUCHED.replace(NO_SLOT), slot);
         assert_eq!(LAST_USED[slot as usize].load(Relaxed), crate::frame::current());
+    }
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+
+    const B: u64 = 32 << 20;
+
+    #[test]
+    fn hysteresis_enters_at_a_fifth_and_three_heaps_and_leaves_under_an_eighth_or_two_heaps() {
+        let cases: [(bool, u64, u64, bool, bool); 14] = [
+            (false, 20 * B, 20 * B, false, false),
+            (false, 20 * B, 19 * B, false, false),
+            (false, 15 * B, 12 * B, false, true),
+            (false, 16 * B, 13 * B, false, false),
+            (false, 15 * B, 13 * B, false, false),
+            (false, 37 * B, 16 * B, false, true),
+            (false, 40 * B, 37 * B, false, false),
+            (false, 40 * B, 37 * B, true, true),
+            (false, 40 * B, 38 * B, true, false),
+            (true, 16 * B, 14 * B, false, true),
+            (true, 17 * B, 15 * B, false, false),
+            (true, 40 * B, 38 * B, true, true),
+            (true, 40 * B, 39 * B, true, false),
+            (true, 40 * B, 35 * B, false, true),
+        ];
+        for (i, (active, heaps, taken, over, want)) in cases.into_iter().enumerate() {
+            assert_eq!(compaction_step(active, heaps, taken, B, over), want, "case {i}");
+        }
+        assert!(!compaction_step(false, 0, 0, B, true));
+        assert!(!compaction_step(true, 10 * B, 0, 0, true));
+    }
+
+    #[test]
+    fn the_stateful_hysteresis_holds_between_the_bars_and_cools_down() {
+        compaction_cool_down();
+        assert!(!compaction_hysteresis(16 * B, 14 * B, B, false));
+        assert!(compaction_hysteresis(15 * B, 12 * B, B, false));
+        assert!(compaction_hysteresis(16 * B, 14 * B, B, false));
+        compaction_cool_down();
+        assert!(!compaction_hysteresis(16 * B, 14 * B, B, false));
+        assert!(compaction_hysteresis(15 * B, 12 * B, B, false));
+        assert!(!compaction_hysteresis(17 * B, 15 * B, B, false));
+        assert!(!compaction_hysteresis(16 * B, 14 * B, B, false));
+        compaction_cool_down();
+    }
+
+    #[test]
+    fn only_a_card_under_ten_gib_tracks_pieces_and_compacts() {
+        assert!(!compacting_card(0));
+        assert!(!compacting_card(32 << 30));
+        assert!(!compacting_card(16 << 30));
+        assert!(!compacting_card(10 << 30));
+        assert!(compacting_card((10 << 30) - 1));
+        assert!(compacting_card(8 << 30));
+        assert!(compacting_card(6 << 30));
+        for dedicated in [0, 6 << 30, 8 << 30, (10 << 30) - 1, 10 << 30, 16 << 30, 32 << 30] {
+            assert_eq!(compacting_card(dedicated), block_for(dedicated) < BLOCK, "{dedicated}");
+        }
+    }
+
+    #[test]
+    fn heap_size_steps_down_at_ten_and_seven_gib() {
+        assert_eq!(block_for(0), BLOCK);
+        assert_eq!(block_for(32 << 30), BLOCK);
+        assert_eq!(block_for(10 << 30), BLOCK);
+        assert_eq!(block_for((10 << 30) - 1), SMALL_CARD_BLOCK);
+        assert_eq!(block_for(8 << 30), SMALL_CARD_BLOCK);
+        assert_eq!(block_for(7 << 30), SMALL_CARD_BLOCK);
+        assert_eq!(block_for((7 << 30) - 1), TINY_CARD_BLOCK);
+        assert_eq!(block_for(6 << 30), TINY_CARD_BLOCK);
+        assert_eq!(block_for(1), TINY_CARD_BLOCK);
+        assert_eq!((BLOCK, SMALL_CARD_BLOCK, TINY_CARD_BLOCK), (64 << 20, 32 << 20, 16 << 20));
+        assert_eq!(SMALL_CARD_BLOCK % (64 << 10), 0);
+        assert_eq!(TINY_CARD_BLOCK % (64 << 10), 0);
+    }
+}
+
+#[cfg(test)]
+mod relocate_tests {
+    use super::*;
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC};
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    const SIDE: u32 = 1024;
+
+    fn side_desc() -> D3D12_RESOURCE_DESC {
+        D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(SIDE),
+            Height: SIDE,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        }
+    }
+
+    fn buffer(host: &crate::host::Host, kind: D3D12_HEAP_TYPE, len: u64, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: len,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut made: Option<ID3D12Resource> = None;
+        unsafe {
+            host.device
+                .CreateCommittedResource(
+                    &D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() },
+                    D3D12_HEAP_FLAG_NONE,
+                    &desc,
+                    state,
+                    None,
+                    &mut made,
+                )
+                .expect("CreateCommittedResource");
+        }
+        made.expect("buffer")
+    }
+
+    fn mapped(buffer: &ID3D12Resource) -> *mut u8 {
+        let mut at = std::ptr::null_mut();
+        unsafe { buffer.Map(0, None, Some(&mut at)) }.expect("Map");
+        at.cast()
+    }
+
+    fn footprint(host: &crate::host::Host, texture: &ID3D12Resource) -> (D3D12_PLACED_SUBRESOURCE_FOOTPRINT, u64) {
+        let mut row = D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default();
+        let mut total = 0u64;
+        unsafe {
+            host.device.GetCopyableFootprints(&texture.GetDesc(), 0, 1, 0, Some(&mut row), None, None, Some(&mut total));
+        }
+        (row, total)
+    }
+
+    fn placed(buffer: &ID3D12Resource, row: D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> D3D12_TEXTURE_COPY_LOCATION {
+        D3D12_TEXTURE_COPY_LOCATION {
+            pResource: unsafe { std::mem::transmute_copy(buffer) },
+            Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: row },
+        }
+    }
+
+    fn whole(texture: &ID3D12Resource) -> D3D12_TEXTURE_COPY_LOCATION {
+        D3D12_TEXTURE_COPY_LOCATION {
+            pResource: unsafe { std::mem::transmute_copy(texture) },
+            Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+            Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+        }
+    }
+
+    fn on_own_queue(host: &crate::host::Host, record: impl FnOnce(&ID3D12GraphicsCommandList)) {
+        unsafe {
+            let allocator: ID3D12CommandAllocator =
+                host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("CreateCommandAllocator");
+            let list: ID3D12GraphicsCommandList = host
+                .device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None::<&ID3D12PipelineState>)
+                .expect("CreateCommandList");
+            record(&list);
+            list.Close().expect("close");
+            let queue: ID3D12CommandQueue = host
+                .device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() })
+                .expect("CreateCommandQueue");
+            queue.ExecuteCommandLists(&[Some(list.cast().expect("cast"))]);
+            let done: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("CreateFence");
+            queue.Signal(&done, 1).expect("Signal");
+            let event = CreateEventW(None, false, false, None).expect("CreateEventW");
+            done.SetEventOnCompletion(1, event).expect("SetEventOnCompletion");
+            let waited = WaitForSingleObject(event, 10_000);
+            let _ = CloseHandle(event);
+            assert_eq!(waited, WAIT_OBJECT_0, "the queue never finished");
+            host.device.GetDeviceRemovedReason().expect("device removed");
+        }
+    }
+
+    fn rows_of(at: *const u8, row: D3D12_PLACED_SUBRESOURCE_FOOTPRINT) -> Vec<u8> {
+        let tight = SIDE as usize * 4;
+        let pitch = row.Footprint.RowPitch as usize;
+        (0..SIDE as usize)
+            .flat_map(|y| unsafe { std::slice::from_raw_parts(at.add(row.Offset as usize + y * pitch), tight) }.to_vec())
+            .collect()
+    }
+
+    fn fill(host: &crate::host::Host, texture: &ID3D12Resource, pattern: &[u8]) {
+        let (row, total) = footprint(host, texture);
+        let upload = buffer(host, D3D12_HEAP_TYPE_UPLOAD, total, D3D12_RESOURCE_STATE_GENERIC_READ);
+        let at = mapped(&upload);
+        let (tight, pitch) = (SIDE as usize * 4, row.Footprint.RowPitch as usize);
+        for (y, line) in pattern.chunks_exact(tight).enumerate() {
+            unsafe { std::ptr::copy_nonoverlapping(line.as_ptr(), at.add(row.Offset as usize + y * pitch), tight) };
+        }
+        unsafe { upload.Unmap(0, None) };
+        on_own_queue(host, |l| unsafe {
+            l.CopyTextureRegion(&whole(texture), 0, 0, 0, &placed(&upload, row), None);
+            l.ResourceBarrier(&[crate::host::transition(
+                texture,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            )]);
+        });
+    }
+
+    fn copied_and_read(host: &crate::host::Host, from: &ID3D12Resource, into: &ID3D12Resource) -> Vec<u8> {
+        let (row, total) = footprint(host, into);
+        let readback = buffer(host, D3D12_HEAP_TYPE_READBACK, total, D3D12_RESOURCE_STATE_COPY_DEST);
+        on_own_queue(host, |l| unsafe {
+            l.CopyResource(into, from);
+            l.ResourceBarrier(&[crate::host::transition(
+                into,
+                D3D12_RESOURCE_STATE_COPY_DEST,
+                D3D12_RESOURCE_STATE_COPY_SOURCE,
+            )]);
+            l.CopyTextureRegion(&placed(&readback, row), 0, 0, 0, &whole(into), None);
+        });
+        let bytes = rows_of(mapped(&readback), row);
+        unsafe { readback.Unmap(0, None) };
+        bytes
+    }
+
+    struct Own(*mut c_void);
+
+    impl Own {
+        fn new(host: &crate::host::Host, block: u64) -> Self {
+            let adapter: IDXGIAdapter = unsafe {
+                CreateDXGIFactory2::<IDXGIFactory4>(DXGI_CREATE_FACTORY_FLAGS(0))
+                    .and_then(|f| f.EnumAdapterByLuid(host.device.GetAdapterLuid()))
+            }
+            .expect("the host's adapter");
+            let mut heaps = std::ptr::null_mut();
+            unsafe { larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, 1, &mut heaps) }.ok().expect("an allocator");
+            Self(heaps)
+        }
+
+        fn place(&self, host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC) -> ID3D12Resource {
+            self.placed(host, desc).0
+        }
+
+        fn placed(&self, host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC) -> (ID3D12Resource, u32) {
+            extern "C" fn grow(_: u64) -> i32 {
+                1
+            }
+            let (mut texture, mut bytes, mut how, mut saved) = (std::ptr::null_mut(), 0u64, 0u32, 0u64);
+            let (mut heap, mut pool) = (std::ptr::null_mut(), 0u32);
+            unsafe {
+                larp_d3d12ma_texture(self.0, host.device.as_raw(), desc, D3D12_RESOURCE_STATE_COPY_DEST.0, grow,
+                    &mut texture, &mut bytes, &mut how, &mut saved, &mut heap, &mut pool)
+            }
+            .ok()
+            .expect("a placed texture");
+            assert_eq!(how & 3, 0, "pooled, within the budget");
+            (unsafe { ID3D12Resource::from_raw(texture) }, how)
+        }
+
+        fn heap_of(&self, texture: &ID3D12Resource) -> u64 {
+            let (mut heap, mut taken, mut size) = (0u64, 0u64, 0u64);
+            unsafe { larp_d3d12ma_where(self.0, texture.as_raw(), &mut heap, &mut taken, &mut size) };
+            assert_ne!(heap, 0, "a tracked piece");
+            heap
+        }
+
+        fn blocks(&self) -> [u64; 3] {
+            let (mut count, mut bytes, mut spare) = (0u64, 0u64, 0u64);
+            unsafe { larp_d3d12ma_blocks(self.0, &mut count, &mut bytes, &mut spare) };
+            [count, bytes, spare]
+        }
+
+        fn card_bytes(&self) -> u64 {
+            let (mut all, mut taken) = (0u64, 0u64);
+            unsafe { larp_d3d12ma_bytes(self.0, &mut all, &mut taken) };
+            all
+        }
+
+        fn relocate(&self, host: &crate::host::Host, old: &ID3D12Resource) -> ID3D12Resource {
+            self.try_relocate(host, old).expect("a piece in a fuller heap")
+        }
+
+        fn try_relocate(&self, host: &crate::host::Host, old: &ID3D12Resource) -> windows::core::Result<ID3D12Resource> {
+            let (mut texture, mut bytes) = (std::ptr::null_mut(), 0u64);
+            unsafe {
+                larp_d3d12ma_relocate(self.0, host.device.as_raw(), old.as_raw(), D3D12_RESOURCE_STATE_COPY_DEST.0,
+                    &mut texture, &mut bytes)
+            }
+            .ok()?;
+            assert!(bytes > 0 && !texture.is_null());
+            Ok(unsafe { ID3D12Resource::from_raw(texture) })
+        }
+
+        fn two_heaps(&self, host: &crate::host::Host, desc: &D3D12_RESOURCE_DESC) -> (Vec<ID3D12Resource>, ID3D12Resource, u64, u64) {
+            let mut ours: Vec<(ID3D12Resource, u64)> = Vec::new();
+            let (lone, sparse_heap) = loop {
+                let made = self.place(host, desc);
+                let heap = self.heap_of(&made);
+                if self.blocks()[0] == 2 {
+                    break (made, heap);
+                }
+                ours.push((made, heap));
+                assert!(ours.len() < 8192, "a second heap was never made");
+            };
+            assert!(ours.len() >= 3, "a heap holds at least three textures");
+            let dense_heap = ours[0].1;
+            assert!(ours.iter().all(|&(_, heap)| heap == dense_heap), "the first heap fills before the second is made");
+            assert_ne!(dense_heap, sparse_heap);
+            drop(ours.pop());
+            (ours.into_iter().map(|(t, _)| t).collect(), lone, dense_heap, sparse_heap)
+        }
+
+        fn sparse(&self) -> Vec<u64> {
+            let mut heaps = vec![0u64; 64];
+            let (mut count, mut free) = (0u64, 0u64);
+            unsafe { larp_d3d12ma_sparse(self.0, 500, heaps.as_mut_ptr(), 64, &mut count, &mut free) };
+            heaps.truncate(count as usize);
+            heaps
+        }
+    }
+
+    #[test]
+    #[ignore = "requires D3D12"]
+    fn d3d12_texheap_relocate_preserves_pixels_and_frees_sparse_block() {
+        larp_core::logging::init();
+        let host = crate::host::host().expect("a D3D12 device");
+        let own = Own::new(host, TINY_CARD_BLOCK);
+        let desc = side_desc();
+        assert_eq!(own.blocks(), [0, 0, 0], "an allocator of the test's own");
+        let (ours, lone, dense_heap, sparse_heap) = own.two_heaps(host, &desc);
+        assert_eq!(own.blocks(), [2, 2 * TINY_CARD_BLOCK, 0]);
+        assert_eq!(own.sparse(), vec![sparse_heap], "the lone texture's heap is the one sparse heap");
+
+        let pattern: Vec<u8> = (0..SIDE as usize * SIDE as usize * 4).map(|i| (i as u8).wrapping_mul(29).wrapping_add(7)).collect();
+        fill(host, &lone, &pattern);
+
+        let moved = own.relocate(host, &lone);
+        assert_eq!(own.heap_of(&moved), dense_heap, "moved into the dense heap, never the one it leaves");
+        assert_eq!(copied_and_read(host, &lone, &moved), pattern, "every pixel survives the move");
+
+        drop(lone);
+        assert_eq!(own.blocks(), [2, 2 * TINY_CARD_BLOCK, 1], "the sparse heap is empty and kept");
+        assert!(own.sparse().is_empty(), "an empty heap is never a sparse one to move from");
+        let card = own.card_bytes();
+        unsafe { larp_d3d12ma_keep_empty(own.0, 0) };
+        assert_eq!(own.blocks(), [1, TINY_CARD_BLOCK, 0], "the empty heap goes back to the driver");
+        assert_eq!(own.card_bytes(), card - TINY_CARD_BLOCK, "its memory leaves the card");
+        drop((moved, ours));
+        unsafe { larp_d3d12ma_keep_empty(own.0, 0) };
+        assert_eq!(own.blocks(), [0, 0, 0]);
+        assert_eq!(own.card_bytes(), 0);
+    }
+
+    #[test]
+    #[ignore = "requires D3D12"]
+    fn d3d12_texheap_relocates_a_4k_placed_texture_and_refuses_with_nowhere_denser() {
+        larp_core::logging::init();
+        let host = crate::host::host().expect("a D3D12 device");
+        let small = D3D12_RESOURCE_DESC { Width: 32, Height: 32, ..side_desc() };
+
+        let own = Own::new(host, TINY_CARD_BLOCK);
+        let (first, how) = own.placed(host, &small);
+        assert_ne!(how & 4, 0, "placed on 4 KiB");
+        let before = (own.blocks(), own.card_bytes());
+        assert!(own.try_relocate(host, &first).is_err(), "no other heap to move into");
+        assert_eq!((own.blocks(), own.card_bytes()), before, "a refused move makes and frees nothing");
+        drop(first);
+
+        let own = Own::new(host, TINY_CARD_BLOCK);
+        let (ours, lone, dense_heap, sparse_heap) = own.two_heaps(host, &small);
+        assert_eq!(own.sparse(), vec![sparse_heap]);
+        let moved = own.relocate(host, &lone);
+        assert_eq!(own.heap_of(&moved), dense_heap, "a 4 KiB texture moves into its own pool's denser heap");
+        drop(lone);
+        assert_eq!(own.blocks(), [2, 2 * TINY_CARD_BLOCK, 1]);
+        unsafe { larp_d3d12ma_keep_empty(own.0, 0) };
+        assert_eq!(own.blocks(), [1, TINY_CARD_BLOCK, 0], "the 4 KiB pool's sparse heap is released");
+        drop((moved, ours));
     }
 }

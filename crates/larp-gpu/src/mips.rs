@@ -226,7 +226,7 @@
 //! store; levels detiled again that differ from what filled the found
 //! texture (`LARP_KEPT_CHECK`); no budget reported for the card.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
@@ -1443,7 +1443,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             store.release(name, &hosted);
             return;
         }
-        exchange(handle, r, c.first, shape.clone(), hosted.clone(), Vec::new());
+        exchange(handle, r.key, c.first, shape.clone(), hosted.clone(), Vec::new());
         if let (Some(old_name), Some((_, _, old))) = (r.shown_name, &r.shown) {
             store.release(old_name, old);
         }
@@ -1514,7 +1514,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             }
         }
     }
-    exchange(handle, r, c.first, shape.clone(), hosted.clone(), ops);
+    exchange(handle, r.key, c.first, shape.clone(), hosted.clone(), ops);
     let hashes = kept_check().then(|| Arc::new(hashes));
     let indexed = match c.name {
         Some(name) if whole => store.enter(name, r.key, &hosted, hashes.clone()).then_some(name),
@@ -1534,11 +1534,11 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
 /// behind the handle's entry until the drain that takes these ops has
 /// sent them (`crate::texevents::handle_shows`, `handle_sent`): that drain
 /// finds it waiting, as the registry has it before the ops are queued.
-fn exchange(handle: u64, r: &Record, first: u32, shape: Arc<Shape>, hosted: Arc<Hosted>, mut ops: Vec<Op>) {
+fn exchange(handle: u64, key: [u32; 14], first: u32, shape: Arc<Shape>, hosted: Arc<Hosted>, mut ops: Vec<Op>) {
     ops.push(Op::Shows { handle, hosted: hosted.clone() });
     add(EXCHANGED, 1);
     let mut queued = OPS.lock().unwrap_or_else(|e| e.into_inner());
-    crate::texevents::handle_shows(handle, r.key, first, shape, hosted);
+    crate::texevents::handle_shows(handle, key, first, shape, hosted);
     queued.extend(ops);
 }
 
@@ -1731,10 +1731,31 @@ impl Store {
         }
     }
 
+    /// The kept textures `which` names leave the store (counted).
+    fn drop_where(&mut self, frame: u64, which: impl Fn(&Stored) -> bool) -> Vec<Stored> {
+        let picked: Vec<u64> = self
+            .kept
+            .iter()
+            .filter(|(_, name)| self.by_name.get(name).is_some_and(&which))
+            .map(|(&since, _)| since)
+            .collect();
+        picked
+            .into_iter()
+            .filter_map(|since| {
+                let name = self.kept.remove(&since)?;
+                self.take_named(frame, name)
+            })
+            .collect()
+    }
+
     /// The least recently kept texture leaves the store (counted): its
     /// bytes, none with nothing kept.
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
         let (_, name) = self.kept.pop_first()?;
+        self.take_named(frame, name).map(|s| s.bytes)
+    }
+
+    fn take_named(&mut self, frame: u64, name: Name) -> Option<Stored> {
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going.push_back((crate::host::started(), frame, s.bytes));
@@ -1742,7 +1763,7 @@ impl Store {
         add(DROPPED_BYTES, s.bytes);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
-        Some(s.bytes)
+        Some(s)
     }
 }
 
@@ -1860,7 +1881,435 @@ pub(crate) fn kept_bytes() -> u64 {
 /// (`Host::mips_send`).
 pub(crate) fn submission() {
     with_mips(|m| m.store.trim());
+    if crate::texheap::compacting() && COMPACT_LOOKS.fetch_add(1, Relaxed) % COMPACT_EVERY == 0 {
+        compaction_line();
+        compact_soon();
+    }
 }
+
+static COMPACT_DUE: Mutex<bool> = Mutex::new(false);
+static COMPACT_TOLD: std::sync::Condvar = std::sync::Condvar::new();
+
+fn compact_soon() {
+    static THREAD: std::sync::Once = std::sync::Once::new();
+    THREAD.call_once(|| {
+        let spawned = std::thread::Builder::new().name("larp-mip-compaction".into()).spawn(|| {
+            loop {
+                {
+                    let mut due = COMPACT_DUE.lock().unwrap_or_else(|e| e.into_inner());
+                    while !*due {
+                        due = COMPACT_TOLD.wait(due).unwrap_or_else(|e| e.into_inner());
+                    }
+                    *due = false;
+                }
+                compact_look();
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!(error = %e, "kept mip levels: no thread for the heaps' compaction; none is done");
+        }
+    });
+    *COMPACT_DUE.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    COMPACT_TOLD.notify_one();
+}
+
+const COMPACT_MOST_BYTES: u64 = 32 << 20;
+const COMPACT_MOST_TEXTURES: usize = 48;
+const COMPACT_HEAPS: usize = 64;
+const SPARSE_MILLI: u64 = 500;
+const COMPACT_EVERY: u64 = 24;
+const COMPACT_MOST_REFUSED: u32 = 4;
+const COMPACT_HEAP_COOLDOWN: u64 = 120;
+
+static COMPACT_LOOKS: AtomicU64 = AtomicU64::new(0);
+static COMPACTED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+fn single_plane_subresources(desc: &D3D12_RESOURCE_DESC) -> Option<u32> {
+    use windows::Win32::Graphics::Dxgi::Common::*;
+    const PLANES: [DXGI_FORMAT; 13] = [
+        DXGI_FORMAT_R32G8X24_TYPELESS,
+        DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+        DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+        DXGI_FORMAT_X32_TYPELESS_G8X24_UINT,
+        DXGI_FORMAT_R24G8_TYPELESS,
+        DXGI_FORMAT_D24_UNORM_S8_UINT,
+        DXGI_FORMAT_R24_UNORM_X8_TYPELESS,
+        DXGI_FORMAT_X24_TYPELESS_G8_UINT,
+        DXGI_FORMAT_NV12,
+        DXGI_FORMAT_P010,
+        DXGI_FORMAT_P016,
+        DXGI_FORMAT_420_OPAQUE,
+        DXGI_FORMAT_NV11,
+    ];
+    if PLANES.contains(&desc.Format) || desc.SampleDesc.Count != 1 {
+        return None;
+    }
+    let slices = if desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D { 1 } else { u32::from(desc.DepthOrArraySize) };
+    Some(u32::from(desc.MipLevels) * slices)
+}
+
+struct Group {
+    rank: usize,
+    hosted: Arc<Hosted>,
+    name: Option<Name>,
+    handles: Vec<u64>,
+}
+
+#[derive(Default)]
+struct CompactLook {
+    moved: usize,
+    bytes: u64,
+    refused: u32,
+}
+
+impl CompactLook {
+    fn done(&self) -> bool {
+        self.moved >= COMPACT_MOST_TEXTURES || self.bytes >= COMPACT_MOST_BYTES || self.refused >= COMPACT_MOST_REFUSED
+    }
+
+    fn cooling(cooled: &HashMap<u64, u64>, heap: u64, now: u64) -> bool {
+        heap != 0 && cooled.get(&heap).is_some_and(|&until| until > now)
+    }
+
+    fn refuse(&mut self, cooled: &mut HashMap<u64, u64>, heap: u64, now: u64) {
+        self.refused += 1;
+        COMPACTED[3].fetch_add(1, Relaxed);
+        if heap != 0 {
+            cooled.insert(heap, now.saturating_add(COMPACT_HEAP_COOLDOWN));
+        }
+    }
+
+    fn futile(&self) -> bool {
+        self.moved == 0 && self.refused > 0
+    }
+}
+
+fn compact_look() {
+    static COOLDOWN: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> = std::sync::LazyLock::new(Default::default);
+    let Some(host) = crate::host::host_if_initialized() else { return };
+    let Some(sparse) = sparse_heaps() else { return };
+    let (order, dropped) = with_mips(|m| compact(m, &sparse));
+    drop(dropped);
+    if order.is_empty() {
+        return;
+    }
+    let now = crate::host::started();
+    let mut cooled = COOLDOWN.lock().unwrap_or_else(|e| e.into_inner());
+    cooled.retain(|_, &mut until| until > now);
+    let mut look = CompactLook::default();
+    let mut placed = Vec::new();
+    for g in order {
+        if look.done() {
+            break;
+        }
+        let heap = g.hosted.heap();
+        if CompactLook::cooling(&cooled, heap, now) {
+            continue;
+        }
+        let Some(old) = g.hosted.made() else { continue };
+        let Some(count) = single_plane_subresources(g.hosted.desc()) else { continue };
+        let Some((texture, size)) = crate::texheap::relocate(host, old) else {
+            look.refuse(&mut cooled, heap, now);
+            continue;
+        };
+        let new = g.hosted.moved(texture, size);
+        look.moved += 1;
+        look.bytes += size;
+        placed.push((g, new, count, size));
+    }
+    drop(cooled);
+    if look.futile() {
+        crate::texheap::compaction_cool_down();
+    }
+    if placed.is_empty() {
+        return;
+    }
+    let (moved, bytes, owners) = with_mips(|m| {
+        let (mut moved, mut bytes) = (0u64, 0u64);
+        let mut owners = Vec::with_capacity(placed.len());
+        for (g, new, count, size) in placed {
+            if still_movable(m, &g) {
+                relocate_shown(m, &g, &new, count);
+                moved += 1;
+                bytes += size;
+            }
+            owners.push((g, new));
+        }
+        (moved, bytes, owners)
+    });
+    drop(owners);
+    COMPACTED[0].fetch_add(moved, Relaxed);
+    COMPACTED[1].fetch_add(bytes, Relaxed);
+}
+
+fn relocate_shown(m: &mut Mips, g: &Group, new: &Arc<Hosted>, count: u32) {
+    let mut ops = vec![Op::Copy { from: g.hosted.clone(), into: new.clone(), subresources: (0..count).map(|i| (i, i)).collect() }];
+    for &handle in &g.handles {
+        let Ok(r) = record_in(&mut m.slots, handle) else { continue };
+        let Some((first, shape, _)) = r.shown.clone() else { continue };
+        if let Some(l) = r.loaded.as_mut() {
+            l.relocating(g.hosted.clone());
+        }
+        exchange(handle, r.key, first, shape.clone(), new.clone(), std::mem::take(&mut ops));
+        r.shown = Some((first, shape, new.clone()));
+    }
+    if let Some(s) = g.name.and_then(|name| m.store.by_name.get_mut(&name))
+        && Arc::ptr_eq(&s.hosted, &g.hosted)
+    {
+        s.hosted = new.clone();
+    }
+}
+
+fn still_movable(m: &mut Mips, g: &Group) -> bool {
+    let all_show = g.handles.iter().all(|&handle| {
+        record_in(&mut m.slots, handle).is_ok_and(|r| {
+            r.shown.as_ref().is_some_and(|(_, _, h)| Arc::ptr_eq(h, &g.hosted)) && movable(r, &g.hosted)
+        })
+    });
+    all_show && users_all_shown(&m.store, g)
+}
+
+fn movable(r: &Record, hosted: &Hosted) -> bool {
+    movable_parts(
+        !r.changes.is_empty(),
+        hosted.settled(),
+        r.loaded.as_deref().map(|l| (l.objects, l.unsent.is_some(), l.sent && l.relocated_from.is_none())),
+    )
+}
+
+fn movable_parts(changing: bool, settled: bool, loaded: Option<(u32, bool, bool)>) -> bool {
+    !changing && settled && loaded.is_none_or(|(objects, unsent, sent)| objects == 0 && !unsent && sent)
+}
+
+fn users_all_shown(store: &Store, g: &Group) -> bool {
+    match g.name {
+        Some(name) => store
+            .by_name
+            .get(&name)
+            .is_some_and(|s| Arc::ptr_eq(&s.hosted, &g.hosted) && s.users as usize == g.handles.len()),
+        None => g.handles.len() == 1,
+    }
+}
+
+fn sparse_heaps() -> Option<Vec<u64>> {
+    if !crate::texheap::compacting() {
+        return None;
+    }
+    let (Some([_, pooled, all, _]), Some([_, taken_all])) = (crate::texheap::blocks(), crate::texheap::bytes()) else {
+        return None;
+    };
+    let taken = taken_all.saturating_sub(all.saturating_sub(pooled));
+    let over_target = crate::cardmem::figures().is_some_and(|f| f.used > f.target());
+    if !crate::texheap::compaction_hysteresis(pooled, taken, crate::texheap::block(), over_target) {
+        return None;
+    }
+    let (sparse, free) = crate::texheap::sparse(SPARSE_MILLI, COMPACT_HEAPS)?;
+    (!sparse.is_empty() && free != 0).then_some(sparse)
+}
+
+fn compact(m: &mut Mips, sparse: &[u64]) -> (Vec<Group>, Vec<Stored>) {
+    let rank = |heap: u64| sparse.iter().position(|&h| h == heap);
+    let dropped = m.store.drop_where(crate::frame::current(), |s| rank(s.hosted.heap()).is_some());
+    COMPACTED[2].fetch_add(dropped.len() as u64, Relaxed);
+    (shown_in(m, rank), dropped)
+}
+
+fn shown_in(m: &Mips, rank: impl Fn(u64) -> Option<usize>) -> Vec<Group> {
+    let mut groups: HashMap<*const Hosted, Group> = HashMap::new();
+    let mut blocked: HashSet<*const Hosted> = HashSet::new();
+    for (index, slot) in m.slots.iter().enumerate() {
+        let Some(r) = slot.record.as_ref() else { continue };
+        let Some((_, _, hosted)) = r.shown.as_ref() else { continue };
+        let Some(at) = rank(hosted.heap()) else { continue };
+        let key = Arc::as_ptr(hosted);
+        if !movable(r, hosted) {
+            blocked.insert(key);
+            continue;
+        }
+        groups
+            .entry(key)
+            .or_insert_with(|| Group { rank: at, hosted: hosted.clone(), name: r.shown_name, handles: Vec::new() })
+            .handles
+            .push(handle_of(index as u32, slot.generation));
+    }
+    let mut order: Vec<Group> = groups
+        .into_iter()
+        .filter(|(key, g)| !blocked.contains(key) && users_all_shown(&m.store, g))
+        .map(|(_, g)| g)
+        .collect();
+    order.sort_by_key(|g| g.rank);
+    order
+}
+
+pub(crate) fn compacted() -> [u64; 4] {
+    std::array::from_fn(|i| COMPACTED[i].load(Relaxed))
+}
+
+fn compaction_line() {
+    if !crate::texheap::compacting() {
+        return;
+    }
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let t = last.get_or_insert_with(std::time::Instant::now);
+        if t.elapsed() < std::time::Duration::from_secs(30) {
+            return;
+        }
+        *t = std::time::Instant::now();
+    }
+    let [moved, moved_bytes, dropped, refused] = compacted();
+    if moved + dropped + refused == 0 {
+        return;
+    }
+    tracing::info!(
+        moved,
+        moved_mb = moved_bytes >> 20,
+        kept_dropped = dropped,
+        refused,
+        "texture heaps' compaction since the start: textures moved out of sparse heaps, kept ones dropped there, moves \
+         refused for room"
+    );
+}
+
+#[cfg(test)]
+mod compaction_tests {
+    use super::*;
+    use windows::Win32::Graphics::Dxgi::Common::*;
+
+    fn desc(format: DXGI_FORMAT, samples: u32, dimension: D3D12_RESOURCE_DIMENSION, depth: u16, levels: u16) -> D3D12_RESOURCE_DESC {
+        D3D12_RESOURCE_DESC {
+            Dimension: dimension,
+            Width: 256,
+            Height: 256,
+            DepthOrArraySize: depth,
+            MipLevels: levels,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: samples, Quality: 0 },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn several_plane_and_multisampled_textures_are_never_moved() {
+        let d2 = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        for format in [
+            DXGI_FORMAT_D24_UNORM_S8_UINT,
+            DXGI_FORMAT_R24G8_TYPELESS,
+            DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+            DXGI_FORMAT_R32G8X24_TYPELESS,
+            DXGI_FORMAT_NV12,
+            DXGI_FORMAT_P010,
+        ] {
+            assert_eq!(single_plane_subresources(&desc(format, 1, d2, 1, 1)), None, "{format:?}");
+        }
+        assert_eq!(single_plane_subresources(&desc(DXGI_FORMAT_R8G8B8A8_UNORM, 4, d2, 1, 1)), None);
+        assert_eq!(single_plane_subresources(&desc(DXGI_FORMAT_BC7_UNORM, 2, d2, 1, 1)), None);
+        assert_eq!(single_plane_subresources(&desc(DXGI_FORMAT_BC7_UNORM, 1, d2, 6, 9)), Some(54));
+        assert_eq!(single_plane_subresources(&desc(DXGI_FORMAT_R8G8B8A8_UNORM, 1, D3D12_RESOURCE_DIMENSION_TEXTURE3D, 32, 6)), Some(6));
+        assert_eq!(single_plane_subresources(&desc(DXGI_FORMAT_D32_FLOAT, 1, d2, 1, 1)), Some(1));
+    }
+
+    #[test]
+    fn a_texture_a_layer_object_holds_or_a_change_is_on_is_never_moved() {
+        assert!(movable_parts(false, true, None));
+        assert!(movable_parts(false, true, Some((0, false, true))));
+        assert!(!movable_parts(false, true, Some((1, false, true))));
+        assert!(!movable_parts(false, true, Some((3, false, true))));
+        assert!(!movable_parts(false, true, Some((0, true, true))));
+        assert!(!movable_parts(false, true, Some((0, false, false))));
+        assert!(!movable_parts(true, true, None));
+        assert!(!movable_parts(false, false, None));
+    }
+
+    #[test]
+    fn a_relocated_loaded_handle_reads_its_old_texture_until_the_copy_is_sent() {
+        let old = Hosted::for_test(1);
+        let new = Hosted::for_test(2);
+        let mut l = Loading { field: false, told: false, objects: 0, row_prefix: None, unsent: None, sent: true, relocated_from: None };
+        assert!(Arc::ptr_eq(&l.card_source(&old).unwrap(), &old));
+        l.relocating(old.clone());
+        assert!(Arc::ptr_eq(&l.card_source(&new).unwrap(), &old), "queued relocation");
+        let third = Hosted::for_test(3);
+        l.relocating(new.clone());
+        assert!(Arc::ptr_eq(&l.card_source(&third).unwrap(), &old), "a second exchange before the send keeps the readable one");
+        assert!(!movable_parts(false, true, Some((l.objects, l.unsent.is_some(), l.sent && l.relocated_from.is_none()))));
+        assert!(Arc::ptr_eq(&l.card_source(&new).unwrap(), &old), "WDDM-deferred send");
+        let released = l.mark_sent().expect("the old texture is handed back once sent");
+        assert!(Arc::ptr_eq(&released, &old));
+        assert!(Arc::ptr_eq(&l.card_source(&new).unwrap(), &new));
+        assert!(movable_parts(false, true, Some((l.objects, l.unsent.is_some(), l.sent && l.relocated_from.is_none()))));
+        l.sent = false;
+        assert!(l.card_source(&new).is_none());
+    }
+
+    #[test]
+    fn a_look_ends_after_four_refusals_and_each_refused_heap_cools_down() {
+        let mut cooled = HashMap::new();
+        let mut look = CompactLook::default();
+        let now = 1_000;
+        for heap in 1..=COMPACT_MOST_REFUSED as u64 {
+            assert!(!look.done(), "refusal {heap}");
+            assert!(!CompactLook::cooling(&cooled, heap, now));
+            look.refuse(&mut cooled, heap, now);
+        }
+        assert!(look.done());
+        assert!(look.futile());
+        assert_eq!(cooled.len(), COMPACT_MOST_REFUSED as usize);
+        assert!(CompactLook::cooling(&cooled, 1, now + COMPACT_HEAP_COOLDOWN - 1));
+        assert!(!CompactLook::cooling(&cooled, 1, now + COMPACT_HEAP_COOLDOWN));
+        assert!(!CompactLook::cooling(&cooled, 9, now));
+        look.refuse(&mut cooled, 0, now);
+        assert!(!CompactLook::cooling(&cooled, 0, now));
+        assert_eq!(cooled.len(), COMPACT_MOST_REFUSED as usize);
+
+        let moved = CompactLook { moved: 1, bytes: 0, refused: COMPACT_MOST_REFUSED };
+        assert!(moved.done() && !moved.futile());
+        assert!(CompactLook { moved: COMPACT_MOST_TEXTURES, ..Default::default() }.done());
+        assert!(CompactLook { bytes: COMPACT_MOST_BYTES, ..Default::default() }.done());
+        assert!(!CompactLook { moved: COMPACT_MOST_TEXTURES - 1, bytes: COMPACT_MOST_BYTES - 1, refused: COMPACT_MOST_REFUSED - 1 }.done());
+    }
+
+    fn stored(store: &mut Store, name: Name, heap: u64, users: u32, bytes: u64) -> Arc<Hosted> {
+        let hosted = Hosted::for_test(heap);
+        store.tick += 1;
+        let since = if users == 0 { store.tick } else { 0 };
+        store.by_name.insert(name, Stored { hosted: hosted.clone(), key: [0; 14], users, since, bytes, hashes: None });
+        if users == 0 {
+            store.kept.insert(since, name);
+            store.kept_bytes += bytes;
+        }
+        hosted
+    }
+
+    #[test]
+    fn kept_textures_in_sparse_heaps_are_dropped_and_shown_ones_stay_for_the_copy() {
+        let mut store = Store::default();
+        let n = |path| Name { path, index: 0, first: 0 };
+        stored(&mut store, n(1), 7, 0, 1 << 20);
+        stored(&mut store, n(2), 8, 0, 2 << 20);
+        let shown = stored(&mut store, n(3), 7, 2, 0);
+        stored(&mut store, n(4), 7, 0, 4 << 20);
+        let dropped = store.drop_where(0, |s| s.hosted.heap() == 7);
+        assert_eq!(dropped.len(), 2);
+        assert!(!store.by_name.contains_key(&n(1)));
+        assert!(!store.by_name.contains_key(&n(4)));
+        assert!(store.by_name.contains_key(&n(2)));
+        assert!(Arc::ptr_eq(&store.by_name[&n(3)].hosted, &shown));
+        assert_eq!(store.kept.values().copied().collect::<Vec<_>>(), vec![n(2)]);
+        assert_eq!(store.kept_bytes, 2 << 20);
+
+        let g = |handles: usize| Group { rank: 0, hosted: shown.clone(), name: Some(n(3)), handles: vec![0; handles] };
+        assert!(users_all_shown(&store, &g(2)));
+        assert!(!users_all_shown(&store, &g(1)));
+        let other = Group { rank: 0, hosted: Hosted::for_test(7), name: Some(n(3)), handles: vec![0; 2] };
+        assert!(!users_all_shown(&store, &other));
+    }
+
+
+
+}
+
 
 /// Diagnostics builds with `LARP_KEPT_CHECK=1` (read once): a change
 /// answered from the store is still read and detiled as before, and the
@@ -1948,7 +2397,27 @@ struct Loading {
     /// upload and exchange (its texture is in its resting state from then).
     unsent: Option<Unsent>,
     sent: bool,
+    /// The texture its levels are read from while the copy into the moved one
+    /// is queued and not sent.
+    relocated_from: Option<Arc<Hosted>>,
 }
+
+impl Loading {
+    fn relocating(&mut self, from: Arc<Hosted>) {
+        self.relocated_from.get_or_insert(from);
+    }
+
+    fn mark_sent(&mut self) -> Option<Arc<Hosted>> {
+        self.unsent = None;
+        self.sent = true;
+        self.relocated_from.take()
+    }
+
+    fn card_source(&self, shown: &Arc<Hosted>) -> Option<Arc<Hosted>> {
+        self.sent.then(|| self.relocated_from.clone().unwrap_or_else(|| shown.clone()))
+    }
+}
+
 
 /// A loaded handle's upload memory, kept until its upload is on the queue.
 struct Unsent {
@@ -2015,7 +2484,7 @@ pub fn hand_out_loaded(l: &Loaded) -> u64 {
         next_change: 0,
         cpu_slices: BTreeMap::new(),
         cpu_image: None,
-        loaded: Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false })),
+        loaded: Some(Box::new(Loading { field: false, told: false, objects: 0, row_prefix, unsent: None, sent: false, relocated_from: None })),
     };
     let mut ops = Vec::new();
     match (&shape, &hosted) {
@@ -2307,14 +2776,11 @@ thread_local! {
 /// handle's levels are read on the card from here on ([`level_image`]),
 /// and its upload memory goes.
 pub(crate) fn sent(handle: u64) {
-    with_mips(|m| {
-        if let Ok(r) = record(m, handle)
-            && let Some(l) = r.loaded.as_mut()
-        {
-            l.unsent = None;
-            l.sent = true;
-        }
+    let released = with_mips(|m| match record(m, handle) {
+        Ok(r) => r.loaded.as_mut().and_then(|l| l.mark_sent()),
+        Err(_) => None,
     });
+    drop(released);
 }
 
 /// A reader's plain image of title level `level` of loaded handle
@@ -2351,10 +2817,11 @@ pub fn level_image(handle: u64, level: u32) -> Option<CpuImage> {
             });
             return None;
         }
-        let Some((_, shape, hosted)) = r.shown.clone() else {
+        let Some((_, shape, shown)) = r.shown.clone() else {
             premise(NOT_READ, || format!("level {level} of loaded handle {handle:#x} asked for: it has no texture"));
             return None;
         };
+        let hosted = l.card_source(&shown).unwrap_or(shown);
         let Some(plan) = plan(&shape, &hosted, level) else {
             premise(NOT_READ, || format!("level {level} of loaded handle {handle:#x} asked for: it does not hold it"));
             return None;
