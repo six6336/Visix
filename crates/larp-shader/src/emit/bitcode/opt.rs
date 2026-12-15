@@ -41,6 +41,7 @@ use std::collections::{HashMap, HashSet};
 
 mod bounded_loops;
 mod flm3;
+mod guarded;
 mod guarded_facts;
 mod vodka_passes;
 

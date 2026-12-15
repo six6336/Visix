@@ -971,6 +971,9 @@ impl Shader {
             };
             self.m.set_pixel(self.pixel);
             self.m.optimise_with(passes, &ctx);
+            if ctx.is_compute {
+                self.m.guard_material_work();
+            }
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::ROVS, used.rovs),
