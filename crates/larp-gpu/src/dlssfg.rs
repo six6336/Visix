@@ -229,6 +229,11 @@ fn offered_by(generator: Generator) -> Result<u32, String> {
         return Err(format!("given up for the rest of the run: {why}"));
     }
     let raw = OFFERED[generator.index()].get().cloned().unwrap_or_else(|| Err(NO_UPSCALER.to_owned()))?;
+    // Streamline names its most only once its frame generation is on, after
+    // [`prepare`]: read now, or the answer of the start (1) held it at 2x.
+    if generator == Generator::Skodar {
+        return available_skodar();
+    }
     Ok(match generator {
         Generator::Dlss => crate::mfg::effective_max_generated(raw).clamp(1, MOST_GENERATED),
         _ => raw,
