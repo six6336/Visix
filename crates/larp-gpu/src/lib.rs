@@ -23,6 +23,7 @@ mod aftermath;
 mod allocators;
 mod askwhy;
 mod texheap;
+mod ui_half;
 mod barriers;
 mod byteviews;
 mod pix;

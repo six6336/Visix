@@ -415,6 +415,8 @@ pub(crate) struct State {
     depth_view: Option<crate::descriptor::RtvRecord>,
     viewports: Vec<D3D12_VIEWPORT>,
     scissors: Vec<RECT>,
+    /// The first target bound is a half-size interface copy (`crate::ui_half`).
+    half_target: bool,
     blend: Option<[f32; 4]>,
     stencil: Option<u32>,
     depth_bounds: Option<[f32; 2]>,
@@ -2968,7 +2970,9 @@ impl State {
             local_dispatched,
             consts_gen,
             bind_cache,
+            half_target,
         } = self;
+        *half_target = false;
         if *local_drawn != 0 {
             DRAWN.0.fetch_add(*local_drawn, Ordering::Relaxed);
             *local_drawn = 0;
@@ -3401,6 +3405,7 @@ impl State {
         self.bind_cache[0].valid = false;
         self.bind_cache[1].valid = false;
         self.targets.clear();
+        self.half_target = false;
         let mut rtvs = std::mem::take(&mut self.scratch.rtvs);
         rtvs.clear();
         for record in &self.target_views {
@@ -3419,6 +3424,9 @@ impl State {
                 }
                 continue;
             };
+            if self.targets.is_empty() {
+                self.half_target = crate::ui_half::is_halved(texture);
+            }
             self.targets.push(record.resource as usize);
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
@@ -3430,6 +3438,9 @@ impl State {
             let texture = crate::resource::host_resource(record.resource)?;
             let depth_desc = record.depth_desc();
             let handle = host.dsv(texture, depth_desc.as_ref())?;
+            if self.targets.is_empty() {
+                self.half_target = crate::ui_half::is_halved(texture);
+            }
             self.depth = record.resource as usize;
             self.depth_state = depth_state(texture, depth_desc.as_ref());
             #[cfg(feature = "diagnostics")]
@@ -7747,12 +7758,17 @@ impl State {
             if let Some(viewport) = frontend {
                 viewports(list, &[viewport]);
             }
+            let half = hud.is_none() && frontend.is_none() && self.half_ui(list);
             list.mark_work();
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
                     .DrawInstanced(count, instances, from, first_instance)
             };
+            if half {
+                scissors(list, &self.scissors);
+                viewports(list, &self.viewports);
+            }
             if hud.is_some() { scissors(list, &self.scissors); }
             if frontend.is_some() {
                 viewports(list, &self.viewports);
@@ -7807,6 +7823,20 @@ impl State {
             bottom: (viewport.TopLeftY + r.bottom as f32 * viewport.Height / 2160.0).ceil() as i32,
         }).collect();
         scissors(list, &rects);
+    }
+
+    /// A draw into a half-size interface copy: the title's 4K
+    /// viewports and scissors set halved for the draw (`crate::ui_half`).
+    /// Whether they were (the caller puts them back).
+    fn half_ui(&self, list: &HostList) -> bool {
+        if !self.half_target {
+            return false;
+        }
+        let rects: Vec<RECT> = self.scissors.iter().map(crate::ui_half::scissor).collect();
+        scissors(list, &rects);
+        let halved: Vec<D3D12_VIEWPORT> = self.viewports.iter().map(crate::ui_half::viewport).collect();
+        viewports(list, &halved);
+        true
     }
 
     fn hud_viewport(&mut self) -> Option<D3D12_VIEWPORT> {
@@ -8060,13 +8090,14 @@ impl State {
                 self.set_hud_scissors(list, viewport);
                 viewports(list, &[viewport]);
             }
+            let half = hud.is_none() && self.half_ui(list);
             list.mark_work();
             // SAFETY: an open list with everything set.
             unsafe {
                 list.list
                     .DrawIndexedInstanced(indices, instances, first, base, first_instance)
             };
-            if hud.is_some() {
+            if hud.is_some() || half {
                 scissors(list, &self.scissors);
                 viewports(list, &self.viewports);
             }

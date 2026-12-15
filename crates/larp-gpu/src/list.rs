@@ -1793,8 +1793,12 @@ extern "system" fn clear_rtv(
     };
     let rects = (count > 0 && !rects.is_null()).then(|| {
         // SAFETY: the title passes `count` rectangles, laid out as the host's.
-        unsafe { std::slice::from_raw_parts(rects.cast(), count as usize) }
+        unsafe { std::slice::from_raw_parts(rects.cast::<windows::Win32::Foundation::RECT>(), count as usize) }
     });
+    // On a half-size interface copy, where the draws go (`crate::ui_half`).
+    let halved: Option<Vec<_>> =
+        rects.filter(|_| crate::ui_half::is_halved(texture)).map(|r| r.iter().map(crate::ui_half::scissor).collect());
+    let rects = halved.as_deref().or(rects);
     #[cfg(feature = "diagnostics")]
     crate::capture::op(std::ptr::from_ref(list) as usize, || {
         // SAFETY: a live resource.
@@ -1842,8 +1846,12 @@ extern "system" fn clear_dsv(
     };
     let rects = (count > 0 && !rects.is_null()).then(|| {
         // SAFETY: the title passes `count` rectangles, laid out as the host's.
-        unsafe { std::slice::from_raw_parts(rects.cast(), count as usize) }
+        unsafe { std::slice::from_raw_parts(rects.cast::<windows::Win32::Foundation::RECT>(), count as usize) }
     });
+    // On a half-size interface copy, where the draws go (`crate::ui_half`).
+    let halved: Option<Vec<_>> =
+        rects.filter(|_| crate::ui_half::is_halved(texture)).map(|r| r.iter().map(crate::ui_half::scissor).collect());
+    let rects = halved.as_deref().or(rects);
     #[cfg(feature = "diagnostics")]
     crate::capture::op(std::ptr::from_ref(list) as usize, || {
         // SAFETY: a live resource.
