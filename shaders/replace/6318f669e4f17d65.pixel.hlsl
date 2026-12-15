@@ -9,6 +9,8 @@
 //   SHIFT_MASK=2097151u, MAX_BYTE=2147483584u.
 
 #include "view_heap_layout.hlsli"
+#include "composite_finite.hlsli"
+
 cbuffer UserData : register(b0, space0) { uint4 ud[3]; };
 
 ByteAddressBuffer table_lists : register(t252, space1);
@@ -234,6 +236,7 @@ PSOutput main(PSInput stage_input) {
             uv_b4e0 = mad(cb_b520_40 * cb_40.y, float2(d_raw, d1), uv);
         }
         float3 tex_b4e0 = heap_tex2d(table_word(tbl_b, 1248u)).Sample(s2, uv_b4e0).xyz * exposure;
+        tex_b4e0 = clamp_bloom(tex_b4e0);
         float3 c = max_zero3(mad(cb_40.x, tex_b4e0, scale_3c0 * col) * tc0_z);
 
         if (asuint(cb_520_xyz.y) != 0u) {
@@ -250,7 +253,10 @@ PSOutput main(PSInput stage_input) {
             c.z = eval_curve(c.z, cb_530, cb_540, cb_500.yz, tex_b2c0);
         }
 
-        float3 lut_uv = mad(0.06926407665014267f, log2(0.00310505204834044f + c), 0.592205286026001f);
+        precise float3 lut_input = 0.00310505204834044f
+            + float3(finite_or_zero(c.x), finite_or_zero(c.y), finite_or_zero(c.z));
+        float3 lut_log = float3(safe_log2(lut_input.x), safe_log2(lut_input.y), safe_log2(lut_input.z));
+        float3 lut_uv = mad(0.06926407665014267f, lut_log, 0.592205286026001f);
         float3 lut0 = heap_tex3d(table_word(tbl_b, 576u)).SampleLevel(s1, lut_uv, 0.0f).xyz;
 
         RawView raw_b60 = make_raw(table_word(tbl_b, 96u));
