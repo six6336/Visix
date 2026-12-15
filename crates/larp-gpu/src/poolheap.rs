@@ -83,6 +83,8 @@ struct Member {
     /// The object (several may be made at one address; the last is the
     /// member).
     object: usize,
+    /// Its own number ([`SERIAL`]).
+    serial: u64,
     /// The end of its title memory.
     end: usize,
     /// Its host copy's description (a buffer's: its bytes on 64 KiB), and
@@ -99,6 +101,8 @@ struct Place {
     desc: D3D12_RESOURCE_DESC,
     /// In a heap of tiles: the heap tile of each of its tiles.
     tiles: Option<TileMap>,
+    /// The member it was laid out for ([`Member::serial`]).
+    serial: u64,
 }
 
 /// The heap tiles of a reserved copy; `exact`: one that has another count is
@@ -138,7 +142,14 @@ struct Layout {
 struct State {
     /// By address.
     members: BTreeMap<usize, Member>,
+    /// The number of every object alive in the pool, by object and address:
+    /// also of one another object took the place of in `members`.
+    alive: HashMap<(usize, usize), u64>,
     layouts: Vec<Layout>,
+    /// Layouts of earlier placements, and the frame each was replaced in:
+    /// their heaps are evicted once no title object laid out in them is left
+    /// ([`leave`]).
+    leaving: Vec<(u64, Layout)>,
     /// Reservations (with their placement) no heap could be made for: not
     /// tried again.
     refused: Vec<(usize, usize, u64)>,
@@ -167,7 +178,9 @@ const NO_HEAP: usize = 6;
 const REFUSED: usize = 7;
 /// A reserved copy with more tiles than laid out, made on its own.
 const MORE_TILES: usize = 8;
-const COUNTS: usize = 9;
+/// Layouts given back to the card's memory ([`Evicted`]).
+const EVICTED: usize = 9;
+const COUNTS: usize = 10;
 static COUNT: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 /// Of the layout made last: members, the bytes of a host copy each, the
 /// heaps' bytes.
@@ -181,13 +194,22 @@ pub(crate) fn member(object: usize, address: usize, end: usize, desc: D3D12_RESO
     if crate::regions::pool_range_of(address).is_none() {
         return;
     }
-    state().get_or_insert_with(State::default).members.insert(address, Member { object, end, desc, casts });
+    let serial = SERIAL.fetch_add(1, Relaxed);
+    let mut g = state();
+    let s = g.get_or_insert_with(State::default);
+    s.alive.insert((object, address), serial);
+    s.members.insert(address, Member { object, serial, end, desc, casts });
 }
+
+/// Names each member apart from every other one, also from one the title made
+/// later with the same object at the same address ([`Member::serial`]).
+static SERIAL: AtomicU64 = AtomicU64::new(0);
 
 /// `object` at `address` ended.
 pub(crate) fn gone(object: usize, address: usize) {
     let mut g = state();
     let Some(s) = g.as_mut() else { return };
+    s.alive.remove(&(object, address));
     if s.members.get(&address).is_some_and(|m| m.object == object) {
         s.members.remove(&address);
     }
@@ -286,7 +308,14 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
         // the title freed: their heaps stay with what is still placed in
         // them.
         let live = crate::regions::pool_ranges();
-        s.layouts.retain(|l| l.placement == placement && live.contains(&l.range));
+        let (kept, gone): (Vec<Layout>, Vec<Layout>) =
+            std::mem::take(&mut s.layouts).into_iter().partition(|l| l.placement == placement && live.contains(&l.range));
+        s.layouts = kept;
+        if evicts() && !gone.is_empty() {
+            let frame = crate::frame::current();
+            s.leaving.extend(gone.into_iter().map(|l| (frame, l)));
+            LEAVING.store(true, Release);
+        }
         s.refused.retain(|r| r.2 == placement && live.contains(&(r.0, r.1)));
         if s.refused.contains(&(range.0, range.1, placement)) {
             return None;
@@ -318,6 +347,85 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
         Some(tiles) => Where::Tiled(heap, tiles.clone()),
         None => Where::Placed(heap, place.offset),
     })
+}
+
+/// `LARP_POOL_EVICT=0` leaves the heaps of an earlier pool to the last host
+/// copy in them, as before.
+fn evicts() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_POOL_EVICT").map_or(true, |v| v.trim() != "0"))
+}
+
+/// Whether a layout waits to be evicted ([`State::leaving`]).
+static LEAVING: AtomicBool = AtomicBool::new(false);
+
+/// Frames a replaced layout is left alone: work recorded before the title's
+/// frame reset and sent after it has started by then.
+const LEAVE_AFTER: u64 = 60;
+
+/// Whether a layout replaced in frame `since`, whose members had `serials`,
+/// can be evicted: long enough ago, and none of the title's objects laid out
+/// in it is alive. (The pool's placement number alone does not say so: it
+/// moves with every reservation of the pool's kind, one inside the pool the
+/// title still has included.)
+fn done_with(since: u64, frame: u64, mut serials: impl Iterator<Item = u64>, alive: impl Fn(u64) -> bool) -> bool {
+    frame.saturating_sub(since) >= LEAVE_AFTER && !serials.any(alive)
+}
+
+/// Evicts the heaps of the layouts no title object is left in, once the
+/// submissions in flight have run. At each submission ([`send`]).
+fn leave() {
+    if !LEAVING.load(Acquire) {
+        return;
+    }
+    let frame = crate::frame::current();
+    let gone: Vec<Layout> = {
+        let mut g = state();
+        let Some(s) = g.as_mut() else { return };
+        if s.leaving.iter().all(|(since, _)| frame.saturating_sub(*since) < LEAVE_AFTER) {
+            return;
+        }
+        let alive: std::collections::HashSet<u64> = s.alive.values().copied().collect();
+        let (gone, left): (Vec<_>, Vec<_>) = std::mem::take(&mut s.leaving)
+            .into_iter()
+            .partition(|(since, l)| done_with(*since, frame, l.places.values().map(|p| p.serial), |n| alive.contains(&n)));
+        // Looked at again later, not at every submission.
+        s.leaving = left.into_iter().map(|(since, l)| (if frame.saturating_sub(since) < LEAVE_AFTER { since } else { frame }, l)).collect();
+        LEAVING.store(!s.leaving.is_empty(), Release);
+        gone.into_iter().map(|(_, l)| l).collect()
+    };
+    for layout in gone {
+        crate::host::retire(Evicted(layout.heaps));
+    }
+}
+
+/// The heaps of an earlier pool, given back to the card's memory when dropped:
+/// evicted, not left to the last host copy in them. A list the title recorded
+/// once and never resets nor releases holds a few of those copies, which kept
+/// whole heaps (about 500 MB at 1080p) on the card after each change of the
+/// upscaler or its mode. The heap itself still goes with its last copy.
+/// After VCRR v0.3.0 (5717eb6, GPL-3.0-or-later).
+struct Evicted(Vec<ID3D12Heap>);
+// SAFETY: D3D12 objects are free-threaded.
+unsafe impl Send for Evicted {}
+
+impl Drop for Evicted {
+    fn drop(&mut self) {
+        use windows::Win32::Graphics::Direct3D12::ID3D12Pageable;
+        use windows::core::Interface;
+        let Some(host) = crate::host::host() else { return };
+        let pageables: Vec<Option<ID3D12Pageable>> = self.0.iter().map(|h| h.cast().ok()).collect();
+        // SAFETY: the heaps are alive (held here), and nothing sent from now on uses them.
+        match unsafe { host.device.Evict(&pageables) } {
+            Ok(()) => {
+                // SAFETY: plain descriptions of live heaps.
+                let bytes: u64 = self.0.iter().map(|h| unsafe { h.GetDesc() }.SizeInBytes).sum();
+                COUNT[EVICTED].fetch_add(1, Relaxed);
+                tracing::info!(mb = bytes >> 20, "alias pool: the heaps of a pool the title gave back were evicted (LARP_POOL_EVICT)");
+            }
+            Err(e) => tracing::warn!(error = %e, "alias pool: the heaps of a pool the title gave back could not be evicted"),
+        }
+    }
 }
 
 /// `LARP_TILED_POOL=0` keeps the pool's textures placed whole.
@@ -391,6 +499,7 @@ pub(crate) fn map(resource: &ID3D12Resource, heap: &ID3D12Heap, tiles: &TileMap)
 }
 
 pub(crate) fn send(host: &crate::host::Host) {
+    leave();
     if !MAPPINGS_DUE.swap(false, Acquire) {
         return;
     }
@@ -666,6 +775,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     };
     struct One {
         address: usize,
+        serial: u64,
         desc: D3D12_RESOURCE_DESC,
         size: u64,
         alignment: u64,
@@ -730,6 +840,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             .collect();
         ones.push(One {
             address,
+            serial: m.serial,
             desc: m.desc,
             size,
             alignment,
@@ -873,7 +984,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         .iter()
         .zip(tile_maps)
         .enumerate()
-        .map(|(i, (o, tiles))| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc, tiles }))
+        .map(|(i, (o, tiles))| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc, tiles, serial: o.serial }))
         .collect();
     Ok(Layout { range, placement, heaps, places })
 }
@@ -1123,7 +1234,7 @@ pub(crate) fn report() {
          of {} members, {} MB with memory of its own each, {} MB in its heaps; host copies placed in a heap since the start: \
          {} textures, {} buffers; made with memory of their own: {} not in the layout (made after it), {} of another \
          description than laid out, {} whose placement the host refused, {} with more tiles than laid out (each expected 0); layouts put off because the \
-         pages' table was busy {}, heaps refused {}",
+         pages' table was busy {}, heaps refused {}; layouts evicted {}",
         u8::from(crate::cardmem::share_pool()),
         c[LAID_OUT],
         LAST[0].load(Relaxed),
@@ -1137,12 +1248,21 @@ pub(crate) fn report() {
         c[MORE_TILES],
         c[BUSY],
         c[NO_HEAP],
+        c[EVICTED],
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PAGE, allowed_overlap, pack_alias_heaps};
+    use super::{LEAVE_AFTER, PAGE, allowed_overlap, done_with, pack_alias_heaps};
+
+    #[test]
+    fn a_layout_is_evicted_only_when_no_object_laid_out_in_it_is_left() {
+        let alive = |n: u64| n == 7;
+        assert!(done_with(100, 100 + LEAVE_AFTER, [1, 2, 3].into_iter(), alive));
+        assert!(!done_with(100, 99 + LEAVE_AFTER, [1, 2, 3].into_iter(), alive));
+        assert!(!done_with(100, 10_000, [1, 7, 3].into_iter(), alive));
+    }
 
     #[test]
     fn allowed_overlap_scales_common_console_bytes_to_host_size() {

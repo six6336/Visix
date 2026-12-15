@@ -10,6 +10,71 @@
 
 use std::sync::Mutex;
 
+/// The title slots whose buffer view changed: for the next pass over them
+/// (`next`), and, between the look of a pass ahead of its frame and the
+/// sending of its list, those the title wrote meanwhile (`late`; `None`
+/// outside that time). A late slot stays in `next` too. After JHX v1.2.
+#[derive(Default)]
+struct BufferChanges {
+    next: std::collections::HashSet<u32>,
+    late: Option<std::collections::HashSet<u32>>,
+}
+
+impl BufferChanges {
+    fn begin(&mut self, ahead: bool) -> Vec<u32> {
+        self.late = ahead.then(Default::default);
+        std::mem::take(&mut self.next).into_iter().collect()
+    }
+
+    fn note(&mut self, index: u32, buffer: bool, write: bool) {
+        self.next.insert(index);
+        if let Some(late) = &mut self.late {
+            if !buffer {
+                late.remove(&index);
+            } else if write {
+                late.insert(index);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod late_write_tests {
+    use super::BufferChanges;
+
+    #[test]
+    fn late_rebind_survives_worker_mirror_and_next_pass() {
+        let mut c = BufferChanges::default();
+        c.note(1, true, true);
+        assert_eq!(c.begin(true), vec![1]);
+        c.note(1, true, false);
+        c.note(2, true, true);
+        c.note(2, true, true);
+        c.note(2, true, false);
+        assert_eq!(c.late.take().unwrap().into_iter().collect::<Vec<_>>(), vec![2]);
+        c.note(3, true, true);
+        let mut next = c.begin(true);
+        next.sort_unstable();
+        assert_eq!(next, [1, 2, 3]);
+        assert!(c.late.unwrap().is_empty());
+    }
+
+    #[test]
+    fn freed_reused_and_dropped_slots_do_not_leak() {
+        let mut c = BufferChanges::default();
+        c.begin(true);
+        c.note(9, true, true);
+        c.note(9, false, false);
+        assert!(c.late.as_ref().unwrap().is_empty());
+        c.note(9, true, true);
+        assert_eq!(c.begin(true), vec![9]);
+        assert!(c.late.as_ref().unwrap().is_empty());
+        c.begin(false);
+        c.note(9, true, true);
+        assert!(c.late.is_none());
+    }
+}
+
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
@@ -142,7 +207,7 @@ pub(crate) struct HostHeap {
     is_buffer: Box<[std::sync::atomic::AtomicU64]>,
     /// Of those and of the slots that left the set: the ones written since
     /// [`HostHeap::buffer_changes`] last took them.
-    changed: Mutex<std::collections::HashSet<u32>>,
+    changed: Mutex<BufferChanges>,
     /// Diagnostics: per slot (the title's, then the dynamic ones), why the
     /// placed texture view it was last made from reads nothing
     /// (`crate::nullviews`; 0: it reads its texture, or is no such view).
@@ -1485,16 +1550,24 @@ impl HostHeap {
 
     /// The title slots whose buffer view was written, or went, since the
     /// last call.
-    pub(crate) fn buffer_changes(&self) -> Vec<u32> {
-        let mut changed = self.changed.lock().unwrap_or_else(|e| e.into_inner());
-        std::mem::take(&mut *changed).into_iter().collect()
+    ///
+    /// `ahead`: the pass runs ahead of its frame, so what the title writes
+    /// from here until its list is sent is noted too ([`HostHeap::late_buffers`]).
+    pub(crate) fn buffer_changes(&self, ahead: bool) -> Vec<u32> {
+        self.changed.lock().unwrap_or_else(|e| e.into_inner()).begin(ahead)
+    }
+
+    /// The title slots whose buffer view the title wrote since the last
+    /// [`HostHeap::buffer_changes`] of a pass ahead of its frame; given once.
+    pub(crate) fn late_buffers(&self) -> std::collections::HashSet<u32> {
+        self.changed.lock().unwrap_or_else(|e| e.into_inner()).late.take().unwrap_or_default()
     }
 
     /// Whether title slot `index` is among those the next
     /// [`HostHeap::buffer_changes`] gives.
     #[cfg(feature = "diagnostics")]
     pub(crate) fn buffer_changed(&self, index: u32) -> bool {
-        self.changed.lock().unwrap_or_else(|e| e.into_inner()).contains(&index)
+        self.changed.lock().unwrap_or_else(|e| e.into_inner()).next.contains(&index)
     }
 
     /// The title gave title slot `index` back to its view pool
@@ -1512,7 +1585,7 @@ impl HostHeap {
         }
         if self.buffers.lock().unwrap_or_else(|e| e.into_inner()).contains(&index) {
             FREED_SLOTS[1].fetch_add(1, Relaxed);
-            self.changed.lock().unwrap_or_else(|e| e.into_inner()).insert(index);
+            self.changed.lock().unwrap_or_else(|e| e.into_inner()).note(index, false, false);
         }
     }
 
@@ -1543,7 +1616,7 @@ impl HostHeap {
 
     /// Updates CPU-side buffer-slot tracking for `index` and returns the
     /// `SLOT_STRIDES` word to publish (0 for textures/structures/nulls).
-    fn note_buffer_tracking(&self, index: u32, view: Option<&View>) -> u32 {
+    fn note_buffer_tracking(&self, index: u32, view: Option<&View>, write: bool) -> u32 {
         if self.sampler {
             return 0;
         }
@@ -1593,7 +1666,7 @@ impl HostHeap {
             self.changed
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(index);
+                .note(index, stride.is_some(), write);
         }
         stride_val
     }
@@ -1602,7 +1675,7 @@ impl HostHeap {
     /// buffers from the heap: its element stride in the table, and whether
     /// it is a buffer view at all.
     fn note_buffer(&self, index: u32, view: Option<&View>) {
-        let stride_val = self.note_buffer_tracking(index, view);
+        let stride_val = self.note_buffer_tracking(index, view, false);
         self.write_stride(index, stride_val);
         std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
     }
@@ -2100,7 +2173,7 @@ impl HostHeap {
                     crate::texevents::not_shown(handle);
                 }
             }
-            let stride_val = self.note_buffer_tracking(index, Some(&view));
+            let stride_val = self.note_buffer_tracking(index, Some(&view), !for_draw);
             // When transitioning to a non-buffer/non-CBV slot (e.g. a live
             // Texture T# or RT structure), clear SLOT_STRIDES to 0 BEFORE
             // writing the descriptor into the shader-visible heap so no
