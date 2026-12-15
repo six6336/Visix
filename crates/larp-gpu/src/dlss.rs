@@ -318,7 +318,28 @@ pub fn answers() -> bool {
 /// `height`: each side the scale taken of the output's, to the nearest
 /// line of the title's grid ([`GRID`]) that is not past the output's.
 pub fn render_size(width: i32, height: i32) -> (i32, i32) {
-    let scale = f64::from(f32::from_bits(taken() as u32));
+    let selected = taken();
+    let scale = f64::from(f32::from_bits(selected as u32));
+    scaled_size(width, height, scale, upscaler_of(selected) == DLSS && dlaa_exact())
+}
+
+/// `LARP_DLAA_EXACT=0`: DLAA's render size stays on the title's grid (1072
+/// lines of 1080). On by default: DLAA renders the output's own size, so the
+/// picture is not stretched (from VODKA 0.6.2).
+fn dlaa_exact() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_DLAA_EXACT").map_or(true, |v| v.trim() != "0");
+        tracing::info!(on, "DLAA at the output's exact size (LARP_DLAA_EXACT=0 keeps it on the title's 16-pixel grid)");
+        on
+    })
+}
+
+/// [`render_size`] from the scale; `exact` leaves a scale of 1.0 off the grid.
+fn scaled_size(width: i32, height: i32, scale: f64, exact: bool) -> (i32, i32) {
+    if exact && scale == 1.0 {
+        return (width.max(1), height.max(1));
+    }
     let side = |output: i32| {
         let lines = (f64::from(output) * scale / f64::from(GRID) + 0.5).floor() as i32;
         lines.min(output / GRID).max(1) * GRID
@@ -1655,7 +1676,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Relaxed) {
-            tracing::debug!(
+            tracing::info!(
                 render = format_args!("{}x{}", render[0], render[1]),
                 upscale = format_args!("{}x{}", upscale[0], upscale[1]),
                 jitter = format_args!("{} {}", jitter[0], jitter[1]),
@@ -1931,7 +1952,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
 
 #[cfg(test)]
 mod tests {
-    use super::{History, parse_negate_jitter};
+    use super::{History, parse_negate_jitter, scaled_size};
 
     const NGX_SUCCESS: u32 = 1;
     const NGX_FAIL: u32 = 0xBAD0_0000;
@@ -1944,6 +1965,15 @@ mod tests {
         assert!(!parse_negate_jitter(Some("")));
         assert!(!parse_negate_jitter(Some("on")));
         assert!(!parse_negate_jitter(Some("NEGATE")));
+    }
+
+    #[test]
+    fn only_exact_dlaa_leaves_the_grid() {
+        assert_eq!(scaled_size(1920, 1080, 1.0, true), (1920, 1080));
+        assert_eq!(scaled_size(1920, 1080, 1.0, false), (1920, 1072));
+        let quality = f64::from(2.0f32 / 3.0);
+        assert_eq!(scaled_size(1920, 1080, quality, true), (1280, 720));
+        assert_eq!(scaled_size(1920, 1080, quality, true), scaled_size(1920, 1080, quality, false));
     }
 
     #[test]
