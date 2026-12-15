@@ -57,6 +57,7 @@ pub fn sources() -> &'static [&'static str] {
         include_str!("emit/bitcode/opt.rs"),
         include_str!("emit/bitcode/opt/bounded_loops.rs"),
         include_str!("emit/bitcode/opt/flm3.rs"),
+        include_str!("emit/bitcode/opt/guarded.rs"),
         include_str!("emit/bitcode/opt/guarded_facts.rs"),
         include_str!("emit/bitcode/opt/vodka_passes.rs"),
         include_str!("emit/bitcode/pairs.rs"),
@@ -111,6 +112,7 @@ pub const SWITCHES: &[&str] = &[
     "LARP_HEAP_FIRST_LANE",
     "LARP_INTERP_HIGH_HALF",
     "LARP_LICM_CBUF",
+    "LARP_LOOP_LIGHTING_GATES",
     "LARP_LOOP_REPORT",
     "LARP_MESH_EDGE_FLAGS",
     "LARP_MESH_EXACT",
@@ -122,4 +124,5 @@ pub const SWITCHES: &[&str] = &[
     "LARP_TILED_SHADOWS",
     "LARP_TILE_ALLOC_PATCH",
     "LARP_TILE_BALANCE_CLAMP",
+    "LARP_WAVE_FAST_SKIP",
 ];
