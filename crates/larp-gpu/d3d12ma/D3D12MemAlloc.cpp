@@ -5827,6 +5827,14 @@ public:
         size_t allocationCount,
         Allocation** pAllocations);
 
+    HRESULT AllocateDenser(
+        UINT64 size,
+        UINT64 alignment,
+        const ALLOCATION_DESC& allocDesc,
+        ID3D12Heap* excludeHeap,
+        UINT64 minTakenBytes,
+        Allocation** pAllocation);
+
     void Free(Allocation* hAllocation);
 
     HRESULT CreateResource(
@@ -8711,6 +8719,54 @@ HRESULT BlockVector::Allocate(
     return hr;
 }
 
+HRESULT BlockVector::AllocateDenser(
+    UINT64 size,
+    UINT64 alignment,
+    const ALLOCATION_DESC& allocDesc,
+    ID3D12Heap* excludeHeap,
+    UINT64 minTakenBytes,
+    Allocation** pAllocation)
+{
+    if (m_PreferredBlockSize < D3D12MA_DEBUG_MARGIN || size > m_PreferredBlockSize - D3D12MA_DEBUG_MARGIN ||
+        alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > m_PreferredBlockSize)
+    {
+        return E_OUTOFMEMORY;
+    }
+
+    MutexLockWrite lock(m_Mutex, m_hAllocator->UseMutex());
+    SortByFreeSize();
+
+    for (size_t blockIndex = 0; blockIndex < m_Blocks.size(); ++blockIndex)
+    {
+        NormalBlock* const pCurrBlock = m_Blocks[blockIndex];
+        D3D12MA_ASSERT(pCurrBlock);
+        if (pCurrBlock->GetHeap() == excludeHeap || pCurrBlock->m_pMetadata->IsEmpty())
+        {
+            continue;
+        }
+        const UINT64 blockSize = pCurrBlock->m_pMetadata->GetSize();
+        const UINT64 freeSize = pCurrBlock->m_pMetadata->GetSumFreeSize();
+        const UINT64 blockTaken = blockSize >= freeSize ? (blockSize - freeSize) : 0;
+        if (blockTaken < minTakenBytes)
+        {
+            continue;
+        }
+        HRESULT hr = AllocateFromBlock(
+            pCurrBlock,
+            size,
+            alignment,
+            allocDesc.Flags,
+            allocDesc.pPrivateData,
+            ALLOCATION_FLAG_STRATEGY_MIN_MEMORY,
+            pAllocation);
+        if (SUCCEEDED(hr))
+        {
+            return hr;
+        }
+    }
+    return E_OUTOFMEMORY;
+}
+
 void BlockVector::Free(Allocation* hAllocation)
 {
     MutexLockWrite lock(m_Mutex, m_hAllocator->UseMutex());
@@ -10231,6 +10287,36 @@ BOOL Pool::GetOldestEmptySince(UINT64* pSinceMs)
 BOOL Pool::ReleaseOldestEmptyBlock()
 {
     return m_Pimpl->GetBlockVector()->ReleaseOldestEmptyBlock();
+}
+
+HRESULT Pool::AllocateDenser(
+    const ALLOCATION_DESC* pAllocDesc,
+    const D3D12_RESOURCE_ALLOCATION_INFO* pAllocInfo,
+    ID3D12Heap* excludeHeap,
+    UINT64 minTakenBytes,
+    Allocation** ppAllocation)
+{
+    if (ppAllocation)
+    {
+        *ppAllocation = NULL;
+    }
+    if (!pAllocDesc || !pAllocInfo || !ppAllocation || pAllocInfo->SizeInBytes == 0 ||
+        pAllocInfo->SizeInBytes == UINT64_MAX)
+    {
+        return E_INVALIDARG;
+    }
+    const UINT64 alignment = pAllocInfo->Alignment ? pAllocInfo->Alignment : D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT;
+    if ((alignment & (alignment - 1)) != 0)
+    {
+        return E_INVALIDARG;
+    }
+    BlockVector* const bv = m_Pimpl->GetBlockVector();
+    if (!bv)
+    {
+        return E_FAIL;
+    }
+    D3D12MA_DEBUG_GLOBAL_MUTEX_LOCK
+    return bv->AllocateDenser(pAllocInfo->SizeInBytes, alignment, *pAllocDesc, excludeHeap, minTakenBytes, ppAllocation);
 }
 
 HRESULT Pool::BeginDefragmentation(const DEFRAGMENTATION_DESC* pDesc, DefragmentationContext** ppContext)

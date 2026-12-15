@@ -463,6 +463,8 @@ pub(crate) struct Hosted {
     /// `NONE_THERE`): its views start there (`LARP_FILLED_LEVELS`, [`find`]);
     /// for `crate::texlevels` too.
     present: std::sync::atomic::AtomicU32,
+    /// The shared heap its texture is in (`crate::texheap::heap_of`; 0: none).
+    heap: AtomicU64,
 }
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for Hosted {}
@@ -524,7 +526,64 @@ impl Hosted {
             rest: SHADER_READ,
             heat: std::sync::atomic::AtomicU32::new(crate::texheap::NO_SLOT),
             present: std::sync::atomic::AtomicU32::new(NEVER_READ),
+            heap: AtomicU64::new(0),
         })
+    }
+
+    /// This one's place in another heap (`crate::mips`, the compaction): the
+    /// same levels in `texture`, not drained yet.
+    pub(crate) fn moved(&self, texture: ID3D12Resource, bytes: u64) -> Arc<Hosted> {
+        let heap = crate::texheap::heap_of(&texture).unwrap_or(0);
+        ALIVE[0].fetch_add(1, Relaxed);
+        ALIVE[1].fetch_add(bytes, Relaxed);
+        let sized = &ALIVE_BY[size_class(bytes)];
+        sized[0].fetch_add(1, Relaxed);
+        sized[1].fetch_add(bytes, Relaxed);
+        MADE[self.kind].fetch_add(1, Relaxed);
+        let made = OnceLock::new();
+        let _ = made.set(Some((texture, bytes)));
+        Arc::new(Hosted {
+            desc: self.desc,
+            title: self.title,
+            made,
+            kind: self.kind,
+            ready: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+            queued: Default::default(),
+            left: AtomicBool::new(false),
+            entries: Default::default(),
+            rest: self.rest,
+            heat: std::sync::atomic::AtomicU32::new(crate::texheap::NO_SLOT),
+            present: std::sync::atomic::AtomicU32::new(self.present.load(Relaxed)),
+            heap: AtomicU64::new(heap),
+        })
+    }
+
+    pub(crate) fn heap(&self) -> u64 {
+        self.heap.load(Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(heap: u64) -> Arc<Hosted> {
+        Arc::new(Hosted {
+            desc: D3D12_RESOURCE_DESC::default(),
+            title: [0; 14],
+            made: OnceLock::new(),
+            kind: MIP_HANDLE,
+            ready: AtomicBool::new(false),
+            sent: AtomicU64::new(0),
+            queued: Default::default(),
+            left: AtomicBool::new(false),
+            entries: Default::default(),
+            rest: SHADER_READ,
+            heat: std::sync::atomic::AtomicU32::new(crate::texheap::NO_SLOT),
+            present: std::sync::atomic::AtomicU32::new(NEVER_READ),
+            heap: AtomicU64::new(heap),
+        })
+    }
+
+    pub(crate) fn settled(&self) -> bool {
+        self.copied_before_any_reader() && self.queued.load(Relaxed) == 0
     }
 
     /// For the levels of a mip handle's `shape` (`crate::mips`): described,
@@ -609,6 +668,7 @@ impl Hosted {
                 sized[1].fetch_add(bytes, Relaxed);
                 MADE[self.kind].fetch_add(1, Relaxed);
                 MADE_BY[by as usize].fetch_add(1, Relaxed);
+                self.heap.store(crate::texheap::heap_of(&texture).unwrap_or(0), Relaxed);
                 Some((texture, bytes))
             })
             .as_ref()
