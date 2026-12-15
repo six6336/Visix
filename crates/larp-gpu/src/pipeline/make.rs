@@ -624,15 +624,21 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         }
     }
     if p.made.get().is_none() {
-        start(p, REQUESTED);
         let cull = p.shaders.iter().any(|s| s.cull) && crate::cullfirst::on();
-        match budgeted_wait(
+        let how = budgeted_wait(
             p.lasting() || cull,
             p.base.is_some(),
             p.dropped_once.load(Ordering::Relaxed),
             pipeline_wait_budget(),
             quad_variant_waits(),
-        ) {
+        );
+        // A thread that waits until it is made takes it before a worker
+        // can ([`claim_asked`]); every other ask queues it ahead of the queued.
+        let taken = how == BudgetedWait::DefaultPath && waits_for_all() && claim_asked(p);
+        if !taken {
+            start(p, REQUESTED);
+        }
+        match how {
             BudgetedWait::SkipQuadVariant => {
                 // `quad_mask` variant: `draw::State::quad_pipeline` seamlessly falls
                 // back to the already-compiled `base` pipeline while workers compile
@@ -650,7 +656,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
             }
             BudgetedWait::DefaultPath => {
                 if waits_for_all() {
-                    wait_for(p, frame);
+                    wait_for(p, frame, taken);
                 } else {
                     wait(p, frame);
                     if p.made.get().is_none() && p.lasting() && p.asked.load(Ordering::Relaxed) == frame {
@@ -840,7 +846,9 @@ fn blocked_ms() -> f64 {
 /// here, the title's next need is a compiler of its own beside the
 /// workers. (The budgeted waits leave compute to the workers: a compile
 /// can take many seconds, and those waits can end.)
-fn wait_for(p: &Arc<Pending>, frame: u64) {
+///
+/// `taken`: [`claim_asked`] took it for this thread already.
+fn wait_for(p: &Arc<Pending>, frame: u64, taken: bool) {
     let _zone = larp_tracy::zone!("pipeline: wait until made");
     feeder();
     if IN_WAIT.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -862,7 +870,7 @@ fn wait_for(p: &Arc<Pending>, frame: u64) {
         }
     }
     let started = Instant::now();
-    let here = claim(p);
+    let here = taken || claim(p);
     if here {
         let _noted = crate::stall::doing(crate::stall::Doing::PipelineMake, frame);
         make_here(p);
@@ -1113,13 +1121,43 @@ fn bump(p: &Arc<Pending>) {
 /// and no worker has taken it ([`Queue::pop`] passes it over then); whether
 /// it did.
 fn claim(p: &Pending) -> bool {
-    let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    let state = p.queue_state.load(Ordering::Relaxed);
-    if state != QUEUED && state != REQUESTED {
+    QUEUE.lock().unwrap_or_else(|e| e.into_inner()).take(p, false).is_some()
+}
+
+/// Takes `p` for the title thread that asks for it and waits until it is
+/// made ([`wait_for`]), before it is handed to the workers: queued, asked
+/// for, or not queued at all. Whether it did; if so the caller makes it
+/// ([`make_here`]) and does not queue it.
+///
+/// Queued first ([`start`]), it woke an idle worker, which often took it
+/// before the asking thread reached [`claim`]: it was then made below the
+/// title's threads' priority while the frame stood for it (our runs of
+/// 2026-12-15: one such wait each, 2974 and 2742 ms).
+/// `LARP_CLAIM_ASKED=0` queues it first, as before.
+/// After VCRR v0.3.0 (4ec1853, GPL-3.0-or-later).
+fn claim_asked(p: &Arc<Pending>) -> bool {
+    if !claims_asked() || !workers() {
         return false;
     }
-    p.queue_state.store(MAKING, Ordering::Relaxed);
-    true
+    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    match queue.take(p, true) {
+        Some(true) => {
+            note_queued();
+            true
+        }
+        Some(false) => true,
+        None => false,
+    }
+}
+
+/// `LARP_CLAIM_ASKED` ([`claim_asked`], [`waited_priority`]), on unless `0`.
+fn claims_asked() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_CLAIM_ASKED").map_or(true, |v| v.trim() != "0");
+        tracing::info!(on, "pipelines: a thread that waits for one makes it itself (LARP_CLAIM_ASKED)");
+        on
+    })
 }
 
 /// Makes `p` on this thread ([`claim`]ed): counted as a worker counts it,
@@ -1732,6 +1770,22 @@ impl Queue {
         Some(prev == NOT_QUEUED)
     }
 
+    /// Takes `p` for a title thread to make ([`claim`], [`claim_asked`]):
+    /// marked as being made, so [`Queue::pop`] passes over the entry it
+    /// may still have in a lane. One queued or asked for, and with
+    /// `unqueued` one not queued too. `Some(true)` for one new to the
+    /// makers (counted then, [`note_queued`]), `Some(false)` for a queued
+    /// one, `None` if a worker or another thread makes it or made it.
+    fn take(&mut self, p: &Pending, unqueued: bool) -> Option<bool> {
+        let new = match p.queue_state.load(Ordering::Relaxed) {
+            QUEUED | REQUESTED => false,
+            NOT_QUEUED if unqueued => true,
+            _ => return None,
+        };
+        p.queue_state.store(MAKING, Ordering::Relaxed);
+        Some(new)
+    }
+
     fn pop(&mut self, worker: usize) -> Option<Arc<Pending>> {
         self.done(worker);
         // A requested entry can have been claimed by a title thread ([`claim`]).
@@ -1801,10 +1855,17 @@ fn start(p: &Arc<Pending>, priority: u8) {
     let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(new) = queue.push(p, priority) {
         if new {
-            PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
+            note_queued();
         }
         AVAILABLE.notify_one();
     }
+}
+
+/// Counts a pipeline new to the makers ([`WAITING`], made down by
+/// [`finished`]): queued ([`start`]) or taken by the thread that asks for it
+/// ([`claim_asked`]). Under the queue's lock.
+fn note_queued() {
+    PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
 }
 
 fn next(worker: usize) -> Arc<Pending> {
@@ -2095,7 +2156,7 @@ fn workers() -> bool {
                         }
                         let asked = Instant::now();
                         let p = next(i);
-                        if boost_on_pop(lock, mark, &p, || set_own_thread_priority(true)) {
+                        if boost_on_pop(lock, mark, &p, raise_own_for_waiter) {
                             BOOSTS.fetch_add(1, Ordering::Relaxed);
                         }
                         // Below the title's own threads (loading, recording),
@@ -2168,6 +2229,22 @@ fn set_own_thread_priority(normal: bool) -> bool {
     let priority = if normal { THREAD_PRIORITY_NORMAL } else { THREAD_PRIORITY_BELOW_NORMAL };
     // SAFETY: a plain call on our own thread's pseudo handle.
     unsafe { SetThreadPriority(GetCurrentThread(), priority) != 0 }
+}
+
+/// The priority a worker has while it makes a pipeline a title thread waits
+/// for ([`boost_maker`], [`boost_on_pop`]): that of the title's recording
+/// threads, which kept a worker at normal off the processor while a frame
+/// stood for it. [`after_made`] sets the worker back.
+fn waited_priority(on: bool) -> i32 {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_NORMAL};
+    if on { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_NORMAL }
+}
+
+/// Raises the calling worker to [`waited_priority`]. Whether it was set.
+fn raise_own_for_waiter() -> bool {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
+    // SAFETY: a plain call on our own thread's pseudo handle.
+    unsafe { SetThreadPriority(GetCurrentThread(), waited_priority(claims_asked())) != 0 }
 }
 
 fn register_worker(i: usize) {
@@ -2263,8 +2340,8 @@ fn boost_maker(p: &Pending) {
         let handle = WORKER_HANDLES[i].load(Ordering::Acquire);
         handle != 0
             && unsafe {
-                use windows_sys::Win32::System::Threading::{SetThreadPriority, THREAD_PRIORITY_NORMAL};
-                SetThreadPriority(handle as windows_sys::Win32::Foundation::HANDLE, THREAD_PRIORITY_NORMAL) != 0
+                use windows_sys::Win32::System::Threading::SetThreadPriority;
+                SetThreadPriority(handle as windows_sys::Win32::Foundation::HANDLE, waited_priority(claims_asked())) != 0
             }
     });
     if raised {
@@ -2583,6 +2660,30 @@ mod tests {
     fn took(queue: &mut Queue, worker: usize) -> String {
         let p = queue.pop(worker).expect("a pipeline queued");
         p.shaders.iter().map(|s| s.hash.as_str()).collect::<Vec<_>>().join("+")
+    }
+
+    #[test]
+    fn a_waiting_asker_takes_its_pipeline_before_any_worker() {
+        let mut queue = Queue::new();
+        let released = pending("vertex", "released");
+        assert_eq!(queue.take(&released, false), None);
+        assert_eq!(released.queue_state.load(Ordering::Relaxed), NOT_QUEUED);
+        assert_eq!(queue.take(&released, true), Some(true));
+        assert!(queue.pop(0).is_none());
+        let [queued, asked, other] = [pending("vertex", "queued"), pending("compute", "asked"), pending("vertex", "other")];
+        queue.push(&queued, QUEUED);
+        queue.push(&asked, REQUESTED);
+        queue.push(&other, QUEUED);
+        assert_eq!(queue.take(&queued, true), Some(false));
+        assert_eq!(queue.take(&asked, false), Some(false));
+        assert_eq!(drained(&mut queue), ["other"]);
+        assert_eq!(queue.take(&other, true), None);
+        assert_eq!(queue.take(&released, true), None);
+    }
+
+    #[test]
+    fn a_waited_for_worker_is_raised_above_normal() {
+        assert!(waited_priority(true) > waited_priority(false));
     }
 
     #[test]

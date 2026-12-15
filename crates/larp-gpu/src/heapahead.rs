@@ -21,6 +21,8 @@ use crate::object::This;
 pub(crate) const ASKED: usize = usize::MAX - 0x5e;
 
 struct State {
+    /// The heap `ready` was made for, held until that list is sent or dropped.
+    ready_heap: Option<HeapRef>,
     frame: u64,
     heap: usize,
     asked: bool,
@@ -34,6 +36,7 @@ struct State {
 unsafe impl Send for State {}
 
 static STATE: Mutex<State> = Mutex::new(State {
+    ready_heap: None,
     frame: u64::MAX,
     heap: 0,
     asked: false,
@@ -190,6 +193,48 @@ fn started() -> bool {
     true
 }
 
+/// One reference on a title heap object: a switch of heaps in [`serves`] can
+/// let the last other one go while the pass or its list still needs it.
+struct HeapRef(usize);
+
+impl HeapRef {
+    fn take(heap: usize) -> HeapRef {
+        if heap != 0 {
+            crate::object::add_ref(heap as This);
+        }
+        HeapRef(heap)
+    }
+}
+
+impl Drop for HeapRef {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            // SAFETY: each guard owns one reference; Release is vtable slot 2.
+            unsafe {
+                let table = *(self.0 as *const *const [usize; 3]);
+                let release: extern "system" fn(This) -> u32 = std::mem::transmute((*table)[2]);
+                release(self.0 as This);
+            }
+        }
+    }
+}
+
+/// Whether the buffer views the title writes after the pass took its look, and
+/// before its list is sent, are looked at again ([`refresh_late`]).
+/// `LARP_HEAP_CATCHUP=0` turns it off.
+pub(crate) fn catch_up() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    on() && *ON.get_or_init(|| {
+        let on = catch_up_asked(std::env::var("LARP_HEAP_CATCHUP").ok().as_deref());
+        tracing::info!(on, "view-heap buffer pass: late buffer views are brought up to date (LARP_HEAP_CATCHUP)");
+        on
+    })
+}
+
+fn catch_up_asked(value: Option<&str>) -> bool {
+    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "off" | "false" | "no"))
+}
+
 fn serve() {
     loop {
         let heap = {
@@ -199,10 +244,10 @@ fn serve() {
             }
             st.asked = false;
             st.running = true;
-            st.heap
+            HeapRef::take(st.heap)
         };
         let began = Instant::now();
-        let made = make(heap as This);
+        let made = make(heap.0 as This);
         STATS[PASSES].fetch_add(1, Relaxed);
         STATS[PASS_US].fetch_add(began.elapsed().as_micros() as u64, Relaxed);
         {
@@ -211,6 +256,8 @@ fn serve() {
             st.ready = made;
             if st.ready.is_none() {
                 st.covered = false;
+            } else {
+                st.ready_heap = Some(heap);
             }
         }
         MADE.notify_all();
@@ -246,14 +293,8 @@ pub(crate) fn serves(heap: usize) -> bool {
         let before = std::mem::replace(&mut st.heap, heap);
         st.covered = false;
         drop(st);
-        if before != 0 {
-            // SAFETY: COM object previously AddRef'd by us; Release is vtable slot 2.
-            unsafe {
-                let table = *(before as *const *const [usize; 3]);
-                let release: extern "system" fn(This) -> u32 = std::mem::transmute((*table)[2]);
-                release(before as This);
-            }
-        }
+        // (The reference taken when it became the heap.)
+        drop(HeapRef(before));
         STATS[INSIDE].fetch_add(1, Relaxed);
         return false;
     }
@@ -269,7 +310,7 @@ pub(crate) fn kick() {
     if !on() {
         return;
     }
-    let unsent = {
+    let (unsent, unsent_heap) = {
         let mut st = state();
         let unsent = st.ready.take();
         if st.heap == 0 {
@@ -280,9 +321,10 @@ pub(crate) fn kick() {
             st.asked = true;
             st.covered = true;
         }
-        unsent
+        (unsent, st.ready_heap.take())
     };
     WORK.notify_one();
+    drop(unsent_heap);
     if let Some(list) = unsent {
         STATS[DROPPED].fetch_add(1, Relaxed);
         crate::list::recycle(vec![list], &[]);
@@ -320,10 +362,56 @@ pub(crate) fn before(lists: &[This]) -> Option<Detached> {
         STATS[STOOD_MOST].fetch_max(us, Relaxed);
     }
     let list = st.ready.take();
+    let heap = st.ready_heap.take();
+    drop(st);
+    if let (Some(list), Some(heap)) = (&list, heap)
+        && catch_up()
+    {
+        refresh_late(heap.0 as This, list);
+    }
     if list.is_some() {
         STATS[SENT].fetch_add(1, Relaxed);
     }
     list
+}
+
+/// Looks again at the buffer views the title wrote since the pass took its
+/// look, before the pass's list is sent: a character whose pose buffer changed
+/// in that time was drawn one frame with the old one (a T-pose). The list is
+/// closed, so this only defers copies to its submission and records nothing.
+/// After JHX v1.2 (GPL-3.0-or-later).
+fn refresh_late(object: This, list: &Detached) {
+    use crate::askwhy::{Ask, Who};
+    let heap = crate::descriptor::heap(object);
+    let Some(host) = heap.host() else { return };
+    let began = Instant::now();
+    let slots = host.late_buffers();
+    let written = slots.len() as u64;
+    let mut refreshed = 0u64;
+    for index in slots {
+        let Some(handle) = heap.handle(index) else { continue };
+        let Some(view) = host.mirror(index, handle, true) else { continue };
+        if let Some((copy, address, len)) = crate::descriptor::host::buffer_copy(&view) {
+            copy.shared().refresh(list.host(), address, len, Ask::sized(Who::HeapViews, len));
+            refreshed += 1;
+        }
+    }
+    /// Passes, slots written late, copies refreshed, microseconds, the most.
+    static LATE: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+    let us = began.elapsed().as_micros() as u64;
+    LATE[1].fetch_add(written, Relaxed);
+    LATE[2].fetch_add(refreshed, Relaxed);
+    LATE[3].fetch_add(us, Relaxed);
+    LATE[4].fetch_max(us, Relaxed);
+    if (LATE[0].fetch_add(1, Relaxed) + 1) % 1800 == 0 {
+        tracing::info!(
+            slots = LATE[1].swap(0, Relaxed),
+            refreshed = LATE[2].swap(0, Relaxed),
+            mean_us = LATE[3].swap(0, Relaxed) / 1800,
+            most_us = LATE[4].swap(0, Relaxed),
+            "view-heap buffer pass: late buffer views over 1800 passes (LARP_HEAP_CATCHUP)"
+        );
+    }
 }
 
 /// Logs per-frame heap-ahead stats at debug level.
@@ -345,4 +433,17 @@ pub(crate) fn report(frames: f64) {
         v[SERVED] / frames,
         v[INSIDE] / frames,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn late_views_are_looked_at_unless_turned_off() {
+        for on in [None, Some(""), Some("1"), Some("on")] {
+            assert!(super::catch_up_asked(on));
+        }
+        for off in ["0", " off ", "FALSE", "no"] {
+            assert!(!super::catch_up_asked(Some(off)));
+        }
+    }
 }
