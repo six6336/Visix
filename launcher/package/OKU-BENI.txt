@@ -9,7 +9,7 @@ Kurulum
    - Oyun klasörü: içinde game_scarlett_master.exe olan klasörü seç.
      Oyun bu pakette yoktur; kendi yasal kopyan olmalı.
    - Bilgisayar: launcher kendisi bakar. "Çökme önlemi" düğmesi isteğe bağlıdır.
-   - NVIDIA dosyaları: "İndir"e bas (yaklaşık 117 MB, NVIDIA'nın kendi sayfasından).
+   - NVIDIA dosyaları: "İndir"e bas (yaklaşık 118 MB, NVIDIA'nın kendi sayfasından).
 4. OYNA'ya bas.
 
 İlk açılış uzun sürer. Gölgelendiriciler senin bilgisayarında hazırlanır; bu sırada
