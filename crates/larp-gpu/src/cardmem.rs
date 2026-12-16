@@ -230,7 +230,11 @@ pub(crate) fn spare_bytes(figures: Option<Figures>, kept: u64) -> u64 {
     let room = figures.map_or(0, |f| {
         f.target().saturating_sub(f.used.saturating_sub(kept))
     });
-    (room / 2).clamp(SPARE_LEAST, SPARE_MOST)
+    // (With no room at all but the empty heaps' own, the one emptied last:
+    // the rest are the card's only memory to give back. The heaps are 32 or
+    // 16 MB on a card under 10 GB, `crate::texheap::block`.)
+    let least = if figures.is_some() && room == 0 { crate::texheap::block() } else { SPARE_LEAST };
+    (room / 2).clamp(least, SPARE_MOST)
 }
 
 /// The card's memory as the layer goes by it this frame; `None`: the

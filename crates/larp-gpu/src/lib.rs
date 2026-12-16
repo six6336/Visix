@@ -29,6 +29,7 @@ mod byteviews;
 mod pix;
 mod made;
 mod heaps;
+mod drivercache;
 mod ramtrim;
 mod bufahead;
 mod sparse;
