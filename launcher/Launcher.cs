@@ -382,7 +382,22 @@ namespace Visix
     {
         public static readonly string[] ControlKeys = { "auto", "mnk", "xbox", "ps" };
 
-        public static Dictionary<string, string> Env(string gameDir, string controls)
+        /// What makes the frames between the game's: Skodar (DLSS) on RTX 40 and 50,
+        /// AMD FSR's, which any card runs, on the rest.
+        public static string Generator(int rtx) { return rtx >= 40 ? "skodar" : External(rtx) ? "dlss" : "fsr"; }
+
+        public static string MfgFolder { get { return Path.Combine(Paths.Bin, "mfg"); } }
+
+        /// RTX 20 and 30: whether the player put MFG Unlocker's DLL in bin\mfg. It is not
+        /// in the package: it cannot be built from its published source, and it
+        /// carries program data under Intel's terms.
+        public static bool External(int rtx)
+        {
+            return (rtx == 20 || rtx == 30) &&
+                (File.Exists(Path.Combine(MfgFolder, "MFGUnlocker.dll")) || File.Exists(Path.Combine(MfgFolder, "winmm.dll")));
+        }
+
+        public static Dictionary<string, string> Env(string gameDir, string controls, int rtx)
         {
             var e = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             if (File.Exists(Paths.EnvFile))
@@ -393,6 +408,9 @@ namespace Visix
                     if (l.Length == 0 || l[0] == '#' || at <= 0) continue;
                     e[l.Substring(0, at).Trim()] = l.Substring(at + 1).Trim();
                 }
+            // RTX 40: the layer's own MFG unlocker, for 3x and 4x. It changes two bytes of
+            // NVIDIA's DLSS-G in memory, never the file. RTX 50 has them without it.
+            if ((rtx == 40 || External(rtx)) && !e.ContainsKey("LARP_MFG_UNLOCKER")) e["LARP_MFG_UNLOCKER"] = "1";
             e["LARP_GAME_DIR"] = gameDir;
             e["LARP_CACHE_DIR"] = Paths.Cache;
             e["LARP_DATA_DIR"] = Paths.Data;
@@ -420,7 +438,7 @@ namespace Visix
         /// Through cmd, so that the output goes straight to the log file and
         /// closing this window cannot disturb the game. The paths go in as
         /// variables: cmd does not read signs inside their values again.
-        public static ProcessStartInfo Command(string gameDir, string console, string controls, int budget, string log)
+        public static ProcessStartInfo Command(string gameDir, string console, string controls, int budget, int rtx, string log)
         {
             var p = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"));
             p.Arguments = "/d /v:off /s /c \"\"%VISIX_ENGINE%\" run \"%VISIX_GAME%\" --console " + console +
@@ -428,7 +446,7 @@ namespace Visix
             p.UseShellExecute = false;
             p.CreateNoWindow = true;
             p.WorkingDirectory = Paths.Root;
-            foreach (KeyValuePair<string, string> kv in Env(gameDir, controls))
+            foreach (KeyValuePair<string, string> kv in Env(gameDir, controls, rtx))
                 p.EnvironmentVariables[kv.Key] = kv.Value;
             p.EnvironmentVariables["VISIX_ENGINE"] = Paths.Engine;
             p.EnvironmentVariables["VISIX_GAME"] = Path.Combine(gameDir, Paths.GameExe);
@@ -540,7 +558,10 @@ namespace Visix
                 new Choice("2560x1440", "2560 x 1440"), new Choice("3440x1440", "3440 x 1440"), new Choice("3840x2160", "3840 x 2160") });
             AddChoice("Görüntü kalitesi", quality, 20, 366, new[] { new Choice("native", "En yüksek (doğal)"), new Choice("ultra quality", "Ultra kalite"),
                 new Choice("quality", "Kalite"), new Choice("balanced", "Dengeli"), new Choice("performance", "Performans") });
-            AddChoice("Kare üretimi (RTX 40/50)", frames, 237, 366, new[] { new Choice("off", "Kapalı"), new Choice("2x", "2x"), new Choice("3x", "3x (RTX 50)"), new Choice("4x", "4x (RTX 50)") });
+            bool dlssFrames = pc.RtxSeries >= 40 || Engine.External(pc.RtxSeries);
+            AddChoice(dlssFrames ? "Kare üretimi (DLSS)" : "Kare üretimi (AMD FSR)", frames, 237, 366, dlssFrames
+                ? new[] { new Choice("off", "Kapalı"), new Choice("2x", "2x"), new Choice("3x", "3x"), new Choice("4x", "4x") }
+                : new[] { new Choice("off", "Kapalı"), new Choice("2x", "2x") });
 
             var hint = new Label { Text = "Diğer ayarlar oyunda F10 ile açılır.", ForeColor = Theme.Dim, Location = new Point(S(454), S(388)), Size = new Size(S(206), S(22)) };
             Controls.Add(hint);
@@ -638,7 +659,6 @@ namespace Visix
             Pick(resolution, Ini.Get(Paths.SettingsIni, "resolution"), ScreenSize());
             Pick(quality, Ini.Get(Paths.SettingsIni, "upscaler_mode"), "quality");
             Pick(frames, Ini.Get(Paths.SettingsIni, "frame_generation"), "off");
-            frames.Enabled = pc.RtxSeries >= 40;
         }
 
         void SaveChoices()
@@ -650,12 +670,11 @@ namespace Visix
             // The first start only; afterwards the game's own menu has the word.
             if (Ini.Get(Paths.SettingsIni, "upscaler") == null)
                 SetGame("upscaler", pc.RtxSeries > 0 ? "dlss" : "fsr");
-            if (pc.RtxSeries >= 40)
-            {
-                SetGame("frame_generation", Picked(frames));
-                string g = Ini.Get(Paths.SettingsIni, "frame_generator");
-                if (g == null || g == "default") SetGame("frame_generator", "skodar");
-            }
+            SetGame("frame_generation", Picked(frames));
+            string g = Ini.Get(Paths.SettingsIni, "frame_generator");
+            // Below RTX 40 the DLL in bin\mfg decides: DLSS's frames with it, FSR's without.
+            bool follow = pc.RtxSeries < 40 && (g == "dlss" || g == "fsr");
+            if (g == null || g == "default" || follow) SetGame("frame_generator", Engine.Generator(pc.RtxSeries));
         }
 
         static void SetGame(string key, string value)
@@ -802,7 +821,7 @@ namespace Visix
             }
             string log = Path.Combine(Paths.Logs, "visix-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
             Process p;
-            try { p = Process.Start(Engine.Command(gameDir, Picked(console), Picked(controls), Machine.StreamBudget(pc.VramMb), log)); }
+            try { p = Process.Start(Engine.Command(gameDir, Picked(console), Picked(controls), Machine.StreamBudget(pc.VramMb), pc.RtxSeries, log)); }
             catch (Exception e) { MessageBox.Show(this, "Oyun başlatılamadı.\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
             running = true;
             status.Text = "Oyun açılıyor. İlk açılış uzun sürer: gölgelendiriciler hazırlanır, bilgisayar donmuş gibi görünebilir. Kapatma, bekle.";

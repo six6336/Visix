@@ -47,10 +47,20 @@ namespace Visix
             File.Copy(a[1], Paths.Engine, true);
             string game = Path.Combine(dir, "Oyun & ş%TEMP%");
             string log = Path.Combine(Paths.Logs, "x.log");
-            using (Process p = Process.Start(Engine.Command(game, "series-x", "mnk", 4500, log))) { p.WaitForExit(); Is(p.ExitCode, 7, "exit code comes through"); }
+            using (Process p = Process.Start(Engine.Command(game, "series-x", "mnk", 4500, 40, log))) { p.WaitForExit(); Is(p.ExitCode, 7, "exit code comes through"); }
             string said = File.ReadAllText(log, Encoding.UTF8);
             Is(said.Contains("[run][" + Path.Combine(game, Paths.GameExe) + "][--console][series-x][--stream-budget][4500][--execute]"), true, "arguments");
             Is(said.Contains("LARP_CONTROLS=mnk"), true, "environment");
+            Is(said.Contains("LARP_MFG_UNLOCKER=1"), true, "unlocker on for RTX 40");
+            foreach (int rtx in new[] { 0, 20, 30, 50 })
+                Is(Engine.Env(game, "auto", rtx).ContainsKey("LARP_MFG_UNLOCKER"), false, "unlocker not asked for on " + rtx);
+            Is(Engine.Generator(50) + Engine.Generator(40) + Engine.Generator(30) + Engine.Generator(0), "skodarskodarfsrfsr", "generators");
+            Directory.CreateDirectory(Engine.MfgFolder);
+            string dll = Path.Combine(Engine.MfgFolder, "MFGUnlocker.dll");
+            File.WriteAllText(dll, "");
+            Is(Engine.Env(game, "auto", 30).ContainsKey("LARP_MFG_UNLOCKER") && Engine.Generator(30) == "dlss", true, "the player's own DLL is used on 30");
+            Is(Engine.Env(game, "auto", 50).ContainsKey("LARP_MFG_UNLOCKER") || Engine.Generator(50) != "skodar", false, "and not on 50");
+            File.Delete(dll);
             Is(said.Contains("LARP_DATA_DIR=" + Paths.Data), true, "data folder");
             if (failed > 0) Console.WriteLine(said);
 
