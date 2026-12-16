@@ -29,10 +29,10 @@ Kare üretimi
   Normal kare hızı çok düşükken açmak gecikmeyi artırır.
 
 RTX 20/30'da 3x ve 4x (isteğe bağlı, denenmedi)
-  Başka bir projenin dosyası gerekir: MFG Unlocker, https://github.com/dashdogy/MFG-Unlocker/releases
-  Visix onu içermez ve denetlemez; indirip kullanmak senin kararın.
-  MFGUnlocker.dll dosyasını bin\mfg klasörüne koy (klasör yoksa aç), launcher'ı kapatıp yeniden aç.
-  Görüntü bozulur ya da DLSS çalışmazsa dosyayı sil: yeniden AMD FSR 2x kullanılır.
+  Launcher'da "3x/4x'i aç (indir)" tuşuna bas. Başka bir projenin dosyası olan MFG Unlocker 1.7.3,
+  yazarının sayfasından iner: https://github.com/dashdogy/MFG-Unlocker
+  Visix'in parçası değildir. Görüntü bozulur ya da DLSS çalışmazsa aynı tuşla kaldır;
+  yeniden AMD FSR 2x kullanılır.
 
 Yavaşsa sırayla dene
   - Görüntü kalitesi: Dengeli ya da Performans
@@ -42,7 +42,7 @@ Yavaşsa sırayla dene
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatma. Zip'in SHA256 değerini paketi gönderen kişiden iste ve karşılaştır:
-    PowerShell'de:  Get-FileHash .\Visix-1.1.zip
+    PowerShell'de:  Get-FileHash .\Visix-1.2.zip
 
 Sorun olursa
   Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki larp-logs-....zip dosyasını

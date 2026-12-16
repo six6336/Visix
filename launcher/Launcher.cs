@@ -89,8 +89,12 @@ namespace Visix
         }
         public const string VcUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
 
+        /// A computer to show in place of this one (the tests').
+        public static Machine Pretend = null;
+
         public static Machine Read()
         {
+            if (Pretend != null) return Pretend;
             var r = new Machine();
             try
             {
@@ -377,6 +381,65 @@ namespace Visix
         }
     }
 
+    /// MFG Unlocker by dashdogy, for 3x and 4x on RTX 20 and 30. Not in the package;
+    /// taken from its author's release when the player asks, and only that release.
+    static class MfgUnlocker
+    {
+        public const string Page = "https://github.com/dashdogy/MFG-Unlocker";
+        public static string Url = Page + "/releases/download/v1.7.3/MFGUnlocker-v1.7.3.zip";
+        public static long Size = 5365303;
+        public static string Sha256 = "004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222";
+        public const string Dll = "MFGUnlocker.dll";
+        const long MostDll = 64L << 20;
+
+        public static void Fetch(Action<string, int> progress)
+        {
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            var q = (HttpWebRequest)WebRequest.Create(Url);
+            q.UserAgent = "Visix"; q.Timeout = 30000; q.ReadWriteTimeout = 30000;
+            var zip = new MemoryStream();
+            using (WebResponse r = q.GetResponse())
+            using (Stream s = r.GetResponseStream())
+            {
+                var b = new byte[1 << 16];
+                int n, last = -1;
+                while ((n = s.Read(b, 0, b.Length)) > 0)
+                {
+                    zip.Write(b, 0, n);
+                    if (zip.Length > Size) break;
+                    int pct = (int)(zip.Length * 100 / Size);
+                    if (pct != last) { last = pct; progress(Dll, pct); }
+                }
+            }
+            zip.Position = 0;
+            string got;
+            using (SHA256 h = SHA256.Create()) got = BitConverter.ToString(h.ComputeHash(zip)).Replace("-", "").ToLowerInvariant();
+            if (zip.Length != Size || got != Sha256)
+                throw new InvalidDataException("İnen dosya beklenen MFG Unlocker sürümü değil (SHA256 tutmadı). Kullanılmadı.");
+            zip.Position = 0;
+            using (var a = new ZipArchive(zip, ZipArchiveMode.Read))
+            {
+                ZipArchiveEntry e = a.GetEntry(Dll);
+                if (e == null || e.Length > MostDll) throw new InvalidDataException("Zip'in içinde " + Dll + " yok.");
+                Directory.CreateDirectory(Engine.MfgFolder);
+                string target = Path.Combine(Engine.MfgFolder, Dll), temp = target + ".indiriliyor";
+                using (Stream s = e.Open())
+                using (FileStream to = File.Create(temp)) s.CopyTo(to);
+                if (File.Exists(target)) File.Delete(target);
+                File.Move(temp, target);
+            }
+        }
+
+        public static void Remove()
+        {
+            foreach (string n in new[] { Dll, "winmm.dll" })
+            {
+                string f = Path.Combine(Engine.MfgFolder, n);
+                if (File.Exists(f)) File.Delete(f);
+            }
+        }
+    }
+
     /// Starting the layer.
     static class Engine
     {
@@ -521,7 +584,8 @@ namespace Visix
         readonly Step game, system, nvidia;
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
             quality = new ComboBox(), frames = new ComboBox();
-        readonly Button play = new Button();
+        readonly Button play = new Button(), unlocker = new Button();
+        readonly Label framesName;
         readonly Label status = new Label();
         readonly ProgressBar bar = new ProgressBar();
         string gameDir = "";
@@ -558,13 +622,16 @@ namespace Visix
                 new Choice("2560x1440", "2560 x 1440"), new Choice("3440x1440", "3440 x 1440"), new Choice("3840x2160", "3840 x 2160") });
             AddChoice("Görüntü kalitesi", quality, 20, 366, new[] { new Choice("native", "En yüksek (doğal)"), new Choice("ultra quality", "Ultra kalite"),
                 new Choice("quality", "Kalite"), new Choice("balanced", "Dengeli"), new Choice("performance", "Performans") });
-            bool dlssFrames = pc.RtxSeries >= 40 || Engine.External(pc.RtxSeries);
-            AddChoice(dlssFrames ? "Kare üretimi (DLSS)" : "Kare üretimi (AMD FSR)", frames, 237, 366, dlssFrames
-                ? new[] { new Choice("off", "Kapalı"), new Choice("2x", "2x"), new Choice("3x", "3x"), new Choice("4x", "4x") }
-                : new[] { new Choice("off", "Kapalı"), new Choice("2x", "2x") });
+            framesName = AddChoice("", frames, 237, 366, new Choice[0]);
 
-            var hint = new Label { Text = "Diğer ayarlar oyunda F10 ile açılır.", ForeColor = Theme.Dim, Location = new Point(S(454), S(388)), Size = new Size(S(206), S(22)) };
+            bool older = pc.RtxSeries == 20 || pc.RtxSeries == 30;
+            var hint = new Label { Text = "Diğer ayarlar oyunda F10'da.", ForeColor = Theme.Dim, Location = new Point(S(454), S(older ? 366 : 388)), Size = new Size(S(206), S(20)) };
             Controls.Add(hint);
+            Theme.Flat(unlocker, false);
+            unlocker.SetBounds(S(454), S(386), S(206), S(27));
+            unlocker.Visible = older;
+            unlocker.Click += delegate { Unlocker(); };
+            Controls.Add(unlocker);
 
             Theme.Flat(play, true); play.Font = Theme.Play; play.Text = "OYNA";
             play.SetBounds(S(20), S(434), S(640), S(54));
@@ -604,9 +671,10 @@ namespace Visix
             return p;
         }
 
-        void AddChoice(string name, ComboBox c, int x, int y, Choice[] items)
+        Label AddChoice(string name, ComboBox c, int x, int y, Choice[] items)
         {
-            Controls.Add(new Label { Text = name, ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(x), S(y)) });
+            var label = new Label { Text = name, ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(x), S(y)) };
+            Controls.Add(label);
             c.DropDownStyle = ComboBoxStyle.DropDownList; c.FlatStyle = FlatStyle.Flat;
             c.BackColor = Theme.Card; c.ForeColor = Theme.Text;
             c.DrawMode = DrawMode.OwnerDrawFixed; c.ItemHeight = S(20);
@@ -620,6 +688,7 @@ namespace Visix
             c.SetBounds(S(x), S(y + 20), S(206), S(26));
             foreach (Choice i in items) c.Items.Add(i);
             Controls.Add(c);
+            return label;
         }
 
         void AddLink(string text, int x, EventHandler click)
@@ -658,7 +727,48 @@ namespace Visix
         {
             Pick(resolution, Ini.Get(Paths.SettingsIni, "resolution"), ScreenSize());
             Pick(quality, Ini.Get(Paths.SettingsIni, "upscaler_mode"), "quality");
-            Pick(frames, Ini.Get(Paths.SettingsIni, "frame_generation"), "off");
+            LoadFrames(Ini.Get(Paths.SettingsIni, "frame_generation"));
+        }
+
+        void LoadFrames(string value)
+        {
+            bool external = Engine.External(pc.RtxSeries), dlss = pc.RtxSeries >= 40 || external;
+            framesName.Text = dlss ? "Kare üretimi (DLSS)" : "Kare üretimi (AMD FSR)";
+            unlocker.Text = external ? "3x/4x dosyasını kaldır" : "3x/4x'i aç (indir)";
+            frames.Items.Clear();
+            foreach (string v in dlss ? new[] { "off", "2x", "3x", "4x" } : new[] { "off", "2x" })
+                frames.Items.Add(new Choice(v, v == "off" ? "Kapalı" : v));
+            // FSR makes one frame to each, whatever was chosen before.
+            if (!dlss && !string.IsNullOrEmpty(value) && value != "off" && value != "default") value = "2x";
+            Pick(frames, value, "off");
+        }
+
+        void Unlocker()
+        {
+            if (busy || running || Engine.Running()) { status.Text = "Önce oyunu kapat."; return; }
+            if (Engine.External(pc.RtxSeries))
+            {
+                if (MessageBox.Show(this, "MFG Unlocker dosyası silinsin mi?\n\nKare üretimi yeniden AMD FSR 2x olur. İstersen sonra tekrar indirebilirsin.",
+                    "3x/4x", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                try { MfgUnlocker.Remove(); status.Text = "MFG Unlocker kaldırıldı."; }
+                catch (Exception e) { status.Text = "Silinemedi: " + e.Message; }
+                LoadFrames(Picked(frames));
+                return;
+            }
+            string ask = "RTX 20/30'da 3x ve 4x için MFG Unlocker 1.7.3 indirilecek (5,4 MB):\n" + MfgUnlocker.Page + "\n\n" +
+                "- Visix'in parçası değildir, başka bir geliştiricinin imzasız dosyasıdır. İçinde Intel lisansına bağlı veriler vardır.\n" +
+                "- Doğru sürüm olduğu SHA256 ile doğrulanır.\n" +
+                "- Visix ile RTX 20/30'da denenmedi; DLSS'i bozabilir. Sorun olursa aynı tuşla kaldır.\n\nİndirilsin mi?";
+            if (MessageBox.Show(this, ask, "3x/4x", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            Work(true, delegate {
+                MfgUnlocker.Fetch(delegate(string what, int pct) {
+                    Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = "İndiriliyor: " + what + "  (%" + pct + ")"; } });
+                });
+            }, delegate {
+                LoadFrames(Picked(frames));
+                status.Text = Engine.External(pc.RtxSeries) ? "Hazır. Kare üretiminden 3x ya da 4x seçebilirsin."
+                    : "Dosya indi ama yerinde yok; virüs koruması kaldırmış olabilir.";
+            });
         }
 
         void SaveChoices()
@@ -721,6 +831,7 @@ namespace Visix
         void SetPlay()
         {
             bool open = Engine.Running();
+            unlocker.Enabled = !busy && !running && !open;
             play.Enabled = !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
             play.BackColor = play.Enabled ? Theme.Accent : Theme.Card;
             play.Text = running || open ? "OYUN AÇIK" : "OYNA";
