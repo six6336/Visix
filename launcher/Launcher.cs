@@ -548,6 +548,11 @@ namespace Visix
             Theme.Flat(play, true); play.Font = Theme.Play; play.Text = "OYNA";
             play.SetBounds(S(20), S(434), S(640), S(54));
             play.Click += delegate { Play(); };
+            play.Paint += delegate(object o, PaintEventArgs e) {
+                if (play.Enabled) return;
+                using (var b = new SolidBrush(Theme.Card)) e.Graphics.FillRectangle(b, play.ClientRectangle);
+                TextRenderer.DrawText(e.Graphics, play.Text, play.Font, play.ClientRectangle, Theme.Wait, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            };
             Controls.Add(play);
             bar.SetBounds(S(20), S(496), S(640), S(6)); bar.Visible = false; Controls.Add(bar);
             status.ForeColor = Theme.Dim; status.SetBounds(S(20), S(506), S(640), S(40)); Controls.Add(status);
@@ -583,6 +588,14 @@ namespace Visix
             Controls.Add(new Label { Text = name, ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(x), S(y)) });
             c.DropDownStyle = ComboBoxStyle.DropDownList; c.FlatStyle = FlatStyle.Flat;
             c.BackColor = Theme.Card; c.ForeColor = Theme.Text;
+            c.DrawMode = DrawMode.OwnerDrawFixed; c.ItemHeight = S(20);
+            c.DrawItem += delegate(object o, DrawItemEventArgs e) {
+                bool hot = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
+                using (var b = new SolidBrush(hot ? Theme.Accent : Theme.Card)) e.Graphics.FillRectangle(b, e.Bounds);
+                if (e.Index >= 0)
+                    TextRenderer.DrawText(e.Graphics, c.Items[e.Index].ToString(), c.Font, e.Bounds, c.Enabled ? Theme.Text : Theme.Wait,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+            };
             c.SetBounds(S(x), S(y + 20), S(206), S(26));
             foreach (Choice i in items) c.Items.Add(i);
             Controls.Add(c);
@@ -652,7 +665,7 @@ namespace Visix
 
         void Refresh3()
         {
-            if (gameDir == "") game.Show(Theme.Bad, "İçinde " + Paths.GameExe + " olan klasörü seç. Oyunun kendi yasal kopyan olmalı.");
+            if (gameDir == "") game.Show(Theme.Bad, "İçinde " + Paths.GameExe + " olan klasörü seç (kendi yasal kopyan).");
             else game.Show(Theme.Good, gameDir);
 
             string facts = (pc.Gpu == "" ? "Ekran kartı okunamadı" : pc.Gpu + ", " + Math.Round(pc.VramMb / 1024.0) + " GB") +
