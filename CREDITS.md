@@ -28,3 +28,15 @@ The notes below are that contribution's own, kept as written.
   console's own opacity test), the bodies' first instructions, the candidates' missing barycentrics, and the bottom
   structure's header +60 and the triangle's order byte, listed as the order byte and a base. Its third walk (the third
   view's, whose body keeps the nearest front face) is ours.
+## Visix
+
+Visix is a modified version of LarpCeption (itself a fork of larp, GPL-3.0-or-later), made in December 2026.
+It is not any of the projects below and they do not support it. Changes were ported, some rewritten, from these
+GPL-3.0-or-later projects; the commit messages and the comments in the code say what came from where:
+
+- LarpCeption and larp: the base.
+- Vodka: lighting order, Ray Reconstruction, first-person field of view, shader skips, DLAA at the exact size and others.
+- larp-more-better (lmb): texture heaps and compaction, tiled alias pool, mip read pool and others.
+- Legend, GhostX, bandaid, dilih, AMER, VCRR, JHX, Kelvaroq, Darner: single fixes and ideas.
+
+New in Visix: the launcher (`launcher/`) and the name in the menus and the window's caption.

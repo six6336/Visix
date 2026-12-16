@@ -1,0 +1,78 @@
+// Run by launcher\build.ps1 -Test. With a base address, the downloads are
+// taken from that server in place of NVIDIA's.
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+
+namespace Visix
+{
+    static class Tests
+    {
+        static int failed;
+        static void Is(object got, object want, string what)
+        {
+            bool ok = Equals(got, want);
+            if (!ok) failed++;
+            Console.WriteLine((ok ? "ok    " : "FAIL  ") + what + (ok ? "" : ": got " + got + ", want " + want));
+        }
+
+        static int Main(string[] a)
+        {
+            string dir = Path.GetFullPath(a[0]);
+            Is(Machine.Series("NVIDIA GeForce RTX 5070 Laptop GPU"), 50, "series 50 laptop");
+            Is(Machine.Series("NVIDIA GeForce RTX 3060"), 30, "series 30");
+            Is(Machine.Series("NVIDIA GeForce GTX 1660"), 0, "gtx is none");
+            Is(Machine.Series("AMD Radeon RX 7800 XT"), 0, "amd is none");
+            Is(Machine.StreamBudget(6144), 3000, "6 GB");
+            Is(Machine.StreamBudget(8188), 4500, "8 GB");
+            Is(Machine.StreamBudget(12288), 7000, "12 GB");
+            Machine m = Machine.Read();
+            Console.WriteLine("      this pc: " + m.Gpu + " " + m.VramMb + " MB, ram " + m.RamMb + " MB, avx2 " + m.Avx2);
+
+            string ini = Path.Combine(dir, "t", "settings.ini");
+            Ini.Set(ini, "picture", "resolution", "1920x1080");
+            Is(Ini.Get(ini, "resolution"), "1920x1080", "ini made");
+            File.WriteAllText(ini, "[picture]\n; about resolution = x\nresolution = default\nfps = 3\n[untested]\nwater = default\n");
+            Ini.Set(ini, "picture", "resolution", "1280x720");
+            Ini.Set(ini, "picture", "upscaler", "dlss");
+            string[] l = File.ReadAllLines(ini);
+            Is(string.Join("|", l), "[picture]|upscaler = dlss|; about resolution = x|resolution = 1280x720|fps = 3|[untested]|water = default", "ini kept in order");
+
+            // The command line with a folder full of awkward signs.
+            Paths.Root = Path.Combine(dir, "Çağrı & %PATH% (1) ^ ı!");
+            Directory.CreateDirectory(Paths.Bin);
+            Directory.CreateDirectory(Paths.Logs);
+            File.Copy(a[1], Paths.Engine, true);
+            string game = Path.Combine(dir, "Oyun & ş%TEMP%");
+            string log = Path.Combine(Paths.Logs, "x.log");
+            using (Process p = Process.Start(Engine.Command(game, "series-x", "mnk", 4500, log))) { p.WaitForExit(); Is(p.ExitCode, 7, "exit code comes through"); }
+            string said = File.ReadAllText(log, Encoding.UTF8);
+            Is(said.Contains("[run][" + Path.Combine(game, Paths.GameExe) + "][--console][series-x][--stream-budget][4500][--execute]"), true, "arguments");
+            Is(said.Contains("LARP_CONTROLS=mnk"), true, "environment");
+            Is(said.Contains("LARP_DATA_DIR=" + Paths.Data), true, "data folder");
+            if (failed > 0) Console.WriteLine(said);
+
+            if (a.Length > 2)
+            {
+                Nvidia.DlssBase = a[2] + "/rel/";
+                Nvidia.StreamlineZip = a[2] + "/streamline.zip";
+                Is(Nvidia.Missing().Count, 9, "all missing");
+                int last = 0; bool back = false;
+                Nvidia.Fetch(delegate(string w, int pct) { if (pct < last) back = true; last = pct; });
+                Is(last, 100, "progress ends at 100"); Is(back, false, "progress never goes back");
+                Is(Nvidia.Missing().Count, 0, "none missing");
+                // A wrong file must not be kept.
+                File.Delete(Nvidia.All[0].Target);
+                Nvidia.DlssBase = a[2] + "/bad/";
+                string error = "";
+                try { Nvidia.Fetch(delegate(string w, int pct) { }); } catch (Exception e) { error = e.Message; }
+                Is(error.Contains("SHA256"), true, "a wrong file is refused");
+                Is(File.Exists(Nvidia.All[0].Target), false, "and not kept");
+            }
+            Console.WriteLine(failed == 0 ? "all passed" : failed + " failed");
+            return failed;
+        }
+    }
+}

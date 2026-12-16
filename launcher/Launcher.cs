@@ -1,0 +1,887 @@
+// Visix launcher: one window that picks the game folder, fetches NVIDIA's own
+// files from NVIDIA's own releases, and starts the layer (bin\larp.exe).
+// Built with the .NET Framework compiler that ships with Windows (C# 5).
+// SPDX-License-Identifier: GPL-3.0-or-later
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+[assembly: AssemblyTitle("Visix")]
+[assembly: AssemblyProduct("Visix")]
+[assembly: AssemblyDescription("Visix launcher")]
+[assembly: AssemblyVersion("1.0.0.0")]
+
+namespace Visix
+{
+    static class Paths
+    {
+        public const string GameExe = "game_scarlett_master.exe";
+        public const string TitleId = "7952987A";
+        public static string Root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+        public static string Bin { get { return Path.Combine(Root, "bin"); } }
+        public static string Engine { get { return Path.Combine(Bin, "larp.exe"); } }
+        public static string Cache { get { return Path.Combine(Root, "cache"); } }
+        public static string Data { get { return Path.Combine(Root, "data"); } }
+        public static string Logs { get { return Path.Combine(Root, "logs"); } }
+        public static string GameDirFile { get { return Path.Combine(Root, "game-dir.txt"); } }
+        public static string LauncherIni { get { return Path.Combine(Root, "launcher.ini"); } }
+        public static string EnvFile { get { return Path.Combine(Bin, "visix.env"); } }
+        public static string SettingsIni { get { return Path.Combine(Data, TitleId, "settings.ini"); } }
+    }
+
+    /// The graphics card and memory of this computer.
+    class Machine
+    {
+        public string Gpu = "";
+        public long VramMb;
+        public long RamMb;
+        public bool Avx2;
+        public int WindowsBuild;
+
+        [StructLayout(LayoutKind.Sequential)]
+        class MemoryStatus
+        {
+            public uint Length = 64, Load;
+            public ulong Total, Avail, PageTotal, PageAvail, VirtualTotal, VirtualAvail, Extended;
+        }
+        [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx([In, Out] MemoryStatus m);
+        [DllImport("kernel32.dll")] static extern bool IsProcessorFeaturePresent(uint feature);
+
+        public bool Nvidia { get { return Gpu.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0; } }
+        /// 20, 30, 40, 50 for a GeForce RTX card, else 0.
+        public int RtxSeries { get { return Series(Gpu); } }
+
+        public static int Series(string gpu)
+        {
+            Match m = Regex.Match(gpu, @"GeForce RTX (\d{2})\d{2}\b", RegexOptions.IgnoreCase);
+            return m.Success ? int.Parse(m.Groups[1].Value) : 0;
+        }
+
+        /// The streamed-memory budget in MB (as in the build this came from).
+        public static int StreamBudget(long vramMb)
+        {
+            if (vramMb <= 0) return 4500;
+            if (vramMb < 7000) return 3000;
+            if (vramMb < 11000) return 4500;
+            return 7000;
+        }
+
+        /// Whether Microsoft's Visual C++ runtime, which larp.exe is linked to, is installed.
+        public static bool VcRuntime()
+        {
+            foreach (string n in new[] { "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll" })
+                if (!File.Exists(Path.Combine(Environment.SystemDirectory, n))) return false;
+            return true;
+        }
+        public const string VcUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
+
+        public static Machine Read()
+        {
+            var r = new Machine();
+            try
+            {
+                using (RegistryKey c = Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+                    foreach (string n in c.GetSubKeyNames())
+                    {
+                        if (!Regex.IsMatch(n, @"^\d{4}$")) continue;
+                        using (RegistryKey k = c.OpenSubKey(n))
+                        {
+                            if (k == null) continue;
+                            string name = k.GetValue("DriverDesc") as string;
+                            object size = k.GetValue("HardwareInformation.qwMemorySize");
+                            if (name == null || !(size is long)) continue;
+                            long mb = (long)size >> 20;
+                            if (mb > r.VramMb) { r.VramMb = mb; r.Gpu = name; }
+                        }
+                    }
+            }
+            catch (Exception) { }
+            try
+            {
+                var m = new MemoryStatus();
+                if (GlobalMemoryStatusEx(m)) r.RamMb = (long)(m.Total >> 20);
+            }
+            catch (Exception) { }
+            r.Avx2 = IsProcessorFeaturePresent(40);
+            try
+            {
+                using (RegistryKey k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+                    int.TryParse(k.GetValue("CurrentBuildNumber") as string, out r.WindowsBuild);
+            }
+            catch (Exception) { }
+            return r;
+        }
+    }
+
+    /// `key = value` files: the game's settings.ini (its comments and order are
+    /// kept) and the launcher's own.
+    static class Ini
+    {
+        static bool Entry(string line, out string key, out string value)
+        {
+            key = value = null;
+            string t = line.Trim();
+            if (t.Length == 0 || t[0] == ';' || t[0] == '#' || t[0] == '[') return false;
+            int at = t.IndexOf('=');
+            if (at < 0) return false;
+            key = t.Substring(0, at).Trim();
+            value = t.Substring(at + 1).Split(';', '#')[0].Trim();
+            return true;
+        }
+
+        public static string Get(string path, string key)
+        {
+            if (!File.Exists(path)) return null;
+            string found = null, k, v;
+            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+                if (Entry(line, out k, out v) && k == key) found = v;
+            return found;
+        }
+
+        public static void Set(string path, string section, string key, string value)
+        {
+            var lines = new List<string>();
+            if (File.Exists(path)) lines.AddRange(File.ReadAllLines(path, Encoding.UTF8));
+            string text = key + " = " + value, k, v;
+            int at = lines.FindLastIndex(delegate(string l) { return Entry(l, out k, out v) && k == key; });
+            if (at >= 0) lines[at] = text;
+            else
+            {
+                string header = "[" + section + "]";
+                int s = lines.FindIndex(delegate(string l) { return l.Trim() == header; });
+                if (s < 0) { lines.Add(header); s = lines.Count - 1; }
+                lines.Insert(s + 1, text);
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string temp = path + ".yeni";
+            File.WriteAllLines(temp, lines.ToArray(), new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(temp, path, null);
+            else File.Move(temp, path);
+        }
+    }
+
+    /// A file on a web server read as a seekable stream, in blocks: a few small
+    /// files of a large zip are taken without the rest of it.
+    class WebFile : Stream
+    {
+        const int Block = 1 << 20;
+        readonly string url;
+        readonly long length;
+        long position;
+        readonly Dictionary<long, byte[]> blocks = new Dictionary<long, byte[]>();
+        public long Received;
+
+        public WebFile(string url)
+        {
+            this.url = url;
+            using (HttpWebResponse r = Ask(0, 0))
+            {
+                string range = r.Headers["Content-Range"];
+                if (r.StatusCode != HttpStatusCode.PartialContent || range == null)
+                    throw new IOException("Sunucu dosyanın parçasını vermedi.");
+                length = long.Parse(range.Substring(range.IndexOf('/') + 1));
+            }
+        }
+
+        HttpWebResponse Ask(long from, long to)
+        {
+            var q = (HttpWebRequest)WebRequest.Create(url);
+            q.UserAgent = "Visix";
+            q.Timeout = 30000;
+            q.ReadWriteTimeout = 30000;
+            q.AddRange(from, to);
+            return (HttpWebResponse)q.GetResponse();
+        }
+
+        byte[] Get(long index)
+        {
+            byte[] b;
+            if (blocks.TryGetValue(index, out b)) return b;
+            long from = index * Block, to = Math.Min(length, from + Block) - 1;
+            b = new byte[to - from + 1];
+            using (HttpWebResponse r = Ask(from, to))
+            using (Stream s = r.GetResponseStream())
+            {
+                if (r.StatusCode != HttpStatusCode.PartialContent) throw new IOException("Sunucu dosyanın parçasını vermedi.");
+                int at = 0;
+                while (at < b.Length)
+                {
+                    int n = s.Read(b, at, b.Length - at);
+                    if (n <= 0) throw new IOException("İndirme yarıda kesildi.");
+                    at += n;
+                }
+            }
+            Received += b.Length;
+            blocks[index] = b;
+            return b;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            if (position >= length || count <= 0) return 0;
+            byte[] b = Get(position / Block);
+            int at = (int)(position % Block);
+            int n = Math.Min(count, b.Length - at);
+            Buffer.BlockCopy(b, at, buffer, offset, n);
+            position += n;
+            return n;
+        }
+        public override long Seek(long offset, SeekOrigin origin)
+        {
+            position = origin == SeekOrigin.Begin ? offset : origin == SeekOrigin.Current ? position + offset : length + offset;
+            return position;
+        }
+        public override bool CanRead { get { return true; } }
+        public override bool CanSeek { get { return true; } }
+        public override bool CanWrite { get { return false; } }
+        public override long Length { get { return length; } }
+        public override long Position { get { return position; } set { position = value; } }
+        public override void Flush() { }
+        public override void SetLength(long value) { throw new NotSupportedException(); }
+        public override void Write(byte[] b, int o, int c) { throw new NotSupportedException(); }
+    }
+
+    class NvFile
+    {
+        public string Name, Folder, Sha256;
+        public long Size;
+        public bool Zipped;
+        public NvFile(string folder, string name, long size, string sha, bool zipped)
+        { Folder = folder; Name = name; Size = size; Sha256 = sha; Zipped = zipped; }
+        public string Target { get { return Path.Combine(Paths.Bin, Folder, Name); } }
+    }
+
+    /// NVIDIA's files. Their licence keeps them out of a GPL package, so each
+    /// computer takes them from NVIDIA's releases; every one is checked
+    /// against the digest of the file this build was played with.
+    static class Nvidia
+    {
+        public static string DlssBase = "https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16/lib/Windows_x86_64/rel/";
+        public static string StreamlineZip = "https://github.com/NVIDIAGameWorks/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip";
+        public const string LicenceUrl = "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt";
+
+        public static NvFile[] All = {
+            new NvFile("dlss", "nvngx_dlss.dll", 58956912, "d00b5b0ab29c3ca101b70c3a5ecb3a01b7ef33766a3383a28a18623083e6123e", false),
+            new NvFile("dlss", "nvngx_dlssd.dll", 48343664, "b49435ae346f227feafe7bbe937d88277ea0ee7323975ec06488f377fdb46cee", false),
+            new NvFile("dlss", "nvngx_dlssg.dll", 7506544, "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7", false),
+            new NvFile("streamline", "nvngx_dlssg.dll", 7506544, "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7", false),
+            new NvFile("streamline", "sl.common.dll", 843904, "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75", true),
+            new NvFile("streamline", "sl.dlss_g.dll", 637056, "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f", true),
+            new NvFile("streamline", "sl.interposer.dll", 652928, "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf", true),
+            new NvFile("streamline", "sl.pcl.dll", 360064, "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770", true),
+            new NvFile("streamline", "sl.reflex.dll", 388736, "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122", true),
+        };
+
+        public static List<NvFile> Missing()
+        {
+            var r = new List<NvFile>();
+            foreach (NvFile f in All)
+            {
+                var i = new FileInfo(f.Target);
+                if (!i.Exists || i.Length != f.Size) r.Add(f);
+            }
+            return r;
+        }
+
+        static string Digest(string path)
+        {
+            using (SHA256 h = SHA256.Create())
+            using (FileStream s = File.OpenRead(path))
+                return BitConverter.ToString(h.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
+        }
+
+        static void Place(NvFile f, string temp)
+        {
+            if (Digest(temp) != f.Sha256)
+            {
+                File.Delete(temp);
+                throw new InvalidDataException(f.Name + " beklenen dosya değil (SHA256 tutmadı). Dosya silindi.");
+            }
+            if (File.Exists(f.Target)) File.Delete(f.Target);
+            File.Move(temp, f.Target);
+        }
+
+        /// Takes every missing file. `progress` gets a text and 0 to 100.
+        public static void Fetch(Action<string, int> progress)
+        {
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            List<NvFile> missing = Missing();
+            long total = 0, done = 0;
+            foreach (NvFile f in missing) total += f.Size;
+            ZipArchive zip = null;
+            try
+            {
+                foreach (NvFile f in missing)
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(f.Target));
+                    string temp = f.Target + ".indiriliyor";
+                    progress(f.Name, (int)(done * 100 / total));
+                    NvFile same = Array.Find(All, delegate(NvFile o) {
+                        return o != f && o.Sha256 == f.Sha256 && File.Exists(o.Target); });
+                    if (same != null) File.Copy(same.Target, temp, true);
+                    else if (f.Zipped)
+                    {
+                        if (zip == null) zip = new ZipArchive(new WebFile(StreamlineZip), ZipArchiveMode.Read);
+                        ZipArchiveEntry e = zip.GetEntry("bin/x64/" + f.Name);
+                        if (e == null) throw new InvalidDataException("NVIDIA paketinde " + f.Name + " yok.");
+                        using (Stream s = e.Open()) Save(s, temp, f, done, total, progress);
+                    }
+                    else
+                    {
+                        var q = (HttpWebRequest)WebRequest.Create(DlssBase + f.Name);
+                        q.UserAgent = "Visix";
+                        q.Timeout = 30000;
+                        q.ReadWriteTimeout = 30000;
+                        using (WebResponse r = q.GetResponse())
+                        using (Stream s = r.GetResponseStream()) Save(s, temp, f, done, total, progress);
+                    }
+                    Place(f, temp);
+                    done += f.Size;
+                }
+                progress("Tamam", 100);
+            }
+            finally { if (zip != null) zip.Dispose(); }
+        }
+
+        static void Save(Stream from, string path, NvFile f, long done, long total, Action<string, int> progress)
+        {
+            var b = new byte[1 << 16];
+            long got = 0;
+            int last = -1;
+            using (FileStream to = File.Create(path))
+                while (true)
+                {
+                    int n = from.Read(b, 0, b.Length);
+                    if (n <= 0) break;
+                    got += n;
+                    if (got > f.Size) throw new InvalidDataException(f.Name + " beklenenden büyük.");
+                    to.Write(b, 0, n);
+                    int pct = (int)((done + got) * 100 / total);
+                    if (pct != last) { last = pct; progress(f.Name, pct); }
+                }
+        }
+    }
+
+    /// Starting the layer.
+    static class Engine
+    {
+        public static readonly string[] ControlKeys = { "auto", "mnk", "xbox", "ps" };
+
+        public static Dictionary<string, string> Env(string gameDir, string controls)
+        {
+            var e = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (File.Exists(Paths.EnvFile))
+                foreach (string raw in File.ReadAllLines(Paths.EnvFile, Encoding.UTF8))
+                {
+                    string l = raw.Trim();
+                    int at = l.IndexOf('=');
+                    if (l.Length == 0 || l[0] == '#' || at <= 0) continue;
+                    e[l.Substring(0, at).Trim()] = l.Substring(at + 1).Trim();
+                }
+            e["LARP_GAME_DIR"] = gameDir;
+            e["LARP_CACHE_DIR"] = Paths.Cache;
+            e["LARP_DATA_DIR"] = Paths.Data;
+            e["LARP_DLSS_PATH"] = Path.Combine(Paths.Bin, "dlss");
+            e["LARP_FSR_PATH"] = Path.Combine(Paths.Bin, "fsr");
+            e["LARP_SHADER_REPLACE"] = Path.Combine(Paths.Bin, "shader-replace");
+            e["LARP_CONTROLS_INI"] = Path.Combine(Paths.Root, "controls.ini");
+            switch (controls)
+            {
+                case "mnk":
+                    e["LARP_CONTROLS"] = "mnk"; e["LARP_PROMPTS"] = "keys"; e["LARP_MOUSE_CAMERA"] = "direct";
+                    e["LARP_KEYBOARD_DRIVING"] = "1"; e["LARP_VEHICLE_AUTO_CENTER"] = "0";
+                    break;
+                case "xbox":
+                    e["LARP_CONTROLS"] = "pad"; e["LARP_PROMPTS"] = "xbox"; e["LARP_KEYBOARD_DRIVING"] = "0";
+                    break;
+                case "ps":
+                    e["LARP_CONTROLS"] = "pad"; e["LARP_PROMPTS"] = "playstation"; e["LARP_DS_TRIGGERS"] = "1";
+                    e["LARP_KEYBOARD_DRIVING"] = "0";
+                    break;
+            }
+            return e;
+        }
+
+        /// Through cmd, so that the output goes straight to the log file and
+        /// closing this window cannot disturb the game. The paths go in as
+        /// variables: cmd does not read signs inside their values again.
+        public static ProcessStartInfo Command(string gameDir, string console, string controls, int budget, string log)
+        {
+            var p = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"));
+            p.Arguments = "/d /v:off /s /c \"\"%VISIX_ENGINE%\" run \"%VISIX_GAME%\" --console " + console +
+                " --stream-budget " + budget + " --execute > \"%VISIX_LOG%\" 2>&1\"";
+            p.UseShellExecute = false;
+            p.CreateNoWindow = true;
+            p.WorkingDirectory = Paths.Root;
+            foreach (KeyValuePair<string, string> kv in Env(gameDir, controls))
+                p.EnvironmentVariables[kv.Key] = kv.Value;
+            p.EnvironmentVariables["VISIX_ENGINE"] = Paths.Engine;
+            p.EnvironmentVariables["VISIX_GAME"] = Path.Combine(gameDir, Paths.GameExe);
+            p.EnvironmentVariables["VISIX_LOG"] = log;
+            return p;
+        }
+
+        public static bool Running()
+        {
+            foreach (Process p in Process.GetProcessesByName("larp"))
+                try { if (string.Equals(p.MainModule.FileName, Paths.Engine, StringComparison.OrdinalIgnoreCase)) return true; }
+                catch (Exception) { }
+            return false;
+        }
+    }
+
+    class Choice
+    {
+        public string Value, Text;
+        public Choice(string value, string text) { Value = value; Text = text; }
+        public override string ToString() { return Text; }
+    }
+
+    class Step : Panel
+    {
+        public Label Head = new Label(), Body = new Label();
+        public Button Action = new Button();
+        Color light = Theme.Wait;
+        public Step(string head, string button, float s)
+        {
+            BackColor = Theme.Card;
+            Head.Text = head; Head.Font = Theme.Bold; Head.ForeColor = Theme.Text; Head.AutoSize = true;
+            Head.Location = new Point((int)(40 * s), (int)(11 * s));
+            Body.ForeColor = Theme.Dim; Body.AutoEllipsis = true;
+            Body.Location = new Point((int)(40 * s), (int)(34 * s));
+            Theme.Flat(Action, false);
+            Action.Text = button;
+            Controls.Add(Head); Controls.Add(Body); Controls.Add(Action);
+            Resize += delegate {
+                Action.Size = new Size((int)(120 * s), (int)(32 * s));
+                Action.Location = new Point(Width - Action.Width - (int)(14 * s), (Height - Action.Height) / 2);
+                Body.Size = new Size(Action.Left - Body.Left - (int)(10 * s), Height - Body.Top - (int)(4 * s));
+            };
+            Paint += delegate(object o, PaintEventArgs e) {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var b = new SolidBrush(light)) e.Graphics.FillEllipse(b, 16 * s, 15 * s, 11 * s, 11 * s);
+            };
+        }
+        public void Show(Color c, string body) { light = c; Body.Text = body; Invalidate(); }
+    }
+
+    static class Theme
+    {
+        public static readonly Color Back = Color.FromArgb(18, 20, 28), Card = Color.FromArgb(29, 32, 44),
+            Text = Color.FromArgb(236, 238, 245), Dim = Color.FromArgb(160, 167, 186), Accent = Color.FromArgb(124, 92, 255),
+            Good = Color.FromArgb(70, 200, 130), Warn = Color.FromArgb(240, 180, 60), Bad = Color.FromArgb(235, 90, 90),
+            Wait = Color.FromArgb(90, 96, 116);
+        public static Font Normal = new Font("Segoe UI", 9f), Bold = new Font("Segoe UI Semibold", 10f),
+            Big = new Font("Segoe UI Semibold", 22f), Play = new Font("Segoe UI Semibold", 14f);
+        public static void Flat(Button b, bool accent)
+        {
+            b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderSize = 0; b.ForeColor = Text; b.Cursor = Cursors.Hand;
+            b.BackColor = accent ? Accent : Color.FromArgb(50, 55, 74);
+            b.UseVisualStyleBackColor = false;
+        }
+    }
+
+    class MainForm : Form
+    {
+        readonly Machine pc = Machine.Read();
+        readonly float s;
+        readonly Step game, system, nvidia;
+        readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
+            quality = new ComboBox(), frames = new ComboBox();
+        readonly Button play = new Button();
+        readonly Label status = new Label();
+        readonly ProgressBar bar = new ProgressBar();
+        string gameDir = "";
+        bool busy, running;
+
+        int S(float v) { return (int)(v * s); }
+
+        public MainForm()
+        {
+            using (Graphics g = CreateGraphics()) s = g.DpiX / 96f;
+            Text = "Visix";
+            Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Normal;
+            ClientSize = new Size(S(680), S(590));
+
+            var title = new Label { Text = "VISIX", Font = Theme.Big, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(20), S(12)) };
+            var sub = new Label { Text = "Üç adımı yeşil yap, sonra OYNA'ya bas.", ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(24), S(58)) };
+            Controls.Add(title); Controls.Add(sub);
+
+            game = AddStep("1. Oyun klasörü", "Seç...", 88);
+            system = AddStep("2. Bilgisayar", "Çökme önlemi", 158);
+            nvidia = AddStep("3. NVIDIA dosyaları", "İndir", 228);
+            game.Action.Click += delegate { PickGame(); };
+            system.Action.Click += delegate { ShaderHeap(); };
+            nvidia.Action.Click += delegate { Download(); };
+
+            AddChoice("Grafik modu", console, 20, 306, new[] { new Choice("series-x", "Series X (daha güzel)"), new Choice("series-s", "Series S (daha hızlı)") });
+            AddChoice("Kumanda", controls, 237, 306, new[] { new Choice("auto", "Otomatik"), new Choice("mnk", "Klavye + fare"),
+                new Choice("xbox", "Xbox kolu"), new Choice("ps", "PlayStation kolu") });
+            AddChoice("Çözünürlük", resolution, 454, 306, new[] { new Choice("1280x720", "1280 x 720"), new Choice("1920x1080", "1920 x 1080"),
+                new Choice("2560x1440", "2560 x 1440"), new Choice("3440x1440", "3440 x 1440"), new Choice("3840x2160", "3840 x 2160") });
+            AddChoice("Görüntü kalitesi", quality, 20, 366, new[] { new Choice("native", "En yüksek (doğal)"), new Choice("ultra quality", "Ultra kalite"),
+                new Choice("quality", "Kalite"), new Choice("balanced", "Dengeli"), new Choice("performance", "Performans") });
+            AddChoice("Kare üretimi (RTX 40/50)", frames, 237, 366, new[] { new Choice("off", "Kapalı"), new Choice("2x", "2x"), new Choice("3x", "3x (RTX 50)"), new Choice("4x", "4x (RTX 50)") });
+
+            var hint = new Label { Text = "Diğer ayarlar oyunda F10 ile açılır.", ForeColor = Theme.Dim, Location = new Point(S(454), S(388)), Size = new Size(S(206), S(22)) };
+            Controls.Add(hint);
+
+            Theme.Flat(play, true); play.Font = Theme.Play; play.Text = "OYNA";
+            play.SetBounds(S(20), S(434), S(640), S(54));
+            play.Click += delegate { Play(); };
+            Controls.Add(play);
+            bar.SetBounds(S(20), S(496), S(640), S(6)); bar.Visible = false; Controls.Add(bar);
+            status.ForeColor = Theme.Dim; status.SetBounds(S(20), S(506), S(640), S(40)); Controls.Add(status);
+
+            AddLink("Sorun dosyası hazırla", 20, delegate { ZipLogs(); });
+            AddLink("Masaüstü kısayolu", 190, delegate { Shortcut(); });
+            AddLink("Klasörü aç", 340, delegate { Open(Paths.Root); });
+            AddLink("Yardım", 440, delegate { Open(Path.Combine(Paths.Root, "OKU-BENI.txt")); });
+
+            LoadChoices();
+            string saved = File.Exists(Paths.GameDirFile) ? File.ReadAllText(Paths.GameDirFile).Trim().Trim('"') : "";
+            if (saved != "" && File.Exists(Path.Combine(saved, Paths.GameExe))) gameDir = saved;
+            Refresh3();
+            var timer = new System.Windows.Forms.Timer { Interval = 2000 };
+            timer.Tick += delegate { if (!busy && !running) SetPlay(); };
+            timer.Start();
+            FormClosing += delegate(object o, FormClosingEventArgs e) {
+                if (!busy) return;
+                e.Cancel = MessageBox.Show(this, "İndirme sürüyor. Yine de kapatılsın mı?", "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes;
+            };
+        }
+
+        Step AddStep(string head, string button, int y)
+        {
+            var p = new Step(head, button, s);
+            p.SetBounds(S(20), S(y), S(640), S(62));
+            Controls.Add(p);
+            return p;
+        }
+
+        void AddChoice(string name, ComboBox c, int x, int y, Choice[] items)
+        {
+            Controls.Add(new Label { Text = name, ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(x), S(y)) });
+            c.DropDownStyle = ComboBoxStyle.DropDownList; c.FlatStyle = FlatStyle.Flat;
+            c.BackColor = Theme.Card; c.ForeColor = Theme.Text;
+            c.SetBounds(S(x), S(y + 20), S(206), S(26));
+            foreach (Choice i in items) c.Items.Add(i);
+            Controls.Add(c);
+        }
+
+        void AddLink(string text, int x, EventHandler click)
+        {
+            var l = new LinkLabel { Text = text, AutoSize = true, Location = new Point(S(x), S(558)), LinkColor = Theme.Dim, ActiveLinkColor = Theme.Text, LinkBehavior = LinkBehavior.HoverUnderline };
+            l.LinkClicked += delegate(object o, LinkLabelLinkClickedEventArgs e) { click(o, e); };
+            Controls.Add(l);
+        }
+
+        static string Picked(ComboBox c) { var i = c.SelectedItem as Choice; return i == null ? null : i.Value; }
+
+        static void Pick(ComboBox c, string value, string otherwise)
+        {
+            string want = string.IsNullOrEmpty(value) || value == "default" ? otherwise : value;
+            foreach (Choice i in c.Items) if (i.Value == want) { c.SelectedItem = i; return; }
+            // A value set in the game's own menu that this list has not: kept as it is.
+            var own = new Choice(want, want);
+            c.Items.Add(own);
+            c.SelectedItem = own;
+        }
+
+        string ScreenSize()
+        {
+            int h = Screen.PrimaryScreen.Bounds.Height;
+            return h < 1080 ? "1280x720" : "1920x1080";
+        }
+
+        void LoadChoices()
+        {
+            Pick(console, Ini.Get(Paths.LauncherIni, "console"), pc.VramMb > 0 && pc.VramMb < 7000 ? "series-s" : "series-x");
+            Pick(controls, Ini.Get(Paths.LauncherIni, "controls"), "auto");
+            LoadGameChoices();
+        }
+
+        void LoadGameChoices()
+        {
+            Pick(resolution, Ini.Get(Paths.SettingsIni, "resolution"), ScreenSize());
+            Pick(quality, Ini.Get(Paths.SettingsIni, "upscaler_mode"), "quality");
+            Pick(frames, Ini.Get(Paths.SettingsIni, "frame_generation"), "off");
+            frames.Enabled = pc.RtxSeries >= 40;
+        }
+
+        void SaveChoices()
+        {
+            Ini.Set(Paths.LauncherIni, "visix", "console", Picked(console));
+            Ini.Set(Paths.LauncherIni, "visix", "controls", Picked(controls));
+            SetGame("resolution", Picked(resolution));
+            SetGame("upscaler_mode", Picked(quality));
+            // The first start only; afterwards the game's own menu has the word.
+            if (Ini.Get(Paths.SettingsIni, "upscaler") == null)
+                SetGame("upscaler", pc.RtxSeries > 0 ? "dlss" : "fsr");
+            if (pc.RtxSeries >= 40)
+            {
+                SetGame("frame_generation", Picked(frames));
+                string g = Ini.Get(Paths.SettingsIni, "frame_generator");
+                if (g == null || g == "default") SetGame("frame_generator", "skodar");
+            }
+        }
+
+        static void SetGame(string key, string value)
+        {
+            if (value != null && Ini.Get(Paths.SettingsIni, key) != value) Ini.Set(Paths.SettingsIni, "picture", key, value);
+        }
+
+        void Refresh3()
+        {
+            if (gameDir == "") game.Show(Theme.Bad, "İçinde " + Paths.GameExe + " olan klasörü seç. Oyunun kendi yasal kopyan olmalı.");
+            else game.Show(Theme.Good, gameDir);
+
+            string facts = (pc.Gpu == "" ? "Ekran kartı okunamadı" : pc.Gpu + ", " + Math.Round(pc.VramMb / 1024.0) + " GB") +
+                "  |  RAM " + Math.Round(pc.RamMb / 1024.0) + " GB";
+            long free = FreeGb();
+            if (!pc.Avx2) system.Show(Theme.Bad, facts + "  |  İşlemci AVX2 desteklemiyor, Visix çalışmaz.");
+            else if (pc.RtxSeries == 0) system.Show(Theme.Warn, facts + "  |  RTX olmayan kartta denenmedi.");
+            else if (pc.WindowsBuild > 0 && pc.WindowsBuild < 26100) system.Show(Theme.Warn, facts + "  |  Windows eski, Windows 11 24H2 veya yenisi önerilir.");
+            else if (free >= 0 && free < 20) system.Show(Theme.Warn, facts + "  |  Diskte sadece " + free + " GB boş, en az 20 GB önerilir.");
+            else if (pc.RamMb < 15000) system.Show(Theme.Warn, facts + "  |  Bu kadar RAM ile denenmedi.");
+            else system.Show(Theme.Good, facts);
+            system.Action.Enabled = pc.Nvidia;
+
+            List<NvFile> missing = Nvidia.Missing();
+            if (pc.RtxSeries == 0) { nvidia.Show(Theme.Good, "Bu kart için gerekmiyor; görüntü AMD FSR ile büyütülür."); nvidia.Action.Enabled = false; }
+            else if (missing.Count == 0) { nvidia.Show(Theme.Good, "Hazır."); nvidia.Action.Enabled = false; }
+            else { nvidia.Show(Theme.Bad, "DLSS dosyaları NVIDIA'nın kendi sayfasından iner (yaklaşık " + DownloadMb(missing) + " MB)."); nvidia.Action.Enabled = true; }
+            SetPlay();
+        }
+
+        static long DownloadMb(List<NvFile> files)
+        {
+            long n = 0;
+            foreach (NvFile f in files) if (!(f.Folder == "streamline" && f.Name == "nvngx_dlssg.dll")) n += f.Size;
+            return (n + 999999) / 1000000;
+        }
+
+        static long FreeGb()
+        {
+            try { return new DriveInfo(Path.GetPathRoot(Paths.Root)).AvailableFreeSpace >> 30; }
+            catch (Exception) { return -1; }
+        }
+
+        void SetPlay()
+        {
+            bool open = Engine.Running();
+            play.Enabled = !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
+            play.BackColor = play.Enabled ? Theme.Accent : Theme.Card;
+            play.Text = running || open ? "OYUN AÇIK" : "OYNA";
+        }
+
+        void PickGame()
+        {
+            using (var d = new FolderBrowserDialog { Description = "İçinde " + Paths.GameExe + " olan klasörü seç", ShowNewFolderButton = false })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                string dir = d.SelectedPath;
+                if (!File.Exists(Path.Combine(dir, Paths.GameExe)))
+                {
+                    MessageBox.Show(this, "Bu klasörde " + Paths.GameExe + " yok.\n\n" + dir, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                gameDir = dir;
+                File.WriteAllText(Paths.GameDirFile, dir, new UTF8Encoding(false));
+                Refresh3();
+            }
+        }
+
+        void Work(bool showBar, ThreadStart job, Action done)
+        {
+            busy = true; bar.Visible = showBar; bar.Value = 0; nvidia.Action.Enabled = false; SetPlay();
+            var t = new Thread(delegate() {
+                Exception error = null;
+                try { job(); } catch (Exception e) { error = e; }
+                Ui(delegate {
+                    busy = false; bar.Visible = false; status.Text = "";
+                    Refresh3();
+                    if (error != null) MessageBox.Show(this, error.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    else done();
+                });
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void Ui(MethodInvoker m)
+        {
+            try { if (IsHandleCreated) BeginInvoke(m); } catch (InvalidOperationException) { }
+        }
+
+        void Download()
+        {
+            string ask = "Şu dosyalar indirilecek (yaklaşık " + DownloadMb(Nvidia.Missing()) + " MB):\n\n" +
+                "- NVIDIA DLSS 310.9.16\n   github.com/NVIDIA/DLSS\n- NVIDIA Streamline 2.14.16\n   github.com/NVIDIAGameWorks/Streamline\n\n" +
+                "Her dosya SHA256 ile doğrulanır. NVIDIA'nın lisansı geçerlidir:\n" + Nvidia.LicenceUrl + "\n\nLisansı kabul edip indirmek istiyor musun?";
+            if (MessageBox.Show(this, ask, "NVIDIA dosyaları", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            Work(true, delegate {
+                Nvidia.Fetch(delegate(string what, int pct) {
+                    Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = "İndiriliyor: " + what + "  (%" + pct + ")"; } });
+                });
+            }, delegate { status.Text = "NVIDIA dosyaları hazır."; });
+        }
+
+        void ShaderHeap()
+        {
+            int mb = pc.VramMb >= 11000 ? 2048 : 1024;
+            string ask = "NVIDIA sürücüsünde sadece larp.exe için gölgelendirici belleği " + mb + " MB yapılır. " +
+                "Bazı kartlarda görülen \"device removed\" çökmesini önler.\n\nWindows yönetici izni ister. Geri almak için OKU-BENI.txt dosyasına bak.\n\nUygulansın mı?";
+            if (MessageBox.Show(this, ask, "Çökme önlemi", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            int code = -1;
+            bool declined = false;
+            Work(false, delegate {
+                try
+                {
+                    var p = new ProcessStartInfo(Paths.Engine, "nv-profile --mb " + mb) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
+                    using (Process r = Process.Start(p)) { r.WaitForExit(); code = r.ExitCode; }
+                }
+                catch (Win32Exception) { declined = true; }
+            }, delegate {
+                if (declined) status.Text = "Yönetici izni verilmedi, hiçbir şey değişmedi.";
+                else if (code == 0) status.Text = "Çökme önlemi uygulandı (" + mb + " MB).";
+                else status.Text = "Çökme önlemi uygulanamadı (kod " + code + ").";
+            });
+        }
+
+        void Play()
+        {
+            if (Engine.Running()) { SetPlay(); return; }
+            if (!Machine.VcRuntime())
+            {
+                if (MessageBox.Show(this, "Bu bilgisayarda Microsoft Visual C++ çalışma dosyaları eksik; oyun onlarsız açılmaz.\n\nMicrosoft'un kurulum dosyası tarayıcıda açılsın mı?\n" + Machine.VcUrl + "\n\nKurduktan sonra OYNA'ya yeniden bas.",
+                    "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) Open(Machine.VcUrl);
+                return;
+            }
+            try
+            {
+                foreach (string d in new[] { Paths.Cache, Paths.Data, Paths.Logs }) Directory.CreateDirectory(d);
+                SaveChoices();
+            }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, "Visix klasörüne yazılamadı. Klasörü C:\\Visix gibi basit bir yere taşı.\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            string log = Path.Combine(Paths.Logs, "visix-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+            Process p;
+            try { p = Process.Start(Engine.Command(gameDir, Picked(console), Picked(controls), Machine.StreamBudget(pc.VramMb), log)); }
+            catch (Exception e) { MessageBox.Show(this, "Oyun başlatılamadı.\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+            running = true;
+            status.Text = "Oyun açılıyor. İlk açılış uzun sürer: gölgelendiriciler hazırlanır, bilgisayar donmuş gibi görünebilir. Kapatma, bekle.";
+            SetPlay();
+            WindowState = FormWindowState.Minimized;
+            var t = new Thread(delegate() {
+                p.WaitForExit();
+                int code = p.ExitCode;
+                Ui(delegate {
+                    running = false; status.Text = "";
+                    WindowState = FormWindowState.Normal;
+                    LoadGameChoices(); Refresh3();
+                    if (code != 0) Crashed(log, code);
+                });
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void Crashed(string log, int code)
+        {
+            string last = "";
+            try
+            {
+                foreach (string l in File.ReadAllLines(log))
+                    if (l.StartsWith("Error") || l.Contains(" ERROR ")) last = l;
+                last = Regex.Replace(last, @"\x1b\[[0-9;]*m", "");
+                if (last.Length > 400) last = last.Substring(0, 400) + "...";
+            }
+            catch (Exception) { }
+            string say = "Oyun beklenmedik şekilde kapandı (kod 0x" + code.ToString("X8") + ").\n\n" + (last == "" ? "" : last + "\n\n") +
+                "Arkadaşına göndermek için sorun dosyası hazırlansın mı?";
+            if (MessageBox.Show(this, say, "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) ZipLogs();
+        }
+
+        void ZipLogs()
+        {
+            if (busy) return;
+            Directory.CreateDirectory(Paths.Logs);
+            int code = -1;
+            Work(false, delegate {
+                var p = new ProcessStartInfo(Paths.Engine, "zip-logs") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Paths.Root };
+                p.EnvironmentVariables["LARP_DATA_DIR"] = Paths.Data;
+                p.EnvironmentVariables["LARP_CACHE_DIR"] = Paths.Cache;
+                using (Process r = Process.Start(p)) { r.WaitForExit(); code = r.ExitCode; }
+            }, delegate {
+                if (code != 0) { status.Text = "Sorun dosyası hazırlanamadı (kod " + code + ")."; return; }
+                status.Text = "Hazır: logs klasöründeki en yeni larp-logs-....zip dosyasını gönder. Windows kullanıcı adın içinden silindi.";
+                Open(Paths.Logs);
+            });
+        }
+
+        void Shortcut()
+        {
+            try
+            {
+                string link = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Visix.lnk");
+                dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell"));
+                dynamic l = shell.CreateShortcut(link);
+                l.TargetPath = Assembly.GetExecutingAssembly().Location;
+                l.WorkingDirectory = Paths.Root;
+                l.Save();
+                status.Text = "Masaüstüne Visix kısayolu kondu.";
+            }
+            catch (Exception e) { status.Text = "Kısayol yapılamadı: " + e.Message; }
+        }
+
+        void Open(string path)
+        {
+            try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+            catch (Exception e) { status.Text = e.Message; }
+        }
+    }
+
+    static class Program
+    {
+        [STAThread]
+        static void Main()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            if (!File.Exists(Paths.Engine))
+            {
+                MessageBox.Show("bin\\larp.exe bulunamadı.\n\nZip'in içinden açma: önce tamamını C:\\Visix gibi bir klasöre çıkar, sonra oradaki Visix.exe'yi aç.", "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            bool first;
+            using (new Mutex(true, "VisixLauncher", out first))
+            {
+                if (!first) return;
+                Application.Run(new MainForm());
+            }
+        }
+    }
+}
