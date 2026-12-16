@@ -11,7 +11,7 @@ Copy-Item (Join-Path $src 'target\launcher\Visix.exe') $p
 Copy-Item (Join-Path $src 'target\release\larp.exe') "$p\bin"
 Copy-Item (Join-Path $src 'target\shader-replace\*') "$p\bin\shader-replace" -Recurse
 Copy-Item (Join-Path $PSScriptRoot 'package\visix.env') "$p\bin"
-Copy-Item (Join-Path $PSScriptRoot 'package\OKU-BENI.txt') $p
+Copy-Item (Join-Path $PSScriptRoot 'package\OKU-BENI.txt'), (Join-Path $PSScriptRoot 'package\README.txt') $p
 Copy-Item (Join-Path $src 'docs\controls.example.ini') $p
 foreach ($f in 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upscaler_dx12.dll', 'amd_fidelityfx_framegeneration_dx12.dll') {
     $sig = Get-AuthenticodeSignature (Join-Path $Fsr $f)

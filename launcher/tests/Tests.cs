@@ -56,6 +56,21 @@ namespace Visix
                 Is(Engine.Env(game, "auto", rtx).ContainsKey("LARP_MFG_UNLOCKER"), false, "unlocker not asked for on " + rtx);
             Is(Engine.Generator(50) + Engine.Generator(40) + Engine.Generator(30) + Engine.Generator(0), "skodarskodarfsrfsr", "generators");
             Directory.CreateDirectory(Engine.MfgFolder);
+            foreach (string c in Say.Codes)
+            {
+                string bad = "";
+                var en = Say.Texts("en"); var it = Say.Texts(c);
+                foreach (string k in en.Keys)
+                {
+                    string v;
+                    if (!it.TryGetValue(k, out v) || v.Trim() == "") { bad += k + " "; continue; }
+                    foreach (string h in new[] { "{0}", "{1}", "{2}" }) if (en[k].Contains(h) != v.Contains(h)) bad += k + h + " ";
+                    string.Format(v, 1, 2);
+                }
+                Is(bad + (it.Count - en.Count), "0", "texts of " + c);
+            }
+            Is(Say.Match("tr-TR") + Say.Match("pt-PT") + Say.Match("zh-Hant-HK") + Say.Match("zh-CN") + Say.Match("ja-JP"), "trpt-BRzh-TWzh-CNen", "language of Windows");
+            Is(Say.S("write.failed").EndsWith(@"C:\Visix.") && Say.S("mfg.remove").Contains("\n\n"), true, "line ends and backslashes");
             string dll = Path.Combine(Engine.MfgFolder, "MFGUnlocker.dll");
             File.WriteAllText(dll, "");
             Is(Engine.Env(game, "auto", 30).ContainsKey("LARP_MFG_UNLOCKER") && Engine.Generator(30) == "dlss", true, "the player's own DLL is used on 30");
