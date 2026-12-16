@@ -6,28 +6,22 @@ $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 
-# The icon: a white V on a violet tile, as a PNG inside an .ico.
+# The icon: the logo without its lettering, which is unreadable at these sizes.
 Add-Type -AssemblyName System.Drawing
 $ico = Join-Path $Out 'visix.ico'
-$pngs = foreach ($n in 16, 32, 48, 256) {
+$full = [Drawing.Image]::FromFile((Join-Path $PSScriptRoot 'icon.png'))
+$pngs = foreach ($n in 16, 24, 32, 48, 64, 256) {
     $b = New-Object Drawing.Bitmap $n, $n
     $g = [Drawing.Graphics]::FromImage($b)
-    $g.SmoothingMode = 'AntiAlias'
-    $r = New-Object Drawing.Rectangle 0, 0, $n, $n
-    $fill = New-Object Drawing.Drawing2D.LinearGradientBrush $r, ([Drawing.Color]::FromArgb(142, 112, 255)), ([Drawing.Color]::FromArgb(82, 48, 210)), 60
-    $d = [single]($n * 0.44); $e = [single]($n - $d)
-    $path = New-Object Drawing.Drawing2D.GraphicsPath
-    $path.AddArc(0, 0, $d, $d, 180, 90); $path.AddArc($e, 0, $d, $d, 270, 90)
-    $path.AddArc($e, $e, $d, $d, 0, 90); $path.AddArc(0, $e, $d, $d, 90, 90); $path.CloseFigure()
-    $g.FillPath($fill, $path)
-    $pen = New-Object Drawing.Pen ([Drawing.Color]::White), ([single]($n * 0.14))
-    $pen.StartCap = 'Round'; $pen.EndCap = 'Round'; $pen.LineJoin = 'Round'
-    $pts = [Drawing.PointF[]]@((New-Object Drawing.PointF ($n * 0.27), ($n * 0.29)), (New-Object Drawing.PointF ($n * 0.5), ($n * 0.73)), (New-Object Drawing.PointF ($n * 0.73), ($n * 0.29)))
-    $g.DrawLines($pen, $pts)
+    $g.InterpolationMode = 'HighQualityBicubic'
+    $g.PixelOffsetMode = 'HighQuality'
+    $g.DrawImage($full, 0, 0, $n, $n)
+    $g.Dispose()
     $m = New-Object IO.MemoryStream
     $b.Save($m, [Drawing.Imaging.ImageFormat]::Png)
     , @($n, $m.ToArray())
 }
+$full.Dispose()
 $w = New-Object IO.BinaryWriter ([IO.File]::Create($ico))
 $w.Write([uint16]0); $w.Write([uint16]1); $w.Write([uint16]$pngs.Count)
 $at = 6 + 16 * $pngs.Count
@@ -41,9 +35,9 @@ $w.Close()
 
 $refs = 'System.dll', 'System.Core.dll', 'Microsoft.CSharp.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll' | ForEach-Object { "-r:$_" }
 $src = Join-Path $PSScriptRoot 'Launcher.cs'
-& $csc -nologo -codepage:65001 -target:winexe -platform:x64 -optimize+ "-win32icon:$ico" "-win32manifest:$PSScriptRoot\app.manifest" "-out:$Out\Visix.exe" @refs $src
+& $csc -nologo -codepage:65001 -target:winexe -platform:x64 -optimize+ "-win32icon:$ico" "-win32manifest:$PSScriptRoot\app.manifest" "-resource:$PSScriptRoot\logo.png,logo.png" "-out:$Out\Visix.exe" @refs $src
 if ($LASTEXITCODE) { throw 'launcher did not build' }
-& $csc -nologo -codepage:65001 -target:exe -platform:x64 "-main:Visix.Tests" "-out:$Out\tests.exe" @refs $src (Join-Path $PSScriptRoot 'tests\Tests.cs')
+& $csc -nologo -codepage:65001 -target:exe -platform:x64 "-main:Visix.Tests" "-resource:$PSScriptRoot\logo.png,logo.png" "-out:$Out\tests.exe" @refs $src (Join-Path $PSScriptRoot 'tests\Tests.cs')
 if ($LASTEXITCODE) { throw 'tests did not build' }
 & $csc -nologo -codepage:65001 -target:exe -platform:x64 "-out:$Out\echo.exe" (Join-Path $PSScriptRoot 'tests\Echo.cs')
 if ($LASTEXITCODE) { throw 'echo did not build' }

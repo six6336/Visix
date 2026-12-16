@@ -563,16 +563,16 @@ namespace Visix
 
     static class Theme
     {
-        public static readonly Color Back = Color.FromArgb(18, 20, 28), Card = Color.FromArgb(29, 32, 44),
-            Text = Color.FromArgb(236, 238, 245), Dim = Color.FromArgb(160, 167, 186), Accent = Color.FromArgb(124, 92, 255),
+        public static readonly Color Back = Color.FromArgb(10, 74, 86), Card = Color.FromArgb(7, 50, 60),
+            Text = Color.FromArgb(236, 238, 245), Dim = Color.FromArgb(172, 205, 212), Accent = Color.FromArgb(18, 140, 162),
             Good = Color.FromArgb(70, 200, 130), Warn = Color.FromArgb(240, 180, 60), Bad = Color.FromArgb(235, 90, 90),
-            Wait = Color.FromArgb(90, 96, 116);
+            Wait = Color.FromArgb(84, 128, 138);
         public static Font Normal = new Font("Segoe UI", 9f), Bold = new Font("Segoe UI Semibold", 10f),
             Big = new Font("Segoe UI Semibold", 22f), Play = new Font("Segoe UI Semibold", 14f);
         public static void Flat(Button b, bool accent)
         {
             b.FlatStyle = FlatStyle.Flat; b.FlatAppearance.BorderSize = 0; b.ForeColor = Text; b.Cursor = Cursors.Hand;
-            b.BackColor = accent ? Accent : Color.FromArgb(50, 55, 74);
+            b.BackColor = accent ? Accent : Color.FromArgb(18, 106, 122);
             b.UseVisualStyleBackColor = false;
         }
     }
@@ -593,6 +593,20 @@ namespace Visix
 
         int S(float v) { return (int)(v * s); }
 
+        static Bitmap Logo(int size)
+        {
+            var b = new Bitmap(size, size);
+            using (Stream png = Assembly.GetExecutingAssembly().GetManifestResourceStream("logo.png"))
+            using (Image full = Image.FromStream(png))
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                g.DrawImage(full, 0, 0, size, size);
+            }
+            return b;
+        }
+
         public MainForm()
         {
             using (Graphics g = CreateGraphics()) s = g.DpiX / 96f;
@@ -604,9 +618,10 @@ namespace Visix
             BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Normal;
             ClientSize = new Size(S(680), S(590));
 
-            var title = new Label { Text = "VISIX", Font = Theme.Big, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(20), S(12)) };
-            var sub = new Label { Text = "Üç adımı yeşil yap, sonra OYNA'ya bas.", ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(24), S(58)) };
+            var title = new Label { Text = "VISIX", Font = Theme.Big, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(108), S(12)) };
+            var sub = new Label { Text = "Üç adımı yeşil yap, sonra OYNA'ya bas.", ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(112), S(56)) };
             Controls.Add(title); Controls.Add(sub);
+            Controls.Add(new PictureBox { Image = Logo(S(78)), Bounds = new Rectangle(S(20), S(5), S(78), S(78)) });
 
             game = AddStep("1. Oyun klasörü", "Seç...", 88);
             system = AddStep("2. Bilgisayar", "Çökme önlemi", 158);
