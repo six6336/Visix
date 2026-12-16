@@ -939,6 +939,15 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                     }
                 }
 
+                if let Some(producer) = part_c_producer() {
+                    let task_of = |phase: usize| {
+                        tasks[..count].iter().find(|t| t.1 != 0 && (t.0 as *const usize).read() == phase).map(|t| t.0)
+                    };
+                    if let (Some(p), Some(c)) = (task_of(producer), task_of((&raw const PART_C_PHASE) as usize)) {
+                        order_producer(&mut out[..count], p, c);
+                    }
+                }
+
                 for j in 0..count {
                     ring.add((read_idx + 1 + j) % 128).write(out[j]);
                 }
@@ -1092,6 +1101,9 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         let head_phase = (head_ptr as *const usize).read();
         let (head_ready, head_w) = lpt_eval_phase(head_phase, base, use_ema);
 
+        let producer = part_c_producer();
+        let mut producer_j = None;
+        let mut best_phase = 0usize;
         let mut best_j = 0usize;
         let mut best_w = 0u32;
         for j in 1..count {
@@ -1102,16 +1114,24 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
             }
             let phase = (ptr as *const usize).read();
             let (ready, w) = lpt_eval_phase(phase, base, use_ema);
+            if ready && producer == Some(phase) {
+                producer_j = Some(j);
+            }
             if ready && w > best_w {
                 best_w = w;
                 best_j = j;
+                best_phase = phase;
             }
         }
 
         const DYN_HEAVY_US: u32 = 3_000;
-        let should_hoist = best_j > 0
-            && ((!head_ready) || (best_w >= DYN_HEAVY_US && best_w > head_w));
-        if should_hoist {
+        if head_ready && (best_w < DYN_HEAVY_US || best_w <= head_w) {
+            best_j = 0;
+        }
+        if let Some(producer) = producer {
+            best_j = pick_producer_first(head_ready.then_some(head_phase), best_phase, best_j, producer, producer_j);
+        }
+        if best_j > 0 {
             let best_ptr = ring.add((read_idx + 1 + best_j) & 127).read();
             // Rotate ring[0..=best_j] right by 1 so all remaining tasks preserve exact FIFO order.
             for k in (1..=best_j).rev() {
@@ -1228,18 +1248,77 @@ enum ThreeWaySync {
     Full,
 }
 
+/// `LARP_LIGHTING_3WAY_SYNC`: what Part C waits for. Before Marker `0x47`
+/// Part A (A2 in 4-way) writes the globals `0x8769dc0`, `0x8769dc4` and
+/// `0x8769d2c` (the call at `0x15b57e3`) and reads `0x8d422a0` and
+/// `0x8d422b0` (at `0x15b57f2`), which Part C writes: with no wait the two
+/// raced, seen as stripes and bands over lit surfaces (Vodka 0.7.6,
+/// `6fe66ca`, its #2784). Past them C still runs beside the rest of A and B.
+fn parse_three_way_sync(value: Option<&str>) -> ThreeWaySync {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("none" | "0" | "off") => ThreeWaySync::None,
+        Some("past47" | "47") => ThreeWaySync::Past47,
+        Some("full" | "all") => ThreeWaySync::Full,
+        _ => ThreeWaySync::Past46,
+    }
+}
+
 fn lighting_3way_sync() -> ThreeWaySync {
     static MODE: OnceLock<ThreeWaySync> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("LARP_LIGHTING_3WAY_SYNC") {
-        Ok(val) => match val.trim().to_ascii_lowercase().as_str() {
-            "none" | "0" | "off" => ThreeWaySync::None,
-            "past46" | "46" => ThreeWaySync::Past46,
-            "past47" | "47" => ThreeWaySync::Past47,
-            "full" | "all" => ThreeWaySync::Full,
-            _ => ThreeWaySync::None,
-        },
-        Err(_) => ThreeWaySync::None,
-    })
+    *MODE.get_or_init(|| parse_three_way_sync(std::env::var("LARP_LIGHTING_3WAY_SYNC").ok().as_deref()))
+}
+
+/// The title's own lighting phase of this frame's split (Part A).
+static LIGHT_SRC_PHASE: AtomicUsize = AtomicUsize::new(0);
+
+/// The phase Part C waits for ([`light_wait_part_c`]), if it waits: Part A2
+/// in a 4-way frame, Part A in a 3-way one. It is to be popped before Part
+/// C, or a worker stands in C while the producer lies in the queue.
+fn part_c_producer() -> Option<usize> {
+    producer_of(
+        SPLIT_3WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire),
+        SPLIT_4WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire),
+        LIGHT_SRC_PHASE.load(Ordering::Acquire),
+        lighting_3way_sync(),
+    )
+}
+
+fn producer_of(split_3way: bool, split_4way: bool, source: usize, sync: ThreeWaySync) -> Option<usize> {
+    if !split_3way || sync == ThreeWaySync::None {
+        return None;
+    }
+    let producer = if split_4way { (&raw const PART_A2_PHASE) as usize } else { source };
+    (producer != 0).then_some(producer)
+}
+
+/// Puts `producer` in `consumer`'s place where it comes after it.
+fn order_producer(tasks: &mut [usize], producer: usize, consumer: usize) {
+    let at = |task| tasks.iter().position(|&t| t == task);
+    if let (Some(p), Some(c)) = (at(producer), at(consumer))
+        && c < p
+    {
+        tasks.swap(c, p);
+    }
+}
+
+/// The ring place a worker takes, `0` being the head: its `pick`, or the
+/// ready producer (`producer_j`) where it would take Part C ahead of it.
+fn pick_producer_first(
+    head: Option<usize>,
+    best_phase: usize,
+    pick: usize,
+    producer: usize,
+    producer_j: Option<usize>,
+) -> usize {
+    let c = (&raw const PART_C_PHASE) as usize;
+    let takes = if pick == 0 { head } else { Some(best_phase) };
+    if takes != Some(c) {
+        return pick;
+    }
+    if pick != 0 && head == Some(producer) {
+        return 0;
+    }
+    producer_j.unwrap_or(pick)
 }
 
 fn lighting_prof_enabled() -> bool {
@@ -1363,6 +1442,9 @@ static LIGHT_PROF_C_WAIT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 thread_local! {
     /// 0 = normal/unsplit, 1 = Part A / A1, 2 = Part B, 3 = Part C, 4 = Part A2 (4-way)
     static TLS_LIGHT_ROLE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// What Part C waited for its producer in the phase run now, in µs: not
+    /// a part of its weight.
+    static TLS_C_WAITED_US: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static TLS_LIGHT_EPOCH: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// 0 = normal/unsplit, 1 = P11 Part A (0x58..0x6c), 2 = P11 Part B (0x6d..0x6f)
     static TLS_P11_ROLE: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
@@ -1471,7 +1553,7 @@ fn light_wait_part_c() {
     if mode == ThreeWaySync::None {
         return;
     }
-    let t0 = if lighting_prof_enabled() { light_prof_now_us() } else { 0 };
+    let t0 = light_prof_now_us();
     let ready_fast = || match mode {
         ThreeWaySync::None => true,
         ThreeWaySync::Past46 => PAST_46_FAST.load(Ordering::Acquire),
@@ -1493,7 +1575,9 @@ fn light_wait_part_c() {
         }
     }
     if t0 != 0 {
-        LIGHT_PROF_C_WAIT_US.fetch_add(light_prof_now_us().saturating_sub(t0), Ordering::Relaxed);
+        let waited = light_prof_now_us().saturating_sub(t0);
+        TLS_C_WAITED_US.with(|c| c.set(c.get() + waited));
+        LIGHT_PROF_C_WAIT_US.fetch_add(waited, Ordering::Relaxed);
     }
 }
 
@@ -1639,6 +1723,7 @@ fn inject_lighting_split(list: usize, base: usize) -> (bool, bool, bool) {
         let src_phase = entries.add((read_idx + 1 + lj) % 128).read();
         let src_this = ((src_phase + 0x10) as *const usize).read();
         let src_arg = ((src_phase + 0x18) as *const u32).read();
+        LIGHT_SRC_PHASE.store(src_phase, Ordering::Release);
 
         if want_4way {
             PART_A2_PHASE.dep_sem = 0;
@@ -1813,10 +1898,81 @@ unsafe fn bind_static_cbv(base: usize, gctx: usize, id_rva: usize, cbv_rva: usiz
     }
 }
 
+/// What Part A1 left in `dil` (`0x15b4dd8..0x15b4e09`) and Part A2 tests
+/// three times (`0x15b57e8`, `0x15b5875`, `0x15b59ea`): of the structure the
+/// cell names, whether `+0x248` (8 bytes) and `+0x8` (4 bytes) are both set.
+/// Part A2 begins past that code with the same cell (Vodka 0.7.6, `6fe66ca`).
+///
+/// # Safety
+/// `cell` holds null or the address of such a structure.
+unsafe fn part_a2_dil(cell: *const usize) -> usize {
+    // SAFETY: the caller's.
+    unsafe {
+        let p = cell.read();
+        if p == 0 {
+            return 0;
+        }
+        usize::from(((p + 0x248) as *const u64).read() != 0 && ((p + 0x8) as *const u32).read() != 0)
+    }
+}
+
+/// The title's `0x4addf0`: the context's "render targets are set" byte goes
+/// from 1 to 0. P11 Part A leaves the function between setting it
+/// (`0x1258f70`) and that call; left at 1 it leaked into the next phase the
+/// worker ran (Vodka 0.7.6, `6fe66ca`).
+///
+/// # Safety
+/// `gctx` is null or a live graphics context.
+unsafe fn end_render_targets(gctx: usize) {
+    if gctx == 0 {
+        return;
+    }
+    let flag = (gctx + 0x1237C) as *mut u8;
+    // SAFETY: the caller's.
+    unsafe {
+        if flag.read() == 1 {
+            flag.write(0);
+        }
+    }
+}
+
+/// The code those two stand for, in the title's image (1.0.2.1).
+const A2_DIL_CODE: [(usize, &[u8]); 5] = [
+    (
+        0x015B_4DD8,
+        &[
+            0x48, 0x8B, 0x05, 0x91, 0x77, 0xA2, 0x07, 0x48, 0x83, 0xB8, 0x48, 0x02, 0x00, 0x00, 0x00, 0x40, 0x0F, 0x95,
+            0xC7, 0x83, 0x78, 0x08, 0x00, 0x40, 0x0F, 0x95, 0xC6,
+        ],
+    ),
+    (0x015B_4E09, &[0x40, 0x20, 0xF7]),
+    (0x015B_57E8, &[0x40, 0x84, 0xFF]),
+    (0x015B_5875, &[0x40, 0x84, 0xFF]),
+    (0x015B_59EA, &[0x40, 0x84, 0xFF]),
+];
+const END_RT_CODE: [(usize, &[u8]); 1] = [(
+    0x004A_DDF0,
+    &[0x80, 0xB9, 0x7C, 0x23, 0x01, 0x00, 0x01, 0x75, 0x07, 0xC6, 0x81, 0x7C, 0x23, 0x01, 0x00, 0x00, 0xC3],
+)];
+
+static A2_DIL_KNOWN: AtomicBool = AtomicBool::new(false);
+static END_RT_KNOWN: AtomicBool = AtomicBool::new(false);
+
+/// Whether the mapped image at `base` has every piece of `code`.
+///
+/// # Safety
+/// The title's image is mapped at `base` (its text, before our hooks there).
+unsafe fn has_code(base: usize, code: &[(usize, &[u8])]) -> bool {
+    // SAFETY: the caller's: addresses in the image's text.
+    code.iter().all(|&(rva, bytes)| unsafe { std::slice::from_raw_parts((base + rva) as *const u8, bytes.len()) } == bytes)
+}
+
 /// Called by `larp_light_at_3f` (`0x15b4b71`). For Part A2 (`role == 4`),
 /// Part B (`role == 2`), or Part C (`role == 3`), binds the pure per-thread
-/// `gctx` deferred lighting globals (zero draws) and returns the target jump RVA.
-extern "C" fn on_light_at_3f() -> usize {
+/// `gctx` deferred lighting globals (zero draws), writes to `out_rdi` what the
+/// code jumped to expects in `rdi` (`this`, and [`part_a2_dil`] for Part A2),
+/// and returns the target jump address.
+extern "C" fn on_light_at_3f(this: usize, out_rdi: *mut usize) -> usize {
     let role = TLS_LIGHT_ROLE.with(|c| c.get());
     if role != 2 && role != 3 && role != 4 {
         return 0;
@@ -1855,6 +2011,11 @@ extern "C" fn on_light_at_3f() -> usize {
             bind_cbv_2();
             bind_gi_cbv();
         }
+        out_rdi.write(if role == 4 && A2_DIL_KNOWN.load(Ordering::Relaxed) {
+            part_a2_dil((base + 0x08FD_C570) as *const usize)
+        } else {
+            this
+        });
     }
     match role {
         4 => base + 0x015B_5120,
@@ -1929,6 +2090,10 @@ extern "C" fn on_p11_at_58(this_ptr: usize) -> usize {
 /// For P11 Part A (`role == 1`), returns Epilog (`0x1259375`).
 extern "C" fn on_p11_at_6d() -> usize {
     if TLS_P11_ROLE.with(|c| c.get()) == 1 {
+        if END_RT_KNOWN.load(Ordering::Relaxed) {
+            // SAFETY: on P11 Part A's worker, whose TLS names its context.
+            unsafe { end_render_targets(*((read_tls_base() + 0x12A8) as *const usize)) };
+        }
         return LPT_BASE.load(Ordering::Relaxed) + 0x0125_9375;
     }
     0
@@ -1988,7 +2153,7 @@ extern "system" fn light_at_49b(a: usize, b: usize, c: usize, d: usize) -> u64 {
 
 /// Replaces `0x15b644a: call 0x369a50` (`Marker 0x4e`). In 2-way mode, Part B
 /// waits for `PART_A_DONE`; in 3-way mode, Part C syncs at `0x15b63b4` via
-/// `LARP_LIGHTING_3WAY_SYNC` (default `none`).
+/// `LARP_LIGHTING_3WAY_SYNC` (default `past46`).
 extern "system" fn light_at_4e(ctx: usize, marker_id: u32) -> u64 {
     let role = TLS_LIGHT_ROLE.with(|c| c.get());
     if role == 2 || role == 3 {
@@ -2022,6 +2187,8 @@ larp_light_at_3f:
     push rcx
     push rdx
     sub rsp, 0x28
+    mov rcx, rbx
+    lea rdx, [rsp + 0x20]
     call {on_3f}
     test rax, rax
     jnz 1f
@@ -2031,11 +2198,11 @@ larp_light_at_3f:
     mov rax, [rip + {marker_target}]
     jmp rax
 1:
+    mov rdi, [rsp + 0x20]
     add rsp, 0x28
     pop rdx
     pop rcx
     add rsp, 8
-    mov rdi, rbx
     jmp rax
 
     .globl larp_light_at_5120
@@ -2275,7 +2442,8 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
     let dt = if t0 != 0 { light_prof_now_us().saturating_sub(t0) } else { 0 };
     if track_ema {
         if let Some(slot) = ema_slot {
-            lpt_ema_update(slot, dt as u32);
+            let waited = TLS_C_WAITED_US.with(|c| c.take());
+            lpt_ema_update(slot, dt.saturating_sub(waited) as u32);
         }
     }
 
@@ -2435,6 +2603,13 @@ fn install_lpt_scheduler(s: &Subrender, base: usize) {
             Ok(())
         };
 
+        {
+            // SAFETY: the title's image is mapped at `base`.
+            let (a2, end_rt) = unsafe { (has_code(base, &A2_DIL_CODE), has_code(base, &END_RT_CODE)) };
+            A2_DIL_KNOWN.store(a2, Ordering::Relaxed);
+            END_RT_KNOWN.store(end_rt, Ordering::Relaxed);
+            tracing::info!(a2, end_rt, "lighting split: Part A2's condition and P11's render target flag are the title's own");
+        }
         if lighting_split_enabled() && RUN_PHASES.load(Ordering::Acquire) != 0 {
             const AT_3F_OLD: [u8; 5] = [0xE8, 0xDA, 0x4E, 0xDB, 0xFE];
             const AT_5120_OLD: [u8; 5] = [0xE8, 0x4B, 0x7A, 0xB1, 0x03];
@@ -3048,5 +3223,76 @@ fn boost_cap_defaults_to_highest_with_zero_restoring_time_critical() {
     }
     for raw in ["0", " off ", "false", "no"] {
         assert!(!boost_capped(Some(raw)), "{raw}");
+    }
+}
+
+#[cfg(test)]
+mod lighting_order_tests {
+    use super::*;
+
+    #[test]
+    fn part_c_waits_by_default_and_the_switch_still_says_otherwise() {
+        for v in [None, Some(""), Some("unknown"), Some("past46"), Some("46")] {
+            assert_eq!(parse_three_way_sync(v), ThreeWaySync::Past46);
+        }
+        assert_eq!(parse_three_way_sync(Some("47")), ThreeWaySync::Past47);
+        assert_eq!(parse_three_way_sync(Some("all")), ThreeWaySync::Full);
+        assert_eq!(parse_three_way_sync(Some("0")), ThreeWaySync::None);
+    }
+
+    #[test]
+    fn the_phase_part_c_waits_for_is_taken_before_it() {
+        let a2 = (&raw const PART_A2_PHASE) as usize;
+        let c = (&raw const PART_C_PHASE) as usize;
+        assert_eq!(producer_of(true, true, 12, ThreeWaySync::Past46), Some(a2));
+        assert_eq!(producer_of(true, false, 12, ThreeWaySync::Past46), Some(12));
+        assert_eq!(producer_of(true, true, 12, ThreeWaySync::None), None);
+        assert_eq!(producer_of(false, false, 12, ThreeWaySync::Past46), None);
+
+        let mut wave = [33, 11, 22];
+        order_producer(&mut wave, 22, 33);
+        assert_eq!(wave, [22, 11, 33]);
+        order_producer(&mut wave, 22, 33);
+        assert_eq!(wave, [22, 11, 33]);
+
+        assert_eq!(pick_producer_first(Some(c), 0, 0, a2, Some(2)), 2, "C at the head");
+        assert_eq!(pick_producer_first(Some(99), c, 1, a2, Some(2)), 2, "C the heaviest");
+        assert_eq!(pick_producer_first(Some(a2), c, 1, a2, None), 0, "the producer at the head");
+        assert_eq!(pick_producer_first(Some(99), c, 1, a2, None), 1, "the producer runs already");
+        assert_eq!(pick_producer_first(Some(99), 5, 3, a2, Some(2)), 3, "not about C");
+        assert_eq!(pick_producer_first(None, 0, 0, a2, Some(2)), 0, "a head not ready, nothing ready behind it");
+    }
+
+    #[test]
+    fn part_a2s_condition_needs_both_fields() {
+        let null = 0usize;
+        let mut s = vec![0u64; 0x50];
+        let cell = s.as_mut_ptr() as usize;
+        // SAFETY: the structure's 0x280 bytes are there.
+        unsafe {
+            assert_eq!(part_a2_dil(&null), 0);
+            assert_eq!(part_a2_dil(&cell), 0);
+            ((cell + 0x248) as *mut u64).write(1 << 40);
+            assert_eq!(part_a2_dil(&cell), 0);
+            ((cell + 0x8) as *mut u32).write(1);
+            assert_eq!(part_a2_dil(&cell), 1);
+            ((cell + 0x248) as *mut u64).write(0);
+            assert_eq!(part_a2_dil(&cell), 0);
+        }
+    }
+
+    #[test]
+    fn only_a_set_render_target_flag_is_cleared() {
+        let mut gctx = vec![0u8; 0x12380];
+        let at = gctx.as_mut_ptr() as usize;
+        for (before, after) in [(0, 0), (1, 0), (2, 2)] {
+            gctx[0x1237C] = before;
+            // SAFETY: the flag's byte is there; null is passed over.
+            unsafe {
+                end_render_targets(0);
+                end_render_targets(at);
+            }
+            assert_eq!(gctx[0x1237C], after);
+        }
     }
 }
