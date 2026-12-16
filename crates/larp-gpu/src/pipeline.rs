@@ -995,6 +995,7 @@ pub(crate) use blobs::{WindowsIdentity, set_windows_identity};
 mod created;
 pub(crate) mod host;
 pub(crate) mod make;
+mod slow;
 mod roots;
 pub(crate) mod samplers;
 

@@ -797,6 +797,9 @@ struct Registry {
     /// the handle's entry until a drain has sent their texture's copies
     /// ([`handle_shows`], [`handle_sent`]).
     waiting: BTreeMap<u64, Vec<Entry>>,
+    /// The entries whose texture or upload the host refused, to be made
+    /// again ([`retry`]).
+    retries: retry::Tickets,
     /// Where the check goes on.
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     cursor: u64,
@@ -840,6 +843,9 @@ impl Registry {
     /// The entry at `address` leaves the registry, and those waiting
     /// behind it (a mip handle's, [`handle_shows`]).
     fn remove_entry(&mut self, address: u64) {
+        if retry::any() {
+            self.retries.end(address);
+        }
         if let Some(e) = self.entries.remove(&address) {
             e.hosted.leave();
         }
@@ -865,6 +871,8 @@ impl Registry {
             .collect()
     }
 }
+
+mod retry;
 
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
 
@@ -984,6 +992,10 @@ fn read_late(late: &Late, by_drain: bool) {
     if late.hosted.texture(if by_drain { Maker::Drain } else { Maker::Thread }).is_none() {
         if settle(Bytes::Read(None, 0)) {
             add(REFUSED, 1);
+            // (Its entry stays, and a later drain makes it again.)
+            if retry::refused(late) {
+                return;
+            }
             let gone = with_registry(|r| {
                 let its = r.entries.get(&late.address).is_some_and(|e| Arc::ptr_eq(&e.hosted, &late.hosted));
                 if its {
@@ -1012,7 +1024,10 @@ fn read_late(late: &Late, by_drain: bool) {
     });
     let (Some(f), Some((buffer, offset, at))) = (footprints, memory) else {
         // No upload memory: the drain's turn, which goes without the copy.
-        settle(if by_drain { Bytes::Read(None, 0) } else { Bytes::Waiting });
+        let given_up = settle(if by_drain { Bytes::Read(None, 0) } else { Bytes::Waiting }) && by_drain;
+        if given_up && footprints.is_some() {
+            retry::refused(late);
+        }
         return;
     };
     let mut hash = None;
@@ -1046,6 +1061,7 @@ fn read_late(late: &Late, by_drain: bool) {
     if by_drain {
         add(DEFERRED, 1);
     }
+    retry::read(late);
     let before = late.hosted.read_for_copy(late.address, &late.shape, _missing);
     if filled_on() {
         filled_read(late, before);
@@ -1564,7 +1580,7 @@ pub(crate) fn placed(view: &View) {
     };
     let (kind, refill, others) = with_registry(|r| {
         let found = match r.entries.get(&address) {
-            Some(e) if e.key == key && e.first == first => (AGAIN, Some(e.hosted.clone())),
+            Some(e) if e.key == key && e.first == first && !e.hosted.unmade() => (AGAIN, Some(e.hosted.clone())),
             Some(e) if e.key == key => (LEVELS, None),
             Some(_) => (OTHER, None),
             None => (NEW, None),
@@ -1608,6 +1624,14 @@ pub(crate) fn placed(view: &View) {
     #[cfg(feature = "diagnostics")]
     let chain = if check_on() { crate::writers::title_chain() } else { Default::default() };
     with_registry(|r| {
+        // This event's read answers for a refused one before it; the slots
+        // made null meanwhile are made again behind it.
+        if retry::any() {
+            let slots = r.retries.end(address);
+            if !slots.is_empty() {
+                with_queue(|q| q.remakes.extend(slots));
+            }
+        }
         if !refilled {
             hosted.enter();
             r.max_size = r.max_size.max(shape.size as u64);
@@ -1894,7 +1918,14 @@ fn from_level(w: &mut [u32; 10], base: u32, held: u32, levels: u32) -> bool {
 /// judged, was not made of it (the host had no memory for it, or the view
 /// does not fit it): it reads null and shows no texture of the registry.
 pub(crate) fn unshown(handle: u64) {
-    with_registry(|r| r.forget_slot(handle));
+    with_registry(|r| {
+        if retry::any()
+            && let Some(address) = r.by_handle.get(&handle).map(|s| s.address)
+        {
+            r.retries.slot_null(address, handle);
+        }
+        r.forget_slot(handle);
+    });
 }
 
 /// The title slot at `handle` shows no texture of the registry any more.
@@ -2918,6 +2949,15 @@ fn release(start: u64, len: u64, why: usize) -> u64 {
         {
             add(OVERLAP_LEFT, 1);
         }
+        // Part of its memory is gone: one refused before is not read again.
+        if retry::any() {
+            for a in r.meeting(start, end) {
+                r.retries.end(a);
+                if r.entries.get(&a).is_some_and(|e| e.hosted.unmade()) {
+                    r.unplace(a);
+                }
+            }
+        }
         let addresses: Vec<u64> = r.by_address.range(start..end).map(|(a, _)| *a).collect();
         let mut unbind = Vec::new();
         for a in addresses {
@@ -3926,6 +3966,7 @@ pub(crate) fn take() -> Option<Drained> {
     if filled_on() {
         filled_watch();
     }
+    retry::schedule();
     let (pending, mirrors, unbind, remakes) = loop {
         let unread: Vec<Arc<Late>> = with_queue(|q| {
             let unread = |p: &&Pending| matches!(*p.late.state(), Bytes::Waiting | Bytes::Reading);

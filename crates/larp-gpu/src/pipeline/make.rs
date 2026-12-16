@@ -176,13 +176,21 @@ impl Pending {
         let keep_quad = !compute && keeps_quad_variant(self.base.is_some(), QUAD_COMMIT_LOW.load(Ordering::Relaxed));
         let keep_resident = compute || keep_quad || keep_graphics_pipelines() || keep_drawn;
         let warming = self.needs_blob_only(keep_resident);
-        let (mut made, passed) = super::blobs::unless_on_disk(warming, host);
+        let timed = || {
+            let began = Instant::now();
+            let made = host();
+            if made.is_some() {
+                super::slow::made(&self.key, began.elapsed());
+            }
+            made
+        };
+        let (mut made, passed) = super::blobs::unless_on_disk(warming, timed);
         if passed {
             if self.release_if_unasked(keep_resident) {
                 notify_done();
                 return;
             }
-            made = host();
+            made = timed();
         }
         if made.is_none() || !self.release_if_unasked(keep_resident) {
             let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
@@ -1563,7 +1571,11 @@ fn progress() {
             let hold = HOLD.load(Ordering::Relaxed);
             if waiting == 0 {
                 let since = *empty_since.get_or_insert_with(Instant::now);
-                if hold && LISTED_QUEUED.load(Ordering::Relaxed) && since.elapsed() >= HOLD_EMPTY {
+                if hold
+                    && LISTED_QUEUED.load(Ordering::Relaxed)
+                    && since.elapsed() >= HOLD_EMPTY
+                    && crate::drivercache::warmed()
+                {
                     HOLD.store(false, Ordering::Relaxed);
                     tracing::info!(
                         made,
@@ -1725,6 +1737,9 @@ const MAKING: u8 = 3;
 const GRAPHICS_SCAN: usize = 256;
 
 struct Queue {
+    /// Those an earlier run took a second or more to make (`super::slow`),
+    /// ahead of the others queued.
+    slow_queued: VecDeque<Arc<Pending>>,
     compute_queued: VecDeque<Arc<Pending>>,
     queued: VecDeque<Arc<Pending>>,
     requested: VecDeque<Arc<Pending>>,
@@ -1739,6 +1754,7 @@ struct Queue {
 impl Queue {
     const fn new() -> Self {
         Self {
+            slow_queued: VecDeque::new(),
             compute_queued: VecDeque::new(),
             queued: VecDeque::new(),
             requested: VecDeque::new(),
@@ -1762,6 +1778,8 @@ impl Queue {
         p.queue_state.store(priority, Ordering::Relaxed);
         if priority == REQUESTED {
             self.requested.push_back(p.clone());
+        } else if super::slow::first(&p.key) {
+            self.slow_queued.push_back(p.clone());
         } else if p.computes() {
             self.compute_queued.push_back(p.clone());
         } else {
@@ -1796,6 +1814,10 @@ impl Queue {
             requested?
         } else {
             requested
+                .or_else(|| {
+                    std::iter::from_fn(|| self.slow_queued.pop_front())
+                        .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)
+                })
                 .or_else(|| {
                     std::iter::from_fn(|| self.compute_queued.pop_front())
                         .find(|p| p.queue_state.load(Ordering::Relaxed) == QUEUED)

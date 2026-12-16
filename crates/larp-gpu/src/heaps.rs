@@ -340,6 +340,44 @@ pub(crate) fn trim_idle() {
     }
 }
 
+/// The card's spare heap of placed buffers goes back once it has been empty
+/// for [`CARD_SPARE_IDLE`] with the card's use at or past the target (after
+/// Kelvaroq 0.4.6's `KELVAROQ_CARD_SPARE_LET_GO`): 128 MB for the textures
+/// there. Called once a second. `LARP_CARD_SPARE_LET_GO=0` keeps it.
+pub(crate) fn let_spare_go() {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("LARP_CARD_SPARE_LET_GO").map_or(true, |v| v.trim() != "0"));
+    if !*ON || !crate::cardmem::figures().is_some_and(|f| f.used >= f.target()) {
+        return;
+    }
+    let now = std::time::Instant::now();
+    let gone: Vec<Heap> = {
+        let mut pools = pools();
+        pools[Kind::Card as usize]
+            .heaps
+            .iter_mut()
+            .filter_map(|h| h.take_if(|h| h.empty() && idle(h.empty_since, now)))
+            .collect()
+    };
+    for h in gone {
+        crate::hostmem::heap_of_pieces_gone(crate::hostmem::Place::Card, HEAP);
+        COUNT[3].fetch_add(1, Ordering::Relaxed);
+        static GONE: AtomicU64 = AtomicU64::new(0);
+        let n = GONE.fetch_add(1, Ordering::Relaxed) + 1;
+        if n.is_power_of_two() {
+            tracing::info!(n, "card heaps: the empty spare of 128 MB went back, the card is at its target (LARP_CARD_SPARE_LET_GO; said at powers of two)");
+        }
+        drop(h);
+    }
+}
+
+/// How long the card's spare heap stays empty before it goes back under pressure.
+const CARD_SPARE_IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn idle(since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    since.is_some_and(|t| now.saturating_duration_since(t) >= CARD_SPARE_IDLE)
+}
+
 /// Releases every empty card-memory heap (including spares) while under VRAM pressure.
 /// System-memory pools (`Upload`, `ReadBack`, `Shared`) stay kept so PC RAM caches are not churned.
 pub(crate) fn release_empty() -> (u64, u64) {
@@ -362,6 +400,14 @@ pub(crate) fn release_empty() -> (u64, u64) {
 #[cfg(test)]
 mod reclaim_tests {
     use super::Kind;
+
+    #[test]
+    fn the_card_spare_goes_only_after_it_stood_empty_a_while() {
+        let t = std::time::Instant::now();
+        assert!(!super::idle(None, t));
+        assert!(!super::idle(Some(t), t + super::CARD_SPARE_IDLE / 2));
+        assert!(super::idle(Some(t), t + super::CARD_SPARE_IDLE));
+    }
 
     #[test]
     fn only_card_kind_is_in_card_place_for_pressure_reclaim() {
