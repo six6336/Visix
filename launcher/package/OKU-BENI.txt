@@ -15,6 +15,10 @@ Kurulum
 İlk açılış uzun sürer. Gölgelendiriciler senin bilgisayarında hazırlanır; bu sırada
 bilgisayar yavaşlayabilir. Kapatma. Sonraki açılışlar kısalır. Diskte en az 20 GB boş yer bırak.
 
+Ayarlar
+  Launcher'daki "Ayrıntılı ayarlar" oyundaki F10 menüsünün aynısıdır. Ne yaptığını bilmediğin
+  ayarı varsayılanda bırak; "Varsayılana döndür" açık olan sekmeyi sıfırlar.
+
 Oyun içinde
   F10         Ayarlar
   F9          Performans göstergesi
@@ -42,7 +46,7 @@ Yavaşsa sırayla dene
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatma. Zip'in SHA256 değerini paketi gönderen kişiden iste ve karşılaştır:
-    PowerShell'de:  Get-FileHash .\Visix-1.4.zip
+    PowerShell'de:  Get-FileHash .\Visix-1.5.zip
 
 Sorun olursa
   Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki larp-logs-....zip dosyasını

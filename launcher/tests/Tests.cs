@@ -71,6 +71,42 @@ namespace Visix
             }
             Is(Say.Match("tr-TR") + Say.Match("pt-PT") + Say.Match("zh-Hant-HK") + Say.Match("zh-CN") + Say.Match("ja-JP"), "trpt-BRzh-TWzh-CNen", "language of Windows");
             Is(Say.S("write.failed").EndsWith(@"C:\Visix.") && Say.S("mfg.remove").Contains("\n\n"), true, "line ends and backslashes");
+            int options = 0; string lost = "";
+            var by = new Dictionary<string, Option>();
+            foreach (string c in Say.Codes)
+            {
+                Say.Code = c;
+                foreach (OptionTab tab in OptionTab.Read())
+                {
+                    if (Say.Menu(tab.Name) == null) lost += tab.Name + " ";
+                    foreach (KeyValuePair<string, List<Option>> section in tab.Sections)
+                    {
+                        if (Say.Menu(section.Key) == null) lost += section.Key + " ";
+                        foreach (Option o in section.Value)
+                        {
+                            options++; by[o.Key] = o;
+                            if (Say.Menu(o.Label) == null || Say.Menu(o.About) == null || o.Choices(50).Count < 2) lost += c + ":" + o.Key + " ";
+                        }
+                    }
+                }
+            }
+            Say.Code = "en";
+            Console.WriteLine("      options " + by.Count);
+            Is(lost, "", "every option has its texts");
+            Is(by.Count > 90 && options == by.Count * Say.Codes.Length, true, "options read, each once");
+            by["reflex"].Value = "boost"; by["tree_quality"].Value = "high";
+            by["display_mode"].Value = "borderless"; by["sensitivity"].Value = "1.5";
+            Is(Ini.Get(Paths.SettingsIni, "reflex") + Ini.Get(Paths.SettingsIni, "tree_quality") + Ini.Get(Paths.MenuIni, "display_mode") + Ini.Get(Paths.ControlsIni, "sensitivity"),
+                "boosthighborderless1.5", "each option goes to its own file");
+            by["display_mode"].Value = "windowed"; by["reflex"].Value = "default";
+            Is(Ini.Get(Paths.MenuIni, "display_mode") == null && by["display_mode"].Value == "windowed" && by["reflex"].Value == "default", true, "back to default");
+            Is(by["upscaler"].Choices(0).Exists(delegate(Choice x) { return x.Value == "dlss"; }), false, "no DLSS without RTX");
+            Is(by["frame_generator"].Choices(30).Exists(delegate(Choice x) { return x.Value == "skodar"; }), false, "no Skodar below RTX 40");
+            by["stream_budget"].Value = "4000";
+            Is(Engine.Command(game, "series-x", "auto", 5000, 50, "x.log").Arguments.Contains("--stream-budget"), false, "a budget chosen in the menu is not overridden");
+            by["stream_budget"].Value = "";
+            Is(Engine.Command(game, "series-x", "auto", 5000, 50, "x.log").Arguments.Contains("--stream-budget 5000"), true, "else the card's");
+            File.Delete(Paths.ControlsIni);
             string dll = Path.Combine(Engine.MfgFolder, "MFGUnlocker.dll");
             File.WriteAllText(dll, "");
             Is(Engine.Env(game, "auto", 30).ContainsKey("LARP_MFG_UNLOCKER") && Engine.Generator(30) == "dlss", true, "the player's own DLL is used on 30");

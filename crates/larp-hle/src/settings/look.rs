@@ -1730,6 +1730,77 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
 mod tests {
     use super::*;
 
+    /// The launcher's detailed settings are this menu's: launcher/settings.txt, which is built
+    /// into it, holds the same tabs, options and values. With VISIX_WRITE set the file is made anew.
+    #[test]
+    fn the_launcher_has_the_same_options() {
+        use larp_game::settings::{SETTINGS, When};
+        let name = |text: &str| {
+            let key = format!("menu.choice.{}", text.replace(' ', "_"));
+            if larp_core::i18n::lookup(&key).is_some() { key } else { text.to_owned() }
+        };
+        let opts = SETTINGS
+            .iter()
+            .map(|def| super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+            .collect();
+        let s = State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts,
+            menu: menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        let mut out = String::from("# Made by the test the_launcher_has_the_same_options (VISIX_WRITE=1); not edited by hand.\n");
+        for tab in tabs(&s) {
+            out.push_str(&format!("tab\t{}\n", tab.name));
+            for section in &tab.sections {
+                out.push_str(&format!("section\t{}\n", section.title));
+                for item in &section.items {
+                    let (store, key, label, about, default, when, first, values) = match *item {
+                        Item::Opt(o) => {
+                            let d = s.opts[o].def;
+                            let when = match d.when {
+                                When::Now => "now",
+                                When::Reset => "reset",
+                                When::Start(_) => "start",
+                            };
+                            let store = if d.page == Page::Picture { "picture" } else { "untested" };
+                            let default = if d.target.layer_default().is_some() { "look.default.layer_name" } else { "look.default.title_name" };
+                            let values: Vec<String> = d.choices.iter().map(|c| format!("{}={}", c.text, name(c.text))).collect();
+                            (store, d.key, format!("setting.{}.label", d.key), format!("setting.{}.about", d.key), default.to_owned(), when, d.env.unwrap_or(""), values)
+                        }
+                        Item::Start(i) => {
+                            let o = &super::super::extra::STARTS[i];
+                            let store = if o.store == super::super::extra::Store::Menu { "menu" } else { "controls" };
+                            let default = if o.key == "panel_scale" { "100" } else { o.values[0].0 };
+                            let values: Vec<String> = o.values.iter().map(|(v, n)| format!("{v}={n}")).collect();
+                            (store, o.key, format!("look.start.{}.label", o.key), format!("look.start.{}.about", o.key), format!("={default}"), "start", o.first.unwrap_or(""), values)
+                        }
+                        Item::KeyboardDriving => (
+                            "controls",
+                            "keyboard_driving",
+                            "controls.keyboard_driving.label".to_owned(),
+                            "controls.about.keyboard_driving".to_owned(),
+                            "=0".to_owned(),
+                            "start",
+                            "LARP_KEYBOARD_DRIVING",
+                            vec!["0=menu.choice.off".to_owned(), "1=menu.choice.on".to_owned()],
+                        ),
+                        _ => continue,
+                    };
+                    out.push_str(&format!("{store}\t{key}\t{label}\t{about}\t{default}\t{when}\t{first}\t{}\n", values.join("|")));
+                }
+            }
+        }
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../launcher/settings.txt");
+        if std::env::var_os("VISIX_WRITE").is_some() {
+            std::fs::write(path, &out).expect("written");
+        }
+        assert_eq!(std::fs::read_to_string(path).unwrap_or_default().replace("\r\n", "\n"), out);
+    }
+
     #[test]
     fn untested_tabs() {
         assert_eq!(untested_tab("shadow_soft_shadows"), 1);
