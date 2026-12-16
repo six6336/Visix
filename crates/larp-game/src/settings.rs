@@ -64,6 +64,8 @@ pub enum Target {
     /// The first-person view's horizontal field of view in degrees at 16:9
     /// (`apps/larp` `first_person_fov`); default leaves the camera alone.
     FirstPersonFov,
+    /// DLSS Ray Reconstruction in place of DLSS (`larp-gpu` `rr`).
+    RayReconstruction,
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -95,6 +97,7 @@ impl Target {
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
+            Target::RayReconstruction => Some("off"),
         }
     }
 
@@ -117,6 +120,7 @@ impl Target {
             | Target::NvapiCvv
             | Target::FirstPerson
             | Target::FirstPersonFov
+            | Target::RayReconstruction
             | Target::Language => false,
         }
     }
@@ -454,6 +458,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Now,
         env: Some("LARP_FIRST_PERSON"),
+    },
+    Setting {
+        key: "ray_reconstruction",
+        page: Page::Picture,
+        label: "Ray Reconstruction",
+        about: "DLSS Ray Reconstruction in place of plain DLSS: the same network upscales and cleans the ray-traced reflections and shadows. Needs nvngx_dlssd.dll and the DLSS upscaler; takes more of the card's time and memory. A frame it cannot do goes to plain DLSS.",
+        target: Target::RayReconstruction,
+        choices: &[c("off", 0.0), c("on", 1.0)],
+        when: When::Now,
+        env: Some("LARP_RR"),
     },
     Setting {
         key: "first_person_fov",
