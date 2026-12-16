@@ -327,6 +327,6 @@ LARP_<PATCH_NAME>=1              per-patch gate (create one per optimization)
 - LARP_RECOMP=1 (55 small functions): measured net regression (detour overhead).
 - LARP_RECOMP_RENDER=1: DXGI_ERROR_DEVICE_HUNG under 8 workers.
 - LARP_RECOMP_TABLES=1: conflicts with hooks::descriptor_tables.
-- Broad multi-function micro-trims: see docs/rea-cpu-handoff.md "Tested &
+- Broad multi-function micro-trims: see the upstream handoff notes, "Tested &
   Rejected Dead Ends" for prior regressions.
-================================================================================
+================================================================================
