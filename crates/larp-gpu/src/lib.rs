@@ -116,6 +116,7 @@ pub mod reflex;
 pub mod regions;
 mod residency;
 pub mod resource;
+pub mod rr;
 pub mod root;
 pub mod rootsize;
 mod rt;
