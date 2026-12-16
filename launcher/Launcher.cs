@@ -40,6 +40,19 @@ namespace Visix
         public static string GameDirFile { get { return Path.Combine(Root, "game-dir.txt"); } }
         public static string LauncherIni { get { return Path.Combine(Root, "launcher.ini"); } }
         public static string EnvFile { get { return Path.Combine(Bin, "visix.env"); } }
+        /// The game menu's own file, beside the settings.
+        public static string MenuIni { get { return Path.Combine(Data, TitleId, "menu_style.ini"); } }
+        /// The first that is there of the places the layer looks in, else the one it is told of.
+        public static string ControlsIni
+        {
+            get
+            {
+                string first = Path.Combine(Root, "controls.ini");
+                foreach (string p in new[] { first, Path.Combine(Data, TitleId, "controls.ini"), Path.Combine(Bin, "controls.ini") })
+                    if (File.Exists(p)) return p;
+                return first;
+            }
+        }
         public static string SettingsIni { get { return Path.Combine(Data, TitleId, "settings.ini"); } }
     }
 
@@ -164,6 +177,7 @@ namespace Visix
             string text = key + " = " + value, k, v;
             int at = lines.FindLastIndex(delegate(string l) { return Entry(l, out k, out v) && k == key; });
             if (at >= 0) lines[at] = text;
+            else if (section == null) lines.Add(text);
             else
             {
                 string header = "[" + section + "]";
@@ -171,6 +185,20 @@ namespace Visix
                 if (s < 0) { lines.Add(header); s = lines.Count - 1; }
                 lines.Insert(s + 1, text);
             }
+            Write(path, lines);
+        }
+
+        public static void Remove(string path, string key)
+        {
+            if (Get(path, key) == null) return;
+            var lines = new List<string>(File.ReadAllLines(path, Encoding.UTF8));
+            string k, v;
+            lines.RemoveAll(delegate(string l) { return Entry(l, out k, out v) && k == key; });
+            Write(path, lines);
+        }
+
+        static void Write(string path, List<string> lines)
+        {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temp = path + ".yeni";
             File.WriteAllLines(temp, lines.ToArray(), new UTF8Encoding(false));
@@ -205,6 +233,29 @@ namespace Visix
             string t;
             if (!Texts(Code).TryGetValue(key, out t) && !Texts("en").TryGetValue(key, out t)) return key;
             return with.Length == 0 ? t : string.Format(t, with);
+        }
+
+        static readonly Dictionary<string, Dictionary<string, object>> engine = new Dictionary<string, Dictionary<string, object>>();
+
+        /// A text of the layer's own menu (locales\<code>.json), so that both menus say the same.
+        public static string Menu(string key)
+        {
+            foreach (string code in new[] { Code, "en" })
+            {
+                Dictionary<string, object> d;
+                if (!engine.TryGetValue(code, out d))
+                    using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("menu." + code + ".json"), Encoding.UTF8))
+                    {
+                        var all = (Dictionary<string, object>)new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(r.ReadToEnd());
+                        engine[code] = d = (Dictionary<string, object>)all["messages"];
+                    }
+                object t;
+                string own;
+                if (d.TryGetValue(key, out t)) return (string)t;
+                // A few the layer has in English only.
+                if (Texts(code).TryGetValue(key, out own)) return own;
+            }
+            return null;
         }
 
         /// The language of Windows, or English.
@@ -484,6 +535,110 @@ namespace Visix
         }
     }
 
+    /// One option of the game's F10 menu.
+    class Option
+    {
+        public string Store, Key, Label, About, Default, First;
+        public List<Choice> Values = new List<Choice>();
+
+        /// Of the layer's settings file; the rest are of the menu's and controls.ini.
+        bool Own { get { return Store == "picture" || Store == "untested"; } }
+
+        /// What the main window chooses itself and always writes: it has no "default" here.
+        bool Main { get { return Key == "resolution" || Key == "upscaler_mode" || Key == "frame_generation" || Key == "frame_generator"; } }
+
+        string File { get { return Own ? Paths.SettingsIni : Store == "menu" ? Paths.MenuIni : Paths.ControlsIni; } }
+
+        public string Usual { get { return !Own ? Default.Substring(1) : Main ? null : "default"; } }
+
+        public string Value
+        {
+            get { string v = Ini.Get(File, Key); return string.IsNullOrEmpty(v) ? Usual ?? "default" : v; }
+            set
+            {
+                if (Store == "menu" && value == Usual) Ini.Remove(File, Key);
+                else Ini.Set(File, Own ? Store : null, Key, value);
+            }
+        }
+
+        public List<Choice> Choices(int rtx)
+        {
+            var r = new List<Choice>();
+            if (Own && !Main) r.Add(new Choice("default", Say.Menu(Default)));
+            foreach (Choice c in Values) if (Offered(c.Value, rtx)) r.Add(new Choice(c.Value, Name(c.Text)));
+            return r;
+        }
+
+        /// What needs a card or files that are not there is left out.
+        bool Offered(string value, int rtx)
+        {
+            bool ditto = Directory.Exists(Path.Combine(Paths.Bin, "dittosr"));
+            if (Key == "upscaler")
+                return value == "dlss" ? rtx > 0 : value == "dittosr" ? ditto :
+                    value != "xess" || System.IO.File.Exists(Path.Combine(Paths.Bin, "xess", "libxess.dll"));
+            if (Key == "frame_generator")
+                return value == "dlss" ? rtx >= 40 || Engine.External(rtx) : value == "skodar" ? rtx >= 40 : value != "ditto" || ditto;
+            return true;
+        }
+
+        public bool Shown(Machine pc)
+        {
+            if (Key == "reflex2")
+                return System.IO.File.Exists(Path.Combine(Paths.Bin, "reflex2", "sl.latewarp.dll")) ||
+                    System.IO.File.Exists(Path.Combine(Paths.Bin, "streamline", "sl.latewarp.dll"));
+            if (Key == "reflex" || Key == "nvapi_cvv") return pc.Nvidia;
+            return Key != "ray_reconstruction" || pc.RtxSeries > 0;
+        }
+
+        static string Name(string text)
+        {
+            switch (text)
+            {
+                case "dlss": return "NVIDIA DLSS";
+                case "fsr": return "AMD FSR";
+                case "xess": return "Intel XeSS";
+                case "mvfg": return "MVFG";
+                case "skodar": return "Skodar (DLSS)";
+                case "ditto": case "dittosr": return "DittoSR";
+            }
+            string t = Say.Menu(text) ?? text;
+            return t.Length == 0 ? t : char.ToUpper(t[0], new System.Globalization.CultureInfo(Say.Code)) + t.Substring(1);
+        }
+    }
+
+    class OptionTab
+    {
+        public string Name;
+        public List<KeyValuePair<string, List<Option>>> Sections = new List<KeyValuePair<string, List<Option>>>();
+
+        /// The tabs of the F10 menu: settings.txt, which a test of the layer writes from its own list.
+        public static List<OptionTab> Read()
+        {
+            // Made at once in the game, or an action rather than a value; the language is in the main window.
+            var left = new List<string> { "language", "panel_shown", "graphics_preset" };
+            var tabs = new List<OptionTab>();
+            using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("settings.txt"), Encoding.UTF8))
+                for (string l; (l = r.ReadLine()) != null; )
+                {
+                    string[] p = l.Split('\t');
+                    if (p[0] == "tab") tabs.Add(new OptionTab { Name = p[1] });
+                    else if (p[0] == "section") tabs[tabs.Count - 1].Sections.Add(new KeyValuePair<string, List<Option>>(p[1], new List<Option>()));
+                    else if (p.Length == 8 && !left.Contains(p[1]))
+                    {
+                        var o = new Option { Store = p[0], Key = p[1], Label = p[2], About = p[3], Default = p[4], First = p[6] };
+                        foreach (string v in p[7].Split('|')) { int at = v.IndexOf('='); o.Values.Add(new Choice(v.Substring(0, at), v.Substring(at + 1))); }
+                        // Two sections of one name in a tab are shown as one.
+                        List<KeyValuePair<string, List<Option>>> s = tabs[tabs.Count - 1].Sections;
+                        string name = s[s.Count - 1].Key;
+                        s.Find(delegate(KeyValuePair<string, List<Option>> x) { return x.Key == name; }).Value.Add(o);
+                    }
+                }
+            foreach (OptionTab t in tabs) t.Sections.RemoveAll(delegate(KeyValuePair<string, List<Option>> s) { return s.Value.Count == 0; });
+            tabs.RemoveAll(delegate(OptionTab t) { return t.Sections.Count == 0; });
+            return tabs;
+        }
+    }
+
     /// Starting the layer.
     static class Engine
     {
@@ -549,7 +704,7 @@ namespace Visix
         {
             var p = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"));
             p.Arguments = "/d /v:off /s /c \"\"%VISIX_ENGINE%\" run \"%VISIX_GAME%\" --console " + console +
-                " --stream-budget " + budget + " --execute > \"%VISIX_LOG%\" 2>&1\"";
+                (Ini.Get(Paths.MenuIni, "stream_budget") == null ? " --stream-budget " + budget : "") + " --execute > \"%VISIX_LOG%\" 2>&1\"";
             p.UseShellExecute = false;
             p.CreateNoWindow = true;
             p.WorkingDirectory = Paths.Root;
@@ -619,6 +774,19 @@ namespace Visix
             b.BackColor = accent ? Accent : Color.FromArgb(18, 106, 122);
             b.UseVisualStyleBackColor = false;
         }
+        public static void List(ComboBox c, int height)
+        {
+            c.DropDownStyle = ComboBoxStyle.DropDownList; c.FlatStyle = FlatStyle.Flat;
+            c.BackColor = Card; c.ForeColor = Text;
+            c.DrawMode = DrawMode.OwnerDrawFixed; c.ItemHeight = height;
+            c.DrawItem += delegate(object o, DrawItemEventArgs e) {
+                bool hot = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
+                using (var b = new SolidBrush(hot ? Accent : Card)) e.Graphics.FillRectangle(b, e.Bounds);
+                if (e.Index >= 0)
+                    TextRenderer.DrawText(e.Graphics, c.Items[e.Index].ToString(), c.Font, e.Bounds, c.Enabled ? Text : Wait,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+            };
+        }
     }
 
     class MainForm : Form
@@ -628,7 +796,7 @@ namespace Visix
         readonly Step game, system, nvidia;
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
             quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox();
-        readonly Button play = new Button(), unlocker = new Button();
+        readonly Button play = new Button(), unlocker = new Button(), details = new Button();
         readonly Label framesName;
         readonly Label status = new Label();
         readonly ProgressBar bar = new ProgressBar();
@@ -687,10 +855,12 @@ namespace Visix
             framesName = AddChoice("", frames, 237, 366, new Choice[0]);
 
             bool older = pc.RtxSeries == 20 || pc.RtxSeries == 30;
-            var hint = new Label { Text = Say.S("hint"), ForeColor = Theme.Dim, Location = new Point(S(454), S(older ? 366 : 388)), Size = new Size(S(206), S(20)) };
-            Controls.Add(hint);
+            Theme.Flat(details, false); details.Text = Say.S("details");
+            details.SetBounds(S(454), S(386), S(206), S(27));
+            details.Click += delegate { Details(); };
+            Controls.Add(details);
             Theme.Flat(unlocker, false);
-            unlocker.SetBounds(S(454), S(386), S(206), S(27));
+            unlocker.SetBounds(S(454), S(354), S(206), S(27));
             unlocker.Visible = older;
             unlocker.Click += delegate { Unlocker(); };
             Controls.Add(unlocker);
@@ -764,16 +934,7 @@ namespace Visix
         {
             var label = new Label { Text = name, ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(x), S(y)) };
             Controls.Add(label);
-            c.DropDownStyle = ComboBoxStyle.DropDownList; c.FlatStyle = FlatStyle.Flat;
-            c.BackColor = Theme.Card; c.ForeColor = Theme.Text;
-            c.DrawMode = DrawMode.OwnerDrawFixed; c.ItemHeight = S(20);
-            c.DrawItem += delegate(object o, DrawItemEventArgs e) {
-                bool hot = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
-                using (var b = new SolidBrush(hot ? Theme.Accent : Theme.Card)) e.Graphics.FillRectangle(b, e.Bounds);
-                if (e.Index >= 0)
-                    TextRenderer.DrawText(e.Graphics, c.Items[e.Index].ToString(), c.Font, e.Bounds, c.Enabled ? Theme.Text : Theme.Wait,
-                        TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
-            };
+            Theme.List(c, S(20));
             c.SetBounds(S(x), S(y + 20), S(206), S(26));
             foreach (Choice i in items) c.Items.Add(i);
             Controls.Add(c);
@@ -790,9 +951,9 @@ namespace Visix
             linkAt += l.PreferredWidth + S(24);
         }
 
-        static string Picked(ComboBox c) { var i = c.SelectedItem as Choice; return i == null ? null : i.Value; }
+        public static string Picked(ComboBox c) { var i = c.SelectedItem as Choice; return i == null ? null : i.Value; }
 
-        static void Pick(ComboBox c, string value, string otherwise)
+        public static void Pick(ComboBox c, string value, string otherwise)
         {
             string want = string.IsNullOrEmpty(value) || value == "default" ? otherwise : value;
             foreach (Choice i in c.Items) if (i.Value == want) { c.SelectedItem = i; return; }
@@ -824,8 +985,10 @@ namespace Visix
 
         void LoadFrames(string value)
         {
-            bool external = Engine.External(pc.RtxSeries), dlss = pc.RtxSeries >= 40 || external;
-            framesName.Text = Say.S("frames", dlss ? "DLSS" : "AMD FSR");
+            string maker = Ini.Get(Paths.SettingsIni, "frame_generator");
+            bool external = Engine.External(pc.RtxSeries), card = pc.RtxSeries >= 40 || external,
+                dlss = maker == "mvfg" || card && maker != "fsr";
+            framesName.Text = Say.S("frames", maker == "mvfg" ? "MVFG" : dlss ? "DLSS" : "AMD FSR");
             unlocker.Text = external ? Say.S("mfg.off") : Say.S("mfg.on");
             frames.Items.Clear();
             foreach (string v in dlss ? new[] { "off", "2x", "3x", "4x" } : new[] { "off", "2x" })
@@ -860,8 +1023,29 @@ namespace Visix
             });
         }
 
+        void Details()
+        {
+            if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            try
+            {
+                SaveChoices();
+                using (var f = new DetailForm(pc, Picked(controls), s))
+                    if (f.ShowDialog(this) == DialogResult.OK) { LoadGameChoices(); status.Text = Say.S("details.saved"); }
+            }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, Say.S("write.failed") + "\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
         void SaveChoices()
         {
+            // Full screen from the first start; afterwards as chosen (the layer's own default is a window).
+            if (Ini.Get(Paths.LauncherIni, "screen") == null)
+            {
+                if (Ini.Get(Paths.MenuIni, "display_mode") == null) Ini.Set(Paths.MenuIni, null, "display_mode", "borderless");
+                Ini.Set(Paths.LauncherIni, "visix", "screen", "set");
+            }
             Ini.Set(Paths.LauncherIni, "visix", "console", Picked(console));
             Ini.Set(Paths.LauncherIni, "visix", "controls", Picked(controls));
             SetGame("resolution", Picked(resolution));
@@ -920,7 +1104,7 @@ namespace Visix
         void SetPlay()
         {
             bool open = Engine.Running();
-            unlocker.Enabled = language.Enabled = !busy && !running && !open;
+            unlocker.Enabled = details.Enabled = language.Enabled = !busy && !running && !open;
             play.Enabled = !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
             play.BackColor = play.Enabled ? Theme.Accent : Theme.Card;
             play.Text = running || open ? Say.S("open") : Say.S("play");
@@ -1090,6 +1274,138 @@ namespace Visix
         {
             try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
             catch (Exception e) { status.Text = e.Message; }
+        }
+    }
+
+    /// The options of the F10 menu, before the game starts.
+    class DetailForm : Form
+    {
+        readonly Machine pc;
+        readonly float s;
+        readonly Dictionary<string, string> env;
+        readonly Dictionary<Option, string> changed = new Dictionary<Option, string>();
+        readonly List<OptionTab> tabs = OptionTab.Read();
+        readonly List<Button> heads = new List<Button>();
+        readonly Panel rows = new Panel();
+        readonly Label about = new Label();
+        int shown = -1;
+
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        static extern int SetWindowTheme(IntPtr window, string app, string id);
+
+        int S(float v) { return (int)(v * s); }
+
+        public DetailForm(Machine pc, string controls, float s)
+        {
+            this.pc = pc; this.s = s;
+            env = Engine.Env("", controls, pc.RtxSeries);
+            Text = "Visix - " + Say.S("details").TrimEnd('.');
+            Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Normal;
+            ClientSize = new Size(S(780), S(590));
+            for (int i = 0; i < tabs.Count; i++)
+            {
+                int at = i;
+                var b = new Button { Text = Say.Menu(tabs[i].Name), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(S(8), 0, 0, 0) };
+                Theme.Flat(b, false);
+                b.SetBounds(S(16), S(16 + i * 36), S(180), S(32));
+                b.Click += delegate { Show(at); };
+                heads.Add(b);
+                Controls.Add(b);
+            }
+            rows.SetBounds(S(208), S(16), S(556), S(436));
+            rows.BackColor = Theme.Card; rows.AutoScroll = true;
+            rows.HandleCreated += delegate { SetWindowTheme(rows.Handle, "DarkMode_Explorer", null); };
+            Controls.Add(rows);
+            about.ForeColor = Theme.Dim; about.SetBounds(S(208), S(460), S(556), S(74)); about.AutoEllipsis = true;
+            Controls.Add(about);
+            AddButton(Say.Menu("look.foot.reset_default"), 16, 180, false, delegate { ResetTab(); });
+            AddButton(Say.S("cancel"), 454, 150, false, delegate { DialogResult = DialogResult.Cancel; });
+            AddButton(Say.S("save"), 614, 150, true, delegate { Save(); DialogResult = DialogResult.OK; });
+            Show(0);
+        }
+
+        void AddButton(string text, int x, int width, bool accent, EventHandler click)
+        {
+            var b = new Button { Text = text };
+            Theme.Flat(b, accent);
+            b.SetBounds(S(x), S(542), S(width), S(34));
+            b.Click += click;
+            Controls.Add(b);
+        }
+
+        public void Show(int tab)
+        {
+            shown = tab;
+            for (int i = 0; i < heads.Count; i++) heads[i].BackColor = i == tab ? Theme.Accent : Theme.Card;
+            rows.SuspendLayout();
+            rows.AutoScrollPosition = new Point(0, 0);
+            while (rows.Controls.Count > 0) rows.Controls[0].Dispose();
+            int y = 10;
+            foreach (KeyValuePair<string, List<Option>> section in tabs[tab].Sections)
+            {
+                List<Option> there = section.Value.FindAll(delegate(Option o) { return o.Shown(pc); });
+                if (there.Count == 0) continue;
+                var head = new Label { Text = section.Key == "look.section.untested" ? Say.S("untested") : Say.Menu(section.Key), Font = Theme.Bold, ForeColor = Theme.Text };
+                head.SetBounds(S(14), S(y), S(510), S(22));
+                rows.Controls.Add(head);
+                y += 28;
+                foreach (Option o in there) { AddRow(o, y); y += 32; }
+                y += 10;
+            }
+            // Room under the last row.
+            var end = new Label(); end.SetBounds(0, S(y), 1, 1); rows.Controls.Add(end);
+            rows.ResumeLayout();
+            about.Text = Say.S("details.note");
+        }
+
+        bool Fixed(Option o)
+        {
+            return o.First != "" && (env.ContainsKey(o.First) || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(o.First)));
+        }
+
+        void AddRow(Option o, int y)
+        {
+            var name = new Label { Text = Say.Menu(o.Label), ForeColor = Theme.Dim, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+            name.SetBounds(S(14), S(y), S(290), S(26));
+            var c = new ComboBox();
+            Theme.List(c, S(20));
+            c.SetBounds(S(312), S(y), S(214), S(26));
+            foreach (Choice i in o.Choices(pc.RtxSeries)) c.Items.Add(i);
+            string now;
+            if (!changed.TryGetValue(o, out now)) now = o.Value;
+            MainForm.Pick(c, now == "default" && o.Usual == null ? null : now, now);
+            bool set = Fixed(o);
+            c.Enabled = !set;
+            EventHandler tell = delegate { about.Text = Say.Menu(o.About) + (set ? "\n" + Say.S("fixed") : ""); };
+            name.MouseEnter += tell; c.MouseEnter += tell; c.GotFocus += tell;
+            // The wheel moves the page, not the value under the pointer.
+            c.MouseWheel += delegate(object sender, MouseEventArgs e) {
+                if (c.DroppedDown) return;
+                ((HandledMouseEventArgs)e).Handled = true;
+                rows.AutoScrollPosition = new Point(0, Math.Max(0, -rows.AutoScrollPosition.Y - e.Delta / 2));
+            };
+            c.SelectionChangeCommitted += delegate { changed[o] = MainForm.Picked(c); };
+            rows.Controls.Add(name);
+            rows.Controls.Add(c);
+        }
+
+        void ResetTab()
+        {
+            if (MessageBox.Show(this, Say.Menu("look.reset.text"), Say.Menu("look.reset.title"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            foreach (KeyValuePair<string, List<Option>> section in tabs[shown].Sections)
+                foreach (Option o in section.Value)
+                    if (o.Usual != null && !Fixed(o) && o.Shown(pc)) changed[o] = o.Usual;
+            Show(shown);
+        }
+
+        void Save()
+        {
+            foreach (KeyValuePair<Option, string> c in changed)
+                if (c.Value != null && c.Key.Value != c.Value) c.Key.Value = c.Value;
         }
     }
 

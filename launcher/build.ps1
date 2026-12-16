@@ -33,8 +33,9 @@ foreach ($p in $pngs) {
 foreach ($p in $pngs) { $w.Write([byte[]]$p[1]) }
 $w.Close()
 
-$refs = 'System.dll', 'System.Core.dll', 'Microsoft.CSharp.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll' | ForEach-Object { "-r:$_" }
-$res = @("-resource:$PSScriptRoot\logo.png,logo.png") + (Get-ChildItem "$PSScriptRoot\lang\*.txt" | ForEach-Object { "-resource:$($_.FullName),$($_.Name)" })
+$refs = 'System.dll', 'System.Core.dll', 'Microsoft.CSharp.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll', 'System.Web.Extensions.dll' | ForEach-Object { "-r:$_" }
+$res = @("-resource:$PSScriptRoot\logo.png,logo.png") + (Get-ChildItem "$PSScriptRoot\lang\*.txt" | ForEach-Object { "-resource:$($_.FullName),$($_.Name)" }) +
+    (Get-ChildItem "$PSScriptRoot\..\locales\*.json" | ForEach-Object { "-resource:$($_.FullName),menu.$($_.Name)" }) + @("-resource:$PSScriptRoot\settings.txt,settings.txt")
 $src = Join-Path $PSScriptRoot 'Launcher.cs'
 & $csc -nologo -codepage:65001 -target:winexe -platform:x64 -optimize+ "-win32icon:$ico" "-win32manifest:$PSScriptRoot\app.manifest" @res "-out:$Out\Visix.exe" @refs $src
 if ($LASTEXITCODE) { throw 'launcher did not build' }

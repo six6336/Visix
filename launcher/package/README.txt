@@ -15,6 +15,10 @@ Setup
 The first start takes long. Shaders are prepared on your computer, which may be slow meanwhile.
 Do not close it. Later starts are shorter. Keep at least 20 GB free on the disk.
 
+Settings
+  "Detailed settings" in the launcher is the same as the F10 menu in the game. Leave what you do
+  not know at its default; the reset button at the bottom left resets the open tab.
+
 In the game
   F10         Settings
   F9          Performance display
@@ -43,7 +47,7 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person who sent you the package for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-1.4.zip
+    In PowerShell:  Get-FileHash .\Visix-1.5.zip
 
 If something goes wrong
   Press "Make a problem report" in the launcher and send the larp-logs-....zip file in the logs
