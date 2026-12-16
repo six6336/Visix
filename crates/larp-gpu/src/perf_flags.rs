@@ -29,6 +29,22 @@ pub(crate) fn fast_heap_tables() -> bool {
     env_bool(&ON, "LARP_FAST_HEAP_TABLES", "fast heap table cache")
 }
 
+/// Pooled mip-read staging buffers (`crate::mips`, `LARP_MIPS_READ_POOL`, default on):
+/// reuses power-of-two blocks up to 128 MiB outside the handles' lock.
+#[inline]
+pub(crate) fn mips_read_pool() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_MIPS_READ_POOL", "pooled mip read buffers")
+}
+
+/// Narrowed D3D12MA TLSF worst-case search (`d3d12ma/D3D12MemAlloc.cpp`,
+/// `LARP_TEXHEAP_FAST_SEARCH`, default on): skips empty and too-small free lists.
+#[inline]
+pub(crate) fn texheap_fast_search() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(&ON, "LARP_TEXHEAP_FAST_SEARCH", "placed textures' heap search narrowed")
+}
+
 #[inline]
 pub(crate) fn opt_copy_batch() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();

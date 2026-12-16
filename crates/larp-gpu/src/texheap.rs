@@ -50,6 +50,7 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 use windows::core::{HRESULT, IUnknown, Interface};
 
 unsafe extern "C" {
+    fn larp_d3d12ma_set_narrow_search(enabled: i32);
     fn larp_d3d12ma_create(device: *mut c_void, adapter: *mut c_void, block: u64, track: i32, heaps: *mut *mut c_void) -> HRESULT;
     fn larp_d3d12ma_texture(
         heaps: *mut c_void,
@@ -230,6 +231,7 @@ fn allocator(host: &crate::host::Host) -> Option<&'static Allocator> {
                     CHOSEN.store(block, Ordering::Relaxed);
                     let track = i32::from(compacting_card(host.adapter_memory()) && compaction_asked());
                     let mut allocator = std::ptr::null_mut();
+                    larp_d3d12ma_set_narrow_search(i32::from(crate::perf_flags::texheap_fast_search()));
                     larp_d3d12ma_create(host.device.as_raw(), adapter.as_raw(), block, track, &mut allocator).ok()?;
                     Ok(Allocator(allocator))
                 })()

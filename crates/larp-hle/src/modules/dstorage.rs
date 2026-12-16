@@ -28,8 +28,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CStr, c_char, c_void};
 use std::os::windows::fs::FileExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 
 use larp_formats::bcpack::{self, Tables};
 use larp_gpu::mips::Destination;
@@ -453,6 +453,8 @@ type QueueRef = *const Instance<Queue>;
 
 /// Every queue's requests, run by a pool of workers.
 struct Scheduler {
+    /// How many destinations the lanes' index holds, read without their lock.
+    active_destinations: Arc<AtomicUsize>,
     lanes: Mutex<Lanes>,
     /// Requests to start, or staging space freed.
     work: Condvar,
@@ -588,10 +590,12 @@ fn scheduler() -> Option<&'static Scheduler> {
     static STARTED: std::sync::Once = std::sync::Once::new();
     let scheduler = SCHEDULER
         .get_or_init(|| {
+            let destinations = destinations::Destinations::default();
             Some(Scheduler {
+                active_destinations: destinations.active.clone(),
                 lanes: Mutex::new(Lanes {
                     lanes: HashMap::new(),
-                    destinations: Default::default(),
+                    destinations,
                     next_id: 0,
                     next_seq: 0,
                     staged: 0,
@@ -633,7 +637,24 @@ fn scheduler() -> Option<&'static Scheduler> {
     Some(scheduler)
 }
 
+fn enabled(value: Option<&str>) -> bool {
+    value.map(str::trim).is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("off"))
+}
+
+fn default_on(flag: &OnceLock<bool>, name: &str) -> bool {
+    *flag.get_or_init(|| enabled(std::env::var(name).ok().as_deref()))
+}
+
 impl Scheduler {
+    fn destination_in_flight(&self, at: usize, len: usize, fast: bool) -> bool {
+        // Enqueue publishes under the lock before the address can be used.
+        // A zero after the last removal also acquires the completed writes.
+        if fast && self.active_destinations.load(Ordering::Acquire) == 0 {
+            return false;
+        }
+        self.lock().destinations.meets(at, len)
+    }
+
     fn lock(&self) -> MutexGuard<'_, Lanes> {
         self.lanes.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -1068,7 +1089,8 @@ pub fn destination_in_flight(at: usize, len: usize) -> bool {
     let Some(scheduler) = scheduler() else {
         return false;
     };
-    scheduler.lock().destinations.meets(at, len)
+    static FAST: OnceLock<bool> = OnceLock::new();
+    scheduler.destination_in_flight(at, len, default_on(&FAST, "LARP_DSTORAGE_FAST_EMPTY_PROBE"))
 }
 
 // Request options.
@@ -1214,6 +1236,10 @@ fn queue(this: QueueRef, command: Command) {
     lane.unsubmitted.push(command);
 }
 
+fn wake_on_submit(pending: usize, skip_empty: bool) -> bool {
+    pending != 0 || !skip_empty
+}
+
 extern "system" fn submit(this: QueueRef) {
     let _zone = larp_tracy::zone!("dstorage: the title submits");
     // SAFETY: as above.
@@ -1222,10 +1248,16 @@ extern "system" fn submit(this: QueueRef) {
         return;
     };
     let mut lanes = scheduler.lock();
+    static SKIP_EMPTY: OnceLock<bool> = OnceLock::new();
+    let skip_empty = default_on(&SKIP_EMPTY, "LARP_DSTORAGE_SKIP_EMPTY_WAKE");
     let pending = lanes.lanes.get(&id).map_or(0, |l| l.unsubmitted.len());
     tracing::trace!(commands = pending, "dstorage: submit");
     lanes.submit(id);
-    scheduler.work.notify_all();
+    // An empty batch gives the workers nothing; credit returns and worker
+    // finishes have their own wakes.
+    if wake_on_submit(pending, skip_empty) {
+        scheduler.work.notify_all();
+    }
 }
 
 /// Ends the queue whatever its reference count: what was not started never
@@ -1622,8 +1654,14 @@ fn into_destination(
             // SAFETY: the buffer holds the request's `destination_size`
             // bytes, at least `len`, and the request's hold keeps them until
             // it has run.
-            let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), len) };
-            return fill(out).map(drop);
+            let whole = request.destination_size as usize;
+            let out = unsafe { std::slice::from_raw_parts_mut(request.destination.cast::<u8>(), whole) };
+            let written = fill(&mut out[..len])?;
+            // Every byte of the destination is written: those the request
+            // does not bring are zeros. Pooled mip buffers (`larp_gpu::mips`)
+            // hold an earlier read's bytes, and detiling reads every byte.
+            zero_rest(out, written);
+            return Ok(());
         }
         // (None: a page destination, which `execute` fails before.)
         Some(Destination::Refused) | None => return Err(E_INVALIDARG),
@@ -1642,6 +1680,13 @@ fn into_destination(
     // nothing to tell it again. (After a failure too: part may be written.)
     larp_gpu::kernel_wrote(request.destination as usize, len);
     done.map(drop)
+}
+
+/// Zeroes `out` from `written` on (nothing when the bytes written fill it).
+fn zero_rest(out: &mut [u8], written: usize) {
+    if let Some(rest) = out.get_mut(written..) {
+        rest.fill(0);
+    }
 }
 
 /// Slots by the 2020 order, which the argument shapes at
@@ -1678,6 +1723,62 @@ pub(crate) fn module() -> HleModule {
 #[cfg(test)]
 mod queue_tests {
     use super::*;
+
+    #[test]
+    fn empty_submit_wakes_only_with_the_optimization_disabled() {
+        for (value, on) in [(None, true), (Some("1"), true), (Some("0"), false), (Some(" OFF "), false)] {
+            assert_eq!(enabled(value), on);
+            assert_eq!(wake_on_submit(0, on), !on);
+            assert!(wake_on_submit(1, on));
+        }
+    }
+
+    #[test]
+    fn empty_probe_bypasses_lanes_only_after_the_last_destination_leaves() {
+        let lanes = test_lanes(STAGING);
+        let scheduler = Scheduler {
+            active_destinations: lanes.destinations.active.clone(),
+            lanes: Mutex::new(lanes),
+            work: Condvar::new(),
+            finished: Condvar::new(),
+        };
+        let dest = Some((0x1000, 32));
+        let probe = || scheduler.destination_in_flight(0x101f, 1, true);
+        {
+            let mut lanes = scheduler.lock();
+            lanes.destinations.add(None);
+            assert!(!probe()); // would deadlock if the empty path locked lanes
+            lanes.destinations.add(dest);
+            lanes.destinations.add(dest);
+        }
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                assert!(probe());
+                assert!(!scheduler.destination_in_flight(0x1020, 1, true));
+                scheduler.lock().destinations.remove(dest);
+            });
+        });
+        assert!(probe());
+        assert!(scheduler.destination_in_flight(0x101f, 1, false));
+        let mut lanes = scheduler.lock();
+        lanes.destinations.remove(dest);
+        assert!(!probe());
+    }
+
+    /// A mip buffer's destination is written whole: what the request does
+    /// not bring is zeros, whatever the buffer held before.
+    #[test]
+    fn the_rest_of_a_buffer_destination_is_zeroed() {
+        let mut out = [0xA5u8; 16];
+        zero_rest(&mut out, 10);
+        assert_eq!(out[..10], [0xA5; 10]);
+        assert_eq!(out[10..], [0; 6]);
+        let mut full = [0xA5u8; 4];
+        zero_rest(&mut full, 4);
+        assert_eq!(full, [0xA5; 4]);
+        zero_rest(&mut full, 9);
+        assert_eq!(full, [0xA5; 4]);
+    }
 
     /// The queue's table has spare slots past the 2020 ones, each its own
     /// logging stub, so a newer method never jumps past the table.
