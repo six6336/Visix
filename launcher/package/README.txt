@@ -1,0 +1,67 @@
+VISIX
+=====
+
+Setup
+1. Extract the whole zip to a simple folder, for example C:\Visix. Do not put it in OneDrive,
+   on the Desktop or in Program Files.
+2. Open Visix.exe. The language list is at the top right.
+3. Complete the three steps:
+   - Game folder: choose the folder that contains game_scarlett_master.exe.
+     The game is not in this package; you need your own legal copy.
+   - Computer: the launcher checks it by itself. The "Crash guard" button is optional.
+   - NVIDIA files: press "Download" (about 118 MB, from NVIDIA's own page).
+4. Press PLAY.
+
+The first start takes long. Shaders are prepared on your computer, which may be slow meanwhile.
+Do not close it. Later starts are shorter. Keep at least 20 GB free on the disk.
+
+In the game
+  F10         Settings
+  F9          Performance display
+  F7          First person
+  Alt+Enter   Full screen
+
+Frame generation
+  RTX 50      2x, 3x, 4x
+  RTX 40      2x, 3x, 4x (the engine's own MFG unlocker is used for 3x and 4x; no extra file needed)
+  RTX 20/30   2x (AMD FSR), no extra file needed
+  Others      2x (AMD FSR)
+  Turning it on when the normal frame rate is very low adds input delay.
+
+3x and 4x on RTX 20/30 (optional, not tested)
+  Press "Enable 3x/4x (download)" in the launcher. It takes MFG Unlocker 1.7.3, a file of another
+  project, from its author's page: https://github.com/dashdogy/MFG-Unlocker
+  It is not part of Visix. If the picture breaks or DLSS stops working, remove it with the same
+  button; AMD FSR 2x is used again.
+
+If it is slow, try in this order
+  - Image quality: Balanced or Performance
+  - Graphics mode: Series S
+  - Ray Reconstruction off in the F10 menu
+
+Windows warning
+  The files are not signed, so Windows may warn about an unknown publisher.
+  Do not turn off your antivirus. Ask the person who sent you the package for the zip's SHA256
+  and compare it:
+    In PowerShell:  Get-FileHash .\Visix-1.4.zip
+
+If something goes wrong
+  Press "Make a problem report" in the launcher and send the larp-logs-....zip file in the logs
+  folder to the person who gave you Visix. Your Windows user name is removed from it.
+
+Undoing "Crash guard"
+  In a PowerShell opened as administrator, in the Visix folder:
+    .\bin\larp.exe nv-profile --remove
+
+Removing Visix
+  Delete the Visix folder. Your saves are in the data folder; copy it first if you want to keep them.
+
+How much was tested
+  It was played on one computer only: RTX 5070 Laptop 8 GB, 24 GB RAM, Windows 11, 1920x1080.
+  It is not guaranteed to work on other hardware.
+
+Licence
+  Visix is free software (GPL-3.0-or-later) and comes without warranty. It is a modified version
+  derived from the code of LarpCeption, larp, Vodka, larp-more-better and other projects.
+  Full source code: kaynak\visix-kaynak.zip. Credits: CREDITS.md. Licences: lisanslar\
+  It has no connection with the maker of the game, Microsoft, NVIDIA or AMD.

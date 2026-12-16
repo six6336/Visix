@@ -34,10 +34,11 @@ foreach ($p in $pngs) { $w.Write([byte[]]$p[1]) }
 $w.Close()
 
 $refs = 'System.dll', 'System.Core.dll', 'Microsoft.CSharp.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll' | ForEach-Object { "-r:$_" }
+$res = @("-resource:$PSScriptRoot\logo.png,logo.png") + (Get-ChildItem "$PSScriptRoot\lang\*.txt" | ForEach-Object { "-resource:$($_.FullName),$($_.Name)" })
 $src = Join-Path $PSScriptRoot 'Launcher.cs'
-& $csc -nologo -codepage:65001 -target:winexe -platform:x64 -optimize+ "-win32icon:$ico" "-win32manifest:$PSScriptRoot\app.manifest" "-resource:$PSScriptRoot\logo.png,logo.png" "-out:$Out\Visix.exe" @refs $src
+& $csc -nologo -codepage:65001 -target:winexe -platform:x64 -optimize+ "-win32icon:$ico" "-win32manifest:$PSScriptRoot\app.manifest" @res "-out:$Out\Visix.exe" @refs $src
 if ($LASTEXITCODE) { throw 'launcher did not build' }
-& $csc -nologo -codepage:65001 -target:exe -platform:x64 "-main:Visix.Tests" "-resource:$PSScriptRoot\logo.png,logo.png" "-out:$Out\tests.exe" @refs $src (Join-Path $PSScriptRoot 'tests\Tests.cs')
+& $csc -nologo -codepage:65001 -target:exe -platform:x64 "-main:Visix.Tests" @res "-out:$Out\tests.exe" @refs $src (Join-Path $PSScriptRoot 'tests\Tests.cs')
 if ($LASTEXITCODE) { throw 'tests did not build' }
 & $csc -nologo -codepage:65001 -target:exe -platform:x64 "-out:$Out\echo.exe" (Join-Path $PSScriptRoot 'tests\Echo.cs')
 if ($LASTEXITCODE) { throw 'echo did not build' }

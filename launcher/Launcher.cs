@@ -179,6 +179,50 @@ namespace Visix
         }
     }
 
+    /// The launcher's texts: lang\<code>.txt, built into the exe. The codes are the layer's.
+    static class Say
+    {
+        public static readonly string[] Codes = { "en", "tr", "de", "es", "fr", "pl", "pt-BR", "ru", "zh-CN", "zh-TW" };
+        static readonly Dictionary<string, Dictionary<string, string>> read = new Dictionary<string, Dictionary<string, string>>();
+        public static string Code = "en";
+
+        public static Dictionary<string, string> Texts(string code)
+        {
+            Dictionary<string, string> d;
+            if (read.TryGetValue(code, out d)) return d;
+            d = new Dictionary<string, string>();
+            using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(code + ".txt"), Encoding.UTF8))
+                for (string l; (l = r.ReadLine()) != null; )
+                {
+                    int at = l.IndexOf(" = ", StringComparison.Ordinal);
+                    if (at > 0) d.Add(l.Substring(0, at), l.Substring(at + 3).Replace(@"\\", "\0").Replace(@"\n", "\n").Replace('\0', '\\'));
+                }
+            return read[code] = d;
+        }
+
+        public static string S(string key, params object[] with)
+        {
+            string t;
+            if (!Texts(Code).TryGetValue(key, out t) && !Texts("en").TryGetValue(key, out t)) return key;
+            return with.Length == 0 ? t : string.Format(t, with);
+        }
+
+        /// The language of Windows, or English.
+        public static string Match(string culture)
+        {
+            string c = culture.ToLowerInvariant();
+            if (c.StartsWith("zh")) return Regex.IsMatch(c, "hant|tw|hk|mo") ? "zh-TW" : "zh-CN";
+            foreach (string code in Codes) if (c.Split('-')[0] == code.Split('-')[0]) return code;
+            return "en";
+        }
+
+        public static void Choose()
+        {
+            string saved = Ini.Get(Paths.LauncherIni, "language");
+            Code = Array.IndexOf(Codes, saved) >= 0 ? saved : Match(System.Globalization.CultureInfo.CurrentUICulture.Name);
+        }
+    }
+
     /// A file on a web server read as a seekable stream, in blocks: a few small
     /// files of a large zip are taken without the rest of it.
     class WebFile : Stream
@@ -197,7 +241,7 @@ namespace Visix
             {
                 string range = r.Headers["Content-Range"];
                 if (r.StatusCode != HttpStatusCode.PartialContent || range == null)
-                    throw new IOException("Sunucu dosyanın parçasını vermedi.");
+                    throw new IOException(Say.S("web.range"));
                 length = long.Parse(range.Substring(range.IndexOf('/') + 1));
             }
         }
@@ -221,12 +265,12 @@ namespace Visix
             using (HttpWebResponse r = Ask(from, to))
             using (Stream s = r.GetResponseStream())
             {
-                if (r.StatusCode != HttpStatusCode.PartialContent) throw new IOException("Sunucu dosyanın parçasını vermedi.");
+                if (r.StatusCode != HttpStatusCode.PartialContent) throw new IOException(Say.S("web.range"));
                 int at = 0;
                 while (at < b.Length)
                 {
                     int n = s.Read(b, at, b.Length - at);
-                    if (n <= 0) throw new IOException("İndirme yarıda kesildi.");
+                    if (n <= 0) throw new IOException(Say.S("web.cut"));
                     at += n;
                 }
             }
@@ -314,7 +358,7 @@ namespace Visix
             if (Digest(temp) != f.Sha256)
             {
                 File.Delete(temp);
-                throw new InvalidDataException(f.Name + " beklenen dosya değil (SHA256 tutmadı). Dosya silindi.");
+                throw new InvalidDataException(Say.S("web.wrong", f.Name));
             }
             if (File.Exists(f.Target)) File.Delete(f.Target);
             File.Move(temp, f.Target);
@@ -342,7 +386,7 @@ namespace Visix
                     {
                         if (zip == null) zip = new ZipArchive(new WebFile(StreamlineZip), ZipArchiveMode.Read);
                         ZipArchiveEntry e = zip.GetEntry("bin/x64/" + f.Name);
-                        if (e == null) throw new InvalidDataException("NVIDIA paketinde " + f.Name + " yok.");
+                        if (e == null) throw new InvalidDataException(Say.S("web.none", f.Name));
                         using (Stream s = e.Open()) Save(s, temp, f, done, total, progress);
                     }
                     else
@@ -357,7 +401,7 @@ namespace Visix
                     Place(f, temp);
                     done += f.Size;
                 }
-                progress("Tamam", 100);
+                progress("NVIDIA", 100);
             }
             finally { if (zip != null) zip.Dispose(); }
         }
@@ -373,7 +417,7 @@ namespace Visix
                     int n = from.Read(b, 0, b.Length);
                     if (n <= 0) break;
                     got += n;
-                    if (got > f.Size) throw new InvalidDataException(f.Name + " beklenenden büyük.");
+                    if (got > f.Size) throw new InvalidDataException(Say.S("web.big", f.Name));
                     to.Write(b, 0, n);
                     int pct = (int)((done + got) * 100 / total);
                     if (pct != last) { last = pct; progress(f.Name, pct); }
@@ -415,12 +459,12 @@ namespace Visix
             string got;
             using (SHA256 h = SHA256.Create()) got = BitConverter.ToString(h.ComputeHash(zip)).Replace("-", "").ToLowerInvariant();
             if (zip.Length != Size || got != Sha256)
-                throw new InvalidDataException("İnen dosya beklenen MFG Unlocker sürümü değil (SHA256 tutmadı). Kullanılmadı.");
+                throw new InvalidDataException(Say.S("mfg.wrong"));
             zip.Position = 0;
             using (var a = new ZipArchive(zip, ZipArchiveMode.Read))
             {
                 ZipArchiveEntry e = a.GetEntry(Dll);
-                if (e == null || e.Length > MostDll) throw new InvalidDataException("Zip'in içinde " + Dll + " yok.");
+                if (e == null || e.Length > MostDll) throw new InvalidDataException(Say.S("web.none", Dll));
                 Directory.CreateDirectory(Engine.MfgFolder);
                 string target = Path.Combine(Engine.MfgFolder, Dll), temp = target + ".indiriliyor";
                 using (Stream s = e.Open())
@@ -583,7 +627,7 @@ namespace Visix
         readonly float s;
         readonly Step game, system, nvidia;
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
-            quality = new ComboBox(), frames = new ComboBox();
+            quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox();
         readonly Button play = new Button(), unlocker = new Button();
         readonly Label framesName;
         readonly Label status = new Label();
@@ -619,28 +663,31 @@ namespace Visix
             ClientSize = new Size(S(680), S(590));
 
             var title = new Label { Text = "VISIX", Font = Theme.Big, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(108), S(12)) };
-            var sub = new Label { Text = "Üç adımı yeşil yap, sonra OYNA'ya bas.", ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(112), S(56)) };
+            var sub = new Label { Text = Say.S("sub"), ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(112), S(56)) };
             Controls.Add(title); Controls.Add(sub);
+            AddChoice("", language, 454, 6, Array.ConvertAll(Say.Codes, delegate(string c) { return new Choice(c, Say.Texts(c)["name"]); }));
+            Pick(language, Say.Code, "en");
+            language.SelectionChangeCommitted += delegate { Language(); };
             Controls.Add(new PictureBox { Image = Logo(S(78)), Bounds = new Rectangle(S(20), S(5), S(78), S(78)) });
 
-            game = AddStep("1. Oyun klasörü", "Seç...", 88);
-            system = AddStep("2. Bilgisayar", "Çökme önlemi", 158);
-            nvidia = AddStep("3. NVIDIA dosyaları", "İndir", 228);
+            game = AddStep(Say.S("step.game"), Say.S("pick"), 88);
+            system = AddStep(Say.S("step.pc"), Say.S("heap"), 158);
+            nvidia = AddStep(Say.S("step.nv"), Say.S("get"), 228);
             game.Action.Click += delegate { PickGame(); };
             system.Action.Click += delegate { ShaderHeap(); };
             nvidia.Action.Click += delegate { Download(); };
 
-            AddChoice("Grafik modu", console, 20, 306, new[] { new Choice("series-x", "Series X (daha güzel)"), new Choice("series-s", "Series S (daha hızlı)") });
-            AddChoice("Kumanda", controls, 237, 306, new[] { new Choice("auto", "Otomatik"), new Choice("mnk", "Klavye + fare"),
-                new Choice("xbox", "Xbox kolu"), new Choice("ps", "PlayStation kolu") });
-            AddChoice("Çözünürlük", resolution, 454, 306, new[] { new Choice("1280x720", "1280 x 720"), new Choice("1920x1080", "1920 x 1080"),
+            AddChoice(Say.S("mode"), console, 20, 306, new[] { new Choice("series-x", Say.S("mode.x")), new Choice("series-s", Say.S("mode.s")) });
+            AddChoice(Say.S("pads"), controls, 237, 306, new[] { new Choice("auto", Say.S("pads.auto")), new Choice("mnk", Say.S("pads.mnk")),
+                new Choice("xbox", Say.S("pads.xbox")), new Choice("ps", Say.S("pads.ps")) });
+            AddChoice(Say.S("res"), resolution, 454, 306, new[] { new Choice("1280x720", "1280 x 720"), new Choice("1920x1080", "1920 x 1080"),
                 new Choice("2560x1440", "2560 x 1440"), new Choice("3440x1440", "3440 x 1440"), new Choice("3840x2160", "3840 x 2160") });
-            AddChoice("Görüntü kalitesi", quality, 20, 366, new[] { new Choice("native", "En yüksek (doğal)"), new Choice("ultra quality", "Ultra kalite"),
-                new Choice("quality", "Kalite"), new Choice("balanced", "Dengeli"), new Choice("performance", "Performans") });
+            AddChoice(Say.S("quality"), quality, 20, 366, new[] { new Choice("native", Say.S("q.native")), new Choice("ultra quality", Say.S("q.ultra")),
+                new Choice("quality", Say.S("q.quality")), new Choice("balanced", Say.S("q.balanced")), new Choice("performance", Say.S("q.performance")) });
             framesName = AddChoice("", frames, 237, 366, new Choice[0]);
 
             bool older = pc.RtxSeries == 20 || pc.RtxSeries == 30;
-            var hint = new Label { Text = "Diğer ayarlar oyunda F10'da.", ForeColor = Theme.Dim, Location = new Point(S(454), S(older ? 366 : 388)), Size = new Size(S(206), S(20)) };
+            var hint = new Label { Text = Say.S("hint"), ForeColor = Theme.Dim, Location = new Point(S(454), S(older ? 366 : 388)), Size = new Size(S(206), S(20)) };
             Controls.Add(hint);
             Theme.Flat(unlocker, false);
             unlocker.SetBounds(S(454), S(386), S(206), S(27));
@@ -648,7 +695,7 @@ namespace Visix
             unlocker.Click += delegate { Unlocker(); };
             Controls.Add(unlocker);
 
-            Theme.Flat(play, true); play.Font = Theme.Play; play.Text = "OYNA";
+            Theme.Flat(play, true); play.Font = Theme.Play; play.Text = Say.S("play");
             play.SetBounds(S(20), S(434), S(640), S(54));
             play.Click += delegate { Play(); };
             play.Paint += delegate(object o, PaintEventArgs e) {
@@ -660,10 +707,10 @@ namespace Visix
             bar.SetBounds(S(20), S(496), S(640), S(6)); bar.Visible = false; Controls.Add(bar);
             status.ForeColor = Theme.Dim; status.SetBounds(S(20), S(506), S(640), S(40)); Controls.Add(status);
 
-            AddLink("Sorun dosyası hazırla", 20, delegate { ZipLogs(); });
-            AddLink("Masaüstü kısayolu", 190, delegate { Shortcut(); });
-            AddLink("Klasörü aç", 340, delegate { Open(Paths.Root); });
-            AddLink("Yardım", 440, delegate { Open(Path.Combine(Paths.Root, "OKU-BENI.txt")); });
+            AddLink(Say.S("link.logs"), delegate { ZipLogs(); });
+            AddLink(Say.S("link.shortcut"), delegate { Shortcut(); });
+            AddLink(Say.S("link.folder"), delegate { Open(Paths.Root); });
+            AddLink(Say.S("link.help"), delegate { Open(Path.Combine(Paths.Root, Say.S("readme"))); });
 
             LoadChoices();
             string saved = File.Exists(Paths.GameDirFile) ? File.ReadAllText(Paths.GameDirFile).Trim().Trim('"') : "";
@@ -672,10 +719,37 @@ namespace Visix
             var timer = new System.Windows.Forms.Timer { Interval = 2000 };
             timer.Tick += delegate { if (!busy && !running) SetPlay(); };
             timer.Start();
+            Disposed += delegate { timer.Dispose(); };
             FormClosing += delegate(object o, FormClosingEventArgs e) {
                 if (!busy) return;
-                e.Cancel = MessageBox.Show(this, "İndirme sürüyor. Yine de kapatılsın mı?", "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes;
+                e.Cancel = MessageBox.Show(this, Say.S("closing"), "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes;
             };
+        }
+
+        /// Set when the window closes to come back in another language.
+        public bool Again;
+
+        void Language()
+        {
+            string code = Picked(language);
+            if (code == null || code == Say.Code) return;
+            if (busy || running || Engine.Running()) { Pick(language, Say.Code, "en"); status.Text = Say.S("game.first"); return; }
+            try
+            {
+                SaveChoices();
+                Ini.Set(Paths.LauncherIni, "visix", "language", code);
+                // The menu in the game follows; it can be changed there on its own.
+                SetGame("language", code);
+            }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, Say.S("write.failed") + "\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Pick(language, Say.Code, "en");
+                return;
+            }
+            Say.Code = code;
+            Again = true;
+            Close();
         }
 
         Step AddStep(string head, string button, int y)
@@ -706,11 +780,14 @@ namespace Visix
             return label;
         }
 
-        void AddLink(string text, int x, EventHandler click)
+        int linkAt;
+        void AddLink(string text, EventHandler click)
         {
-            var l = new LinkLabel { Text = text, AutoSize = true, Location = new Point(S(x), S(558)), LinkColor = Theme.Dim, ActiveLinkColor = Theme.Text, LinkBehavior = LinkBehavior.HoverUnderline };
+            if (linkAt == 0) linkAt = S(20);
+            var l = new LinkLabel { Text = text, AutoSize = true, Location = new Point(linkAt, S(558)), LinkColor = Theme.Dim, ActiveLinkColor = Theme.Text, LinkBehavior = LinkBehavior.HoverUnderline };
             l.LinkClicked += delegate(object o, LinkLabelLinkClickedEventArgs e) { click(o, e); };
             Controls.Add(l);
+            linkAt += l.PreferredWidth + S(24);
         }
 
         static string Picked(ComboBox c) { var i = c.SelectedItem as Choice; return i == null ? null : i.Value; }
@@ -748,11 +825,11 @@ namespace Visix
         void LoadFrames(string value)
         {
             bool external = Engine.External(pc.RtxSeries), dlss = pc.RtxSeries >= 40 || external;
-            framesName.Text = dlss ? "Kare üretimi (DLSS)" : "Kare üretimi (AMD FSR)";
-            unlocker.Text = external ? "3x/4x dosyasını kaldır" : "3x/4x'i aç (indir)";
+            framesName.Text = Say.S("frames", dlss ? "DLSS" : "AMD FSR");
+            unlocker.Text = external ? Say.S("mfg.off") : Say.S("mfg.on");
             frames.Items.Clear();
             foreach (string v in dlss ? new[] { "off", "2x", "3x", "4x" } : new[] { "off", "2x" })
-                frames.Items.Add(new Choice(v, v == "off" ? "Kapalı" : v));
+                frames.Items.Add(new Choice(v, v == "off" ? Say.S("off") : v));
             // FSR makes one frame to each, whatever was chosen before.
             if (!dlss && !string.IsNullOrEmpty(value) && value != "off" && value != "default") value = "2x";
             Pick(frames, value, "off");
@@ -760,29 +837,26 @@ namespace Visix
 
         void Unlocker()
         {
-            if (busy || running || Engine.Running()) { status.Text = "Önce oyunu kapat."; return; }
+            if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
             if (Engine.External(pc.RtxSeries))
             {
-                if (MessageBox.Show(this, "MFG Unlocker dosyası silinsin mi?\n\nKare üretimi yeniden AMD FSR 2x olur. İstersen sonra tekrar indirebilirsin.",
+                if (MessageBox.Show(this, Say.S("mfg.remove"),
                     "3x/4x", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                try { MfgUnlocker.Remove(); status.Text = "MFG Unlocker kaldırıldı."; }
-                catch (Exception e) { status.Text = "Silinemedi: " + e.Message; }
+                try { MfgUnlocker.Remove(); status.Text = Say.S("mfg.removed"); }
+                catch (Exception e) { status.Text = Say.S("mfg.notremoved", e.Message); }
                 LoadFrames(Picked(frames));
                 return;
             }
-            string ask = "RTX 20/30'da 3x ve 4x için MFG Unlocker 1.7.3 indirilecek (5,4 MB):\n" + MfgUnlocker.Page + "\n\n" +
-                "- Visix'in parçası değildir, başka bir geliştiricinin imzasız dosyasıdır. İçinde Intel lisansına bağlı veriler vardır.\n" +
-                "- Doğru sürüm olduğu SHA256 ile doğrulanır.\n" +
-                "- Visix ile RTX 20/30'da denenmedi; DLSS'i bozabilir. Sorun olursa aynı tuşla kaldır.\n\nİndirilsin mi?";
+            string ask = Say.S("mfg.ask", MfgUnlocker.Page);
             if (MessageBox.Show(this, ask, "3x/4x", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             Work(true, delegate {
                 MfgUnlocker.Fetch(delegate(string what, int pct) {
-                    Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = "İndiriliyor: " + what + "  (%" + pct + ")"; } });
+                    Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = Say.S("loading", what, pct); } });
                 });
             }, delegate {
                 LoadFrames(Picked(frames));
-                status.Text = Engine.External(pc.RtxSeries) ? "Hazır. Kare üretiminden 3x ya da 4x seçebilirsin."
-                    : "Dosya indi ama yerinde yok; virüs koruması kaldırmış olabilir.";
+                status.Text = Engine.External(pc.RtxSeries) ? Say.S("mfg.ready")
+                    : Say.S("mfg.gone");
             });
         }
 
@@ -809,24 +883,24 @@ namespace Visix
 
         void Refresh3()
         {
-            if (gameDir == "") game.Show(Theme.Bad, "İçinde " + Paths.GameExe + " olan klasörü seç (kendi yasal kopyan).");
+            if (gameDir == "") game.Show(Theme.Bad, Say.S("pick.first", Paths.GameExe));
             else game.Show(Theme.Good, gameDir);
 
-            string facts = (pc.Gpu == "" ? "Ekran kartı okunamadı" : pc.Gpu + ", " + Math.Round(pc.VramMb / 1024.0) + " GB") +
+            string facts = (pc.Gpu == "" ? Say.S("gpu.unknown") : pc.Gpu + ", " + Math.Round(pc.VramMb / 1024.0) + " GB") +
                 "  |  RAM " + Math.Round(pc.RamMb / 1024.0) + " GB";
             long free = FreeGb();
-            if (!pc.Avx2) system.Show(Theme.Bad, facts + "  |  İşlemci AVX2 desteklemiyor, Visix çalışmaz.");
-            else if (pc.RtxSeries == 0) system.Show(Theme.Warn, facts + "  |  RTX olmayan kartta denenmedi.");
-            else if (pc.WindowsBuild > 0 && pc.WindowsBuild < 26100) system.Show(Theme.Warn, facts + "  |  Windows eski, Windows 11 24H2 veya yenisi önerilir.");
-            else if (free >= 0 && free < 20) system.Show(Theme.Warn, facts + "  |  Diskte sadece " + free + " GB boş, en az 20 GB önerilir.");
-            else if (pc.RamMb < 15000) system.Show(Theme.Warn, facts + "  |  Bu kadar RAM ile denenmedi.");
+            if (!pc.Avx2) system.Show(Theme.Bad, Say.S("pc.avx2") + "  |  " + facts);
+            else if (pc.RtxSeries == 0) system.Show(Theme.Warn, Say.S("pc.nortx") + "  |  " + facts);
+            else if (pc.WindowsBuild > 0 && pc.WindowsBuild < 26100) system.Show(Theme.Warn, Say.S("pc.windows") + "  |  " + facts);
+            else if (free >= 0 && free < 20) system.Show(Theme.Warn, Say.S("pc.disk", free) + "  |  " + facts);
+            else if (pc.RamMb < 15000) system.Show(Theme.Warn, Say.S("pc.ram") + "  |  " + facts);
             else system.Show(Theme.Good, facts);
             system.Action.Enabled = pc.Nvidia;
 
             List<NvFile> missing = Nvidia.Missing();
-            if (pc.RtxSeries == 0) { nvidia.Show(Theme.Good, "Bu kart için gerekmiyor; görüntü AMD FSR ile büyütülür."); nvidia.Action.Enabled = false; }
-            else if (missing.Count == 0) { nvidia.Show(Theme.Good, "Hazır."); nvidia.Action.Enabled = false; }
-            else { nvidia.Show(Theme.Bad, "DLSS dosyaları NVIDIA'nın kendi sayfasından iner (yaklaşık " + DownloadMb(missing) + " MB)."); nvidia.Action.Enabled = true; }
+            if (pc.RtxSeries == 0) { nvidia.Show(Theme.Good, Say.S("nv.unneeded")); nvidia.Action.Enabled = false; }
+            else if (missing.Count == 0) { nvidia.Show(Theme.Good, Say.S("nv.ready")); nvidia.Action.Enabled = false; }
+            else { nvidia.Show(Theme.Bad, Say.S("nv.missing", DownloadMb(missing))); nvidia.Action.Enabled = true; }
             SetPlay();
         }
 
@@ -846,21 +920,21 @@ namespace Visix
         void SetPlay()
         {
             bool open = Engine.Running();
-            unlocker.Enabled = !busy && !running && !open;
+            unlocker.Enabled = language.Enabled = !busy && !running && !open;
             play.Enabled = !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
             play.BackColor = play.Enabled ? Theme.Accent : Theme.Card;
-            play.Text = running || open ? "OYUN AÇIK" : "OYNA";
+            play.Text = running || open ? Say.S("open") : Say.S("play");
         }
 
         void PickGame()
         {
-            using (var d = new FolderBrowserDialog { Description = "İçinde " + Paths.GameExe + " olan klasörü seç", ShowNewFolderButton = false })
+            using (var d = new FolderBrowserDialog { Description = Say.S("pick.first", Paths.GameExe), ShowNewFolderButton = false })
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 string dir = d.SelectedPath;
                 if (!File.Exists(Path.Combine(dir, Paths.GameExe)))
                 {
-                    MessageBox.Show(this, "Bu klasörde " + Paths.GameExe + " yok.\n\n" + dir, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, Say.S("pick.wrong", Paths.GameExe) + "\n\n" + dir, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 gameDir = dir;
@@ -893,23 +967,20 @@ namespace Visix
 
         void Download()
         {
-            string ask = "Şu dosyalar indirilecek (yaklaşık " + DownloadMb(Nvidia.Missing()) + " MB):\n\n" +
-                "- NVIDIA DLSS 310.9.16\n   github.com/NVIDIA/DLSS\n- NVIDIA Streamline 2.14.16\n   github.com/NVIDIAGameWorks/Streamline\n\n" +
-                "Her dosya SHA256 ile doğrulanır. NVIDIA'nın lisansı geçerlidir:\n" + Nvidia.LicenceUrl + "\n\nLisansı kabul edip indirmek istiyor musun?";
-            if (MessageBox.Show(this, ask, "NVIDIA dosyaları", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            string ask = Say.S("nv.ask", DownloadMb(Nvidia.Missing()), Nvidia.LicenceUrl);
+            if (MessageBox.Show(this, ask, Say.S("step.nv"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             Work(true, delegate {
                 Nvidia.Fetch(delegate(string what, int pct) {
-                    Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = "İndiriliyor: " + what + "  (%" + pct + ")"; } });
+                    Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = Say.S("loading", what, pct); } });
                 });
-            }, delegate { status.Text = "NVIDIA dosyaları hazır."; });
+            }, delegate { status.Text = Say.S("nv.done"); });
         }
 
         void ShaderHeap()
         {
             int mb = pc.VramMb >= 11000 ? 2048 : 1024;
-            string ask = "NVIDIA sürücüsünde sadece larp.exe için gölgelendirici belleği " + mb + " MB yapılır. " +
-                "Bazı kartlarda görülen \"device removed\" çökmesini önler.\n\nWindows yönetici izni ister. Geri almak için OKU-BENI.txt dosyasına bak.\n\nUygulansın mı?";
-            if (MessageBox.Show(this, ask, "Çökme önlemi", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            string ask = Say.S("heap.ask", mb, Say.S("readme"));
+            if (MessageBox.Show(this, ask, Say.S("heap"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             int code = -1;
             bool declined = false;
             Work(false, delegate {
@@ -920,9 +991,9 @@ namespace Visix
                 }
                 catch (Win32Exception) { declined = true; }
             }, delegate {
-                if (declined) status.Text = "Yönetici izni verilmedi, hiçbir şey değişmedi.";
-                else if (code == 0) status.Text = "Çökme önlemi uygulandı (" + mb + " MB).";
-                else status.Text = "Çökme önlemi uygulanamadı (kod " + code + ").";
+                if (declined) status.Text = Say.S("heap.declined");
+                else if (code == 0) status.Text = Say.S("heap.done", mb);
+                else status.Text = Say.S("heap.failed", code);
             });
         }
 
@@ -931,7 +1002,7 @@ namespace Visix
             if (Engine.Running()) { SetPlay(); return; }
             if (!Machine.VcRuntime())
             {
-                if (MessageBox.Show(this, "Bu bilgisayarda Microsoft Visual C++ çalışma dosyaları eksik; oyun onlarsız açılmaz.\n\nMicrosoft'un kurulum dosyası tarayıcıda açılsın mı?\n" + Machine.VcUrl + "\n\nKurduktan sonra OYNA'ya yeniden bas.",
+                if (MessageBox.Show(this, Say.S("vc.ask", Machine.VcUrl),
                     "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) Open(Machine.VcUrl);
                 return;
             }
@@ -942,15 +1013,15 @@ namespace Visix
             }
             catch (Exception e)
             {
-                MessageBox.Show(this, "Visix klasörüne yazılamadı. Klasörü C:\\Visix gibi basit bir yere taşı.\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(this, Say.S("write.failed") + "\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             string log = Path.Combine(Paths.Logs, "visix-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
             Process p;
             try { p = Process.Start(Engine.Command(gameDir, Picked(console), Picked(controls), Machine.StreamBudget(pc.VramMb), pc.RtxSeries, log)); }
-            catch (Exception e) { MessageBox.Show(this, "Oyun başlatılamadı.\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+            catch (Exception e) { MessageBox.Show(this, Say.S("start.failed") + "\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
             running = true;
-            status.Text = "Oyun açılıyor. İlk açılış uzun sürer: gölgelendiriciler hazırlanır, bilgisayar donmuş gibi görünebilir. Kapatma, bekle.";
+            status.Text = Say.S("starting");
             SetPlay();
             WindowState = FormWindowState.Minimized;
             var t = new Thread(delegate() {
@@ -978,8 +1049,8 @@ namespace Visix
                 if (last.Length > 400) last = last.Substring(0, 400) + "...";
             }
             catch (Exception) { }
-            string say = "Oyun beklenmedik şekilde kapandı (kod 0x" + code.ToString("X8") + ").\n\n" + (last == "" ? "" : last + "\n\n") +
-                "Arkadaşına göndermek için sorun dosyası hazırlansın mı?";
+            string say = Say.S("crashed", "0x" + code.ToString("X8")) + "\n\n" + (last == "" ? "" : last + "\n\n") +
+                Say.S("crashed.ask");
             if (MessageBox.Show(this, say, "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) ZipLogs();
         }
 
@@ -994,8 +1065,8 @@ namespace Visix
                 p.EnvironmentVariables["LARP_CACHE_DIR"] = Paths.Cache;
                 using (Process r = Process.Start(p)) { r.WaitForExit(); code = r.ExitCode; }
             }, delegate {
-                if (code != 0) { status.Text = "Sorun dosyası hazırlanamadı (kod " + code + ")."; return; }
-                status.Text = "Hazır: logs klasöründeki en yeni larp-logs-....zip dosyasını gönder. Windows kullanıcı adın içinden silindi.";
+                if (code != 0) { status.Text = Say.S("logs.failed", code); return; }
+                status.Text = Say.S("logs.done");
                 Open(Paths.Logs);
             });
         }
@@ -1010,9 +1081,9 @@ namespace Visix
                 l.TargetPath = Assembly.GetExecutingAssembly().Location;
                 l.WorkingDirectory = Paths.Root;
                 l.Save();
-                status.Text = "Masaüstüne Visix kısayolu kondu.";
+                status.Text = Say.S("shortcut.done");
             }
-            catch (Exception e) { status.Text = "Kısayol yapılamadı: " + e.Message; }
+            catch (Exception e) { status.Text = Say.S("shortcut.failed", e.Message); }
         }
 
         void Open(string path)
@@ -1029,16 +1100,25 @@ namespace Visix
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            Say.Choose();
             if (!File.Exists(Paths.Engine))
             {
-                MessageBox.Show("bin\\larp.exe bulunamadı.\n\nZip'in içinden açma: önce tamamını C:\\Visix gibi bir klasöre çıkar, sonra oradaki Visix.exe'yi aç.", "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(Say.S("engine.missing"), "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
             bool first;
             using (new Mutex(true, "VisixLauncher", out first))
             {
                 if (!first) return;
-                Application.Run(new MainForm());
+                Point? at = null;
+                for (bool again = true; again; )
+                    using (var f = new MainForm())
+                    {
+                        if (at != null) { f.StartPosition = FormStartPosition.Manual; f.Location = at.Value; }
+                        Application.Run(f);
+                        again = f.Again;
+                        at = f.Location;
+                    }
             }
         }
     }

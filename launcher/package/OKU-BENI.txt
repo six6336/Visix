@@ -4,7 +4,7 @@ VISIX
 Kurulum
 1. Zip'in tamamını basit bir klasöre çıkar, örneğin C:\Visix. OneDrive'a, Masaüstüne
    ya da Program Files'a koyma.
-2. Visix.exe'yi aç.
+2. Visix.exe'yi aç. Dil listesi sağ üsttedir.
 3. Üç adımı tamamla:
    - Oyun klasörü: içinde game_scarlett_master.exe olan klasörü seç.
      Oyun bu pakette yoktur; kendi yasal kopyan olmalı.
@@ -42,7 +42,7 @@ Yavaşsa sırayla dene
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatma. Zip'in SHA256 değerini paketi gönderen kişiden iste ve karşılaştır:
-    PowerShell'de:  Get-FileHash .\Visix-1.3.zip
+    PowerShell'de:  Get-FileHash .\Visix-1.4.zip
 
 Sorun olursa
   Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki larp-logs-....zip dosyasını
