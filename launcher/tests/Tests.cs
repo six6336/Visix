@@ -73,6 +73,15 @@ namespace Visix
                 Nvidia.Fetch(delegate(string w, int pct) { if (pct < last) back = true; last = pct; });
                 Is(last, 100, "progress ends at 100"); Is(back, false, "progress never goes back");
                 Is(Nvidia.Missing().Count, 0, "none missing");
+                MfgUnlocker.Url = a[2] + "/mfg.zip";
+                string no = "";
+                try { MfgUnlocker.Fetch(delegate(string w, int pct) { }); } catch (Exception e) { no = e.Message; }
+                Is(no.Contains("SHA256") && !Engine.External(30), true, "another unlocker zip is refused");
+                MfgUnlocker.Size = long.Parse(a[3]); MfgUnlocker.Sha256 = a[4];
+                MfgUnlocker.Fetch(delegate(string w, int pct) { });
+                Is(Engine.External(30) && File.ReadAllText(dll) == "deneme", true, "the expected one is put in place");
+                MfgUnlocker.Remove();
+                Is(Engine.External(30), false, "and removed");
                 // A wrong file must not be kept.
                 File.Delete(Nvidia.All[0].Target);
                 Nvidia.DlssBase = a[2] + "/bad/";
