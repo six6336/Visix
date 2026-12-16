@@ -30,6 +30,7 @@ Kare üretimi
   RTX 40      2x, 3x, 4x (3x ve 4x için motorun kendi MFG unlocker'ı açılır; ayrı dosya gerekmez)
   RTX 20/30   2x (AMD FSR), ek dosya gerekmez
   Diğerleri   2x (AMD FSR)
+  5x ve 6x yalnız Ayrıntılı ayarlar'dadır (F10'da da var); Visix'te denenmedi.
   Normal kare hızı çok düşükken açmak gecikmeyi artırır.
 
 RTX 20/30'da 3x ve 4x (isteğe bağlı, denenmedi)
@@ -46,7 +47,7 @@ Yavaşsa sırayla dene
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatma. Zip'in SHA256 değerini paketi gönderen kişiden iste ve karşılaştır:
-    PowerShell'de:  Get-FileHash .\Visix-1.5.zip
+    PowerShell'de:  Get-FileHash .\Visix-1.5.1.zip
 
 Sorun olursa
   Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki larp-logs-....zip dosyasını
