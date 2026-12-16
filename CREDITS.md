@@ -1,5 +1,68 @@
 # Credits
 
+Visix is a modified version of LarpCeption, which is itself a fork of larp. It was made in December 2026 and is
+licensed under GPL-3.0-or-later ([LICENSE](LICENSE)). It is not any of the projects below, and their authors do not
+support it. Almost all of the work in it is theirs.
+
+## What Visix is built on
+
+- **LarpCeption** (codyrainy-bit): the direct base.
+- **larp** (CNF, and the community fork gamingwithhomie/larp), GPL-3.0-or-later.
+- **VIctory** by Marvisak and contributors, GPL-3.0-or-later: what larp is a
+  modified version of.
+- **Darner** and contributors, GPL-3.0-or-later: DualSense, button prompts,
+  `nv-profile`, HDR10, exposure, phone audio, the direct mouse camera and others.
+- **XCL** by ivall and contributors, GPL-2.0-only: used by larp as a reference for
+  behaviour.
+
+## What was ported into Visix
+
+Changes were ported, some of them rewritten, from these projects. The commit messages and the comments in the code say
+what came from where.
+
+- **Vodka**: lighting order, Ray Reconstruction, first-person field of view, shader skips, DLAA at the exact size,
+  loader priority and others.
+- **larp-more-better** (lmb): texture heaps and compaction, tiled alias pool, mip read pool, record pool and others.
+- **Kelvaroq**: refused textures made again, spare card memory given back, slow pipelines first and others.
+- **larpcity/larp**: its video memory pressure governor (off by default) and cheap refusals in the pager.
+- **VCRR**: a waiting thread makes its own pipeline, earlier pools evicted.
+- **JHX**: late heap buffers refreshed in the same frame.
+- **bandaid**: process and thread priorities.
+- **Legend, GhostX, dilih, AMER**: single fixes and ideas.
+
+Other projects and people are named in the code the base came with, beside what is theirs; among them MiniXS,
+DelusionFix, SAS CNF LARP LAUNCHER, CuteBooty/victory-8gb and lobomfz/VIctory-xmem.
+
+New in Visix: the launcher (`launcher/`), its package and translations, the logo, and the name in the menus and the
+window's caption.
+
+## Third-party components
+
+| Component | Where | Licence |
+|---|---|---|
+| D3D12 Memory Allocator (AMD) | `crates/larp-gpu/d3d12ma` | `LICENSE.txt` and `NOTICES.txt` there |
+| NVIDIA Image Scaling | `crates/larp-gpu/src/nis` | `LICENSE.txt` there |
+| libdeflate | `third-party/libdeflate-1.27` | `COPYING` there |
+| Opus | `crates/larp-hle/lib/opus.lib` | in the package, `lisanslar/opus.txt` |
+| AMD FidelityFX DLLs | only in the package, `bin/fsr` | in the package, `lisanslar/AMD-FidelityFX.md` |
+
+Not part of Visix, and not in its source or package. The launcher downloads them from their owners' own pages when the
+player asks for it:
+
+- NVIDIA DLSS and Streamline DLLs, under NVIDIA's own licence.
+- [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) by DashyDoge, optional, for RTX 20 and 30 cards.
+
+## Contributors to larp
+
+This list is the one in larp's own README ([docs/README-larp.md](docs/README-larp.md)), as it was when Visix was made.
+
+Huge thanks to everyone whose PRs, debugging, DRED/RGD captures, and hardware testing made this fork possible:
+- **Core Reviewers, GPU, Shaders, Memory & Stability:** `@vanya890`, `@ZerefDragnee1l`, `@Kal0s-design`, `@weidana678-star`, `@snakeed`, `@erdtreefaithful`, `@yyc160`, `@kadiratesdev`, `@ambrosia-works`, `@Lakanya`, `@smacket-dev`, `@prikhi`, `@SteamEngineAmur`, `@ExzoTikStyle`, `@unluckiestly`, `@mikakod`, `@az1111mb`, `@HolyRoses`, `@DriifterSelf`, `@Logan1h`, `@iws322112`, `@rtho782`, `@kirksw`, `@talfour`, `@Sans0001010`, `@owsware`, `@Bud-Open`, **Mitto** (`drawn-pipelines.txt` hot-PSO residency design).
+- **AMD RDNA Debugging, Live-Quads Breakthrough & Community Forks:** `@Dyll-Dot`, `@Skilletz-ttv`, `@Spo7ty`, `@iceboerg00` (`larp-amd`), `@Bov3rs` (`larp-amd`), `@Zelbrad` (`VIda-LARP`), `@StormicK` (`larp-amd-linux`), `@MrStuffnStuff` ([`MrStuffnStuff/larp-amd-linux`](https://github.com/MrStuffnStuff/larp-amd-linux)).
+- **Linux / SteamOS / Proton:** `@cadae`, `@r32601366`.
+- **Controls, Input, Ultrawide, UI & Localisation:** `@greedtv92`, `@IndianStalker`, `@Kassadd`, `@860776819`, `@Logard0`, `@Lynat1k`, `@Wraithstalker90`, `@H-Bole`, `@Magn-coder`, `@SheppardX`, `@Omnicrash`, `@compl3xity1337`.
+- **Fluxer Community Moderators:** **Xinsys** (`Xinsys#6772`) and **NotPecunia** (`9soqko#7988`).
+
 ## Site tables: all 64 ray-traced programs as host ray queries
 
 Contributed by the `larp-site-tables-64` work (CNF Inevitable Build); the translator
@@ -28,15 +91,3 @@ The notes below are that contribution's own, kept as written.
   console's own opacity test), the bodies' first instructions, the candidates' missing barycentrics, and the bottom
   structure's header +60 and the triangle's order byte, listed as the order byte and a base. Its third walk (the third
   view's, whose body keeps the nearest front face) is ours.
-## Visix
-
-Visix is a modified version of LarpCeption (itself a fork of larp, GPL-3.0-or-later), made in December 2026.
-It is not any of the projects below and they do not support it. Changes were ported, some rewritten, from these
-GPL-3.0-or-later projects; the commit messages and the comments in the code say what came from where:
-
-- LarpCeption and larp: the base.
-- Vodka: lighting order, Ray Reconstruction, first-person field of view, shader skips, DLAA at the exact size and others.
-- larp-more-better (lmb): texture heaps and compaction, tiled alias pool, mip read pool and others.
-- Legend, GhostX, bandaid, dilih, AMER, VCRR, JHX, Kelvaroq, Darner: single fixes and ideas.
-
-New in Visix: the launcher (`launcher/`) and the name in the menus and the window's caption.

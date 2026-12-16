@@ -30,6 +30,7 @@ Frame generation
   RTX 40      2x, 3x, 4x (the engine's own MFG unlocker is used for 3x and 4x; no extra file needed)
   RTX 20/30   2x (AMD FSR), no extra file needed
   Others      2x (AMD FSR)
+  5x and 6x are only in Detailed settings (and F10); they were not tested in Visix.
   Turning it on when the normal frame rate is very low adds input delay.
 
 3x and 4x on RTX 20/30 (optional, not tested)
@@ -47,7 +48,7 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person who sent you the package for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-1.5.zip
+    In PowerShell:  Get-FileHash .\Visix-1.5.1.zip
 
 If something goes wrong
   Press "Make a problem report" in the launcher and send the larp-logs-....zip file in the logs
