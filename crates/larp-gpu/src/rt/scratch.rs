@@ -30,7 +30,7 @@ pub(super) type Desc = (D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC, usiz
 /// Per-build scratch location, scratch byte size, and result byte size (`BuildBatch`).
 pub(super) type BuildMem = (Result<u64, u64>, u64, u64);
 /// A top level built (dest, buffer, address, span, holds).
-pub(super) type Top = (u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>);
+pub(super) type Top = (u64, ID3D12Resource, u64, Option<Arc<Span>>, Option<Arc<Holds>>, u64);
 
 /// `record_jobs`' reusable lists.
 #[derive(Default)]

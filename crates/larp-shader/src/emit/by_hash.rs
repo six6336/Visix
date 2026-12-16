@@ -257,6 +257,20 @@ pub(super) fn idle_lds_reads(c: &Container) -> bool {
     idle_lds_reads_of(hash(c))
 }
 
+/// The programs whose legacy multiplies keep their guards ([`super::with_sound_legacy_muls`]):
+/// the ray traced reflection and lighting denoisers, the shadow masks, the bloom and corona
+/// passes, and the decal passes (lmb 0.6.1).
+const SOUND_LEGACY_MULS: &[u64] = include!("by_hash/sound_legacy_muls.rs");
+
+/// Whether the program in `c` is one of [`SOUND_LEGACY_MULS`].
+pub(super) fn sound_legacy_muls(c: &Container) -> bool {
+    sound_legacy_muls_of(hash(c))
+}
+
+fn sound_legacy_muls_of(h: u64) -> bool {
+    SOUND_LEGACY_MULS.contains(&h)
+}
+
 fn idle_lds_reads_of(h: u64) -> bool {
     IDLE_LDS_READS.contains(&h)
 }
@@ -626,6 +640,10 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         f.u64(6);
         any = true;
     }
+    if sound_legacy_muls_of(h) {
+        f.u64(14);
+        any = true;
+    }
     // (tag 7)
     any |= super::sites::feed(h, &mut f);
     if any { *f.0.finalize().as_bytes() } else { NO_RULES }
@@ -681,6 +699,17 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The listed programs' legacy multiplies keep their guards, and the rule is part of their
+    /// key and of no other program's.
+    #[test]
+    fn sound_legacy_muls_names_each_program_once() {
+        assert_eq!(SOUND_LEGACY_MULS.len(), 57);
+        let distinct: std::collections::HashSet<u64> = SOUND_LEGACY_MULS.iter().copied().collect();
+        assert_eq!(distinct.len(), 57);
+        assert!(sound_legacy_muls_of(0x93cb_d0fb_e56c_13e3));
+        assert!(!sound_legacy_muls_of(0x93cb_d0fb_e56c_13e2));
+    }
 
     /// Each program once per table: of a hash [`TABLE`], [`WHOLE`] or [`OWN_BARRIERS`] names
     /// twice only the first entry would be read, and a list that names one twice holds a copy

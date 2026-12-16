@@ -232,10 +232,27 @@ pub(crate) fn native_f16() -> bool {
     allow && host_native_16bit()
 }
 
+thread_local! {
+    static SOUND_LEGACY_MULS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with (`on`) every legacy multiply keeping its guards and its +0 for a zero factor
+/// of either sign, whatever `LARP_FLM3` says: for the programs [`by_hash::sound_legacy_muls`]
+/// names, whose zero factors meet infinite or NaN operands.
+fn with_sound_legacy_muls<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    let was = SOUND_LEGACY_MULS.replace(on);
+    let r = f();
+    SOUND_LEGACY_MULS.set(was);
+    r
+}
+
 /// Whether `FLM3` non-finite taint analysis and post-guard `FMad` fusion for
 /// `v_mul_legacy_f32`/`v_mad_legacy_f32`/`v_mac_legacy_f32` are enabled.
 /// Default ON; set `LARP_FLM3=0` to disable.
 pub(crate) fn flm3_enabled() -> bool {
+    if SOUND_LEGACY_MULS.get() {
+        return false;
+    }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         !std::env::var("LARP_FLM3")
@@ -1129,7 +1146,9 @@ fn emit_program(
         prims,
         mesh_stride,
     };
-    let l = lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || lower::lower(&parts))?;
+    let l = with_sound_legacy_muls(by_hash::sound_legacy_muls(c), || {
+        lower::with_idle_lds_reads(by_hash::idle_lds_reads(c), || lower::lower(&parts))
+    })?;
     let wave_size = l.wave_size;
     let shader = HostShader {
         stage: native.stage,
