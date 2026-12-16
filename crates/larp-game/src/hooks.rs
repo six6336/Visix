@@ -1302,6 +1302,7 @@ pub struct Hooks {
     pub turn_limit: Option<Load>,
     pub weather: Option<Weather>,
     pub job_pool: Option<JobPool>,
+    pub record_pools: Option<RecordPools>,
     pub veh_free_list: Option<VehFreeList>,
     /// Offsets in the image of `mov r8d, 10h` (`41 B8 10 00 00 00`), the
     /// alignment each function that uploads a constant buffer passes to
@@ -2149,6 +2150,30 @@ const HOOKS: &[Hooks] = &[Hooks {
             (0x0161_2DBB, 0, 1),
         ],
     }),
+    record_pools: Some(RecordPools {
+        // `push r15, r14, rsi, rdi, rbx; sub rsp, 40h` (0x5C5FF00).
+        gpu_slabs_init: Function {
+            rva: 0x5C5_FF00,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40],
+            rip_relative: &[],
+        },
+        r3_slab_size: 0xA94_3918,
+        r4_slab_size: 0xA94_3920,
+        // `push r15, r14, r13, r12, rsi, rdi, rbp, rbx` (0x0CC8170).
+        frameheap_layout_init: Function {
+            rva: 0x0CC_8170,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53],
+            rip_relative: &[],
+        },
+        record48_count_offset: 0x18,
+        // `mov rax, [rip + 0x5AEFFD9]` (`g_gameconfig_pools`, 0x50CEF10).
+        gpupool_count_lookup: Function {
+            rva: 0x50C_EF10,
+            entry: &[0x48, 0x8B, 0x05, 0xD9, 0xFF, 0xAE, 0x05],
+            rip_relative: &[3],
+        },
+        record32_pool_index: 9,
+    }),
     job_pool: Some(JobPool {
         // `call sub_1450CEF40` at title+0x5ADA160 in `sub_145ADA140`.
         size_lookup: CallSite { rva: 0x5AD_A160, bytes: [0xE8, 0xDB, 0x4D, 0x5F, 0xFF] },
@@ -2253,6 +2278,26 @@ pub struct WeatherGlobals {
     pub weather_set_count: usize,
     pub active_cycle_idx: usize,
     pub active_season_idx: usize,
+}
+
+/// The two render record pools the layer grows at boot (`apps/larp` `poolfix.rs`).
+#[derive(Debug, Clone, Copy)]
+pub struct RecordPools {
+    /// `FUN_145c5ff00() -> u64`: allocates GPU slabs R3 and R4 from the u64 byte
+    /// sizes stored at `r3_slab_size` and `r4_slab_size`.
+    pub gpu_slabs_init: Function,
+    pub r3_slab_size: usize,
+    pub r4_slab_size: usize,
+    /// `FUN_140cc8170(cfg, r4_bytes, param_3)`: slices R3/R4; reads the 48-byte
+    /// render record pool count `u32` at `cfg + record48_count_offset`.
+    pub frameheap_layout_init: Function,
+    pub record48_count_offset: usize,
+    /// `FUN_1450cef10(pool_idx: u32) -> u32`: returns the configured entry count
+    /// for each of the 24 GPU sub-pools (used by R4 sizing, `atMemoryPool` setup,
+    /// and graphics/compute SRV binding).
+    pub gpupool_count_lookup: Function,
+    /// Index of the 32-byte GPU record pool in `DAT_146500890[0..24]` (stride 32).
+    pub record32_pool_index: u32,
 }
 
 /// The frame task graph's pool of parallel-for batch contexts (`apps/larp` `jobpool.rs`):

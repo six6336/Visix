@@ -18,6 +18,7 @@ mod mods;
 #[cfg(windows)]
 mod nvprofile;
 mod pieces;
+mod poolfix;
 mod rage_opt;
 mod rain;
 mod run;

@@ -44,7 +44,7 @@
 //! at five: the moved arrays alone change nothing it does.
 
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use larp_game::subrender::{Act, By, Fill, Subrender, Table};
 
@@ -946,8 +946,45 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
         }
     }
 
-    lpt_flush_pending_wakes();
+    WakeAfterUnlock::current().at_lock(lpt_flush_pending_wakes);
     res
+}
+
+fn unlock_wake_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_SUBRENDER_UNLOCK_WAKE").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
+
+#[derive(Clone, Copy)]
+struct WakeAfterUnlock(bool);
+
+impl WakeAfterUnlock {
+    fn current() -> Self {
+        Self(UNLOCK_WAKE_READY.load(Ordering::Acquire))
+    }
+
+    fn at_lock(self, flush: impl FnOnce()) {
+        if !self.0 {
+            flush();
+        }
+    }
+}
+
+fn release_then_flush<R>(release: impl FnOnce() -> R, flush: impl FnOnce()) -> R {
+    let res = release();
+    flush();
+    res
+}
+
+extern "system" fn lpt_unlock_and_wake(mutex: usize) -> usize {
+    let base = LPT_BASE.load(Ordering::Relaxed);
+    let unlock_fn: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(base + 0x4E9_B630) };
+    release_then_flush(|| unlock_fn(mutex), lpt_flush_pending_wakes)
 }
 
 /// Computes the ready status and EMA/seed weight (microseconds) for a queued phase object.
@@ -1103,6 +1140,20 @@ fn lighting_boost_enabled() -> bool {
             Some("0" | "false" | "off" | "no")
         )
     })
+}
+
+fn boost_priority() -> i32 {
+    use windows_sys::Win32::System::Threading::{THREAD_PRIORITY_HIGHEST, THREAD_PRIORITY_TIME_CRITICAL};
+    static PRIORITY: OnceLock<i32> = OnceLock::new();
+    *PRIORITY.get_or_init(|| {
+        let capped = boost_capped(std::env::var("LARP_BOOST_CAP").ok().as_deref());
+        tracing::info!("perf: lighting/RT phase boost priority capped at HIGHEST (LARP_BOOST_CAP) on={capped}");
+        if capped { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_TIME_CRITICAL }
+    })
+}
+
+fn boost_capped(raw: Option<&str>) -> bool {
+    !matches!(raw.map(str::trim), Some("0" | "false" | "off" | "no"))
 }
 
 fn lighting_split_enabled() -> bool {
@@ -1290,6 +1341,8 @@ static LIGHT_SYNC: (std::sync::Mutex<(u64, bool, bool, bool, bool)>, std::sync::
 
 static ORIG_FREE_PHASE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_MARKER_369A50: AtomicUsize = AtomicUsize::new(0);
+/// The unlock hooks are placed: the wakes go out after the queue unlock.
+static UNLOCK_WAKE_READY: AtomicBool = AtomicBool::new(false);
 static TITLE_TLS_INDEX: AtomicUsize = AtomicUsize::new(0);
 #[unsafe(no_mangle)]
 static LIGHT_MARKER_TARGET: AtomicUsize = AtomicUsize::new(0);
@@ -2103,7 +2156,7 @@ larp_p11_at_6d:
 /// roles / parity / profiling cleanly, and feeds the live dynamic EMA LPT table.
 extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> u64 {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+        GetCurrentThread, GetThreadPriority, SetThreadPriority,
     };
     const THREAD_PRIORITY_ERROR_RETURN: i32 = i32::MAX;
     let base = LPT_BASE.load(Ordering::Relaxed);
@@ -2152,8 +2205,8 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
             unsafe {
                 let h = GetCurrentThread();
                 let old = GetThreadPriority(h);
-                if old != THREAD_PRIORITY_ERROR_RETURN && old != THREAD_PRIORITY_TIME_CRITICAL {
-                    SetThreadPriority(h, THREAD_PRIORITY_TIME_CRITICAL);
+                if old != THREAD_PRIORITY_ERROR_RETURN && old < boost_priority() {
+                    SetThreadPriority(h, boost_priority());
                     Some(old)
                 } else {
                     None
@@ -2334,6 +2387,21 @@ fn install_lpt_scheduler(s: &Subrender, base: usize) {
         if let Err(e) = larp_loader::call_site(base + 0x43C_3B41, &LOCK_OLD, lpt_lock_and_wake as *const () as usize) {
             tracing::warn!("subrender LPT: lock hook not placed: {e}");
             return;
+        }
+        if unlock_wake_enabled() {
+            const UNLOCK_OLD: [u8; 5] = [0xE8, 0x95, 0x7A, 0xAD, 0x00];
+            const UNLOCK_FULL_OLD: [u8; 5] = [0xE8, 0x23, 0x7A, 0xAD, 0x00];
+            let unlock = larp_loader::call_site(base + 0x43C_3B96, &UNLOCK_OLD, lpt_unlock_and_wake as *const () as usize);
+            let unlock_full = larp_loader::call_site(base + 0x43C_3C08, &UNLOCK_FULL_OLD, lpt_unlock_and_wake as *const () as usize);
+            let ready = unlock.is_ok() && unlock_full.is_ok();
+            UNLOCK_WAKE_READY.store(ready, Ordering::Release);
+            if ready {
+                tracing::info!("subrender LPT: worker wakes fire after queue_mutex unlock (LARP_SUBRENDER_UNLOCK_WAKE=1)");
+            } else {
+                tracing::warn!("subrender LPT: unlock hooks not placed ({unlock:?}, {unlock_full:?}); wakes stay under queue_mutex");
+            }
+        } else {
+            tracing::info!("subrender LPT: worker wakes fire under queue_mutex (LARP_SUBRENDER_UNLOCK_WAKE=0)");
         }
         if let Err(e) = larp_loader::call_site(base + 0x43C_42AC, &POP_LOCK_OLD, lpt_worker_lock_and_pick as *const () as usize) {
             tracing::warn!("subrender LPT: worker pop-lock hook not placed: {e}");
@@ -2789,4 +2857,196 @@ fn place(s: &'static Subrender, base: usize, tls: u32, threads: usize) -> Result
     patch("async compute's switch", s.async_compute.rva, s.async_compute.old, &with_last(&s.async_compute, &[0]))?;
     patch("the count", s.count.rva, s.count.old, &with_last(&s.count, &(threads as u32).to_le_bytes()))?;
     Ok(s.replay.len())
+}
+
+#[cfg(test)]
+mod unlock_wake_tests {
+    use super::*;
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    const WORKERS: usize = 8;
+    const ROUNDS: usize = 150;
+    const HOLD: Duration = Duration::from_micros(40);
+    const STRANDED: Duration = Duration::from_secs(5);
+
+    struct Event {
+        set: Mutex<bool>,
+        cv: Condvar,
+    }
+
+    impl Event {
+        fn signal(&self) {
+            *self.set.lock().unwrap() = true;
+            self.cv.notify_one();
+        }
+
+        fn wait(&self) -> bool {
+            let guard = self.set.lock().unwrap();
+            let (mut guard, timeout) = self.cv.wait_timeout_while(guard, STRANDED, |set| !*set).unwrap();
+            *guard = false;
+            !timeout.timed_out()
+        }
+    }
+
+    struct Shared {
+        queue: Mutex<Vec<usize>>,
+        producer_holds: AtomicBool,
+        events: Vec<Event>,
+        popped: AtomicUsize,
+        convoys: AtomicUsize,
+        stranded: AtomicUsize,
+    }
+
+    struct Outcome {
+        convoys: usize,
+        stranded: usize,
+        elapsed: Duration,
+    }
+
+    fn spin_for(d: Duration) {
+        let end = Instant::now() + d;
+        while Instant::now() < end {
+            std::hint::spin_loop();
+        }
+    }
+
+    fn run(placement: WakeAfterUnlock, count: usize) -> Outcome {
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Vec::new()),
+            producer_holds: AtomicBool::new(false),
+            events: (0..count).map(|_| Event { set: Mutex::new(false), cv: Condvar::new() }).collect(),
+            popped: AtomicUsize::new(0),
+            convoys: AtomicUsize::new(0),
+            stranded: AtomicUsize::new(0),
+        });
+        let workers: Vec<_> = (0..count)
+            .map(|i| {
+                let shared = Arc::clone(&shared);
+                std::thread::spawn(move || {
+                    for _ in 0..ROUNDS {
+                        if !shared.events[i].wait() {
+                            shared.stranded.fetch_add(1, Ordering::SeqCst);
+                            return;
+                        }
+                        let mut queue = match shared.queue.try_lock() {
+                            Ok(queue) => queue,
+                            Err(_) => {
+                                if shared.producer_holds.load(Ordering::SeqCst) {
+                                    shared.convoys.fetch_add(1, Ordering::SeqCst);
+                                }
+                                shared.queue.lock().unwrap()
+                            }
+                        };
+                        queue.pop();
+                        drop(queue);
+                        shared.popped.fetch_add(1, Ordering::SeqCst);
+                    }
+                })
+            })
+            .collect();
+
+        let start = Instant::now();
+        let pending = Mutex::new(Vec::<usize>::new());
+        let flush = || {
+            for i in pending.lock().unwrap().drain(..) {
+                shared.events[i].signal();
+            }
+        };
+        for round in 0..ROUNDS {
+            pending.lock().unwrap().extend(0..count);
+            let mut queue = shared.queue.lock().unwrap();
+            shared.producer_holds.store(true, Ordering::SeqCst);
+            queue.extend(0..count);
+            placement.at_lock(flush);
+            spin_for(HOLD);
+            release_then_flush(
+                || {
+                    shared.producer_holds.store(false, Ordering::SeqCst);
+                    drop(queue);
+                },
+                flush,
+            );
+            let deadline = Instant::now() + STRANDED;
+            while shared.popped.load(Ordering::SeqCst) < (round + 1) * count {
+                if Instant::now() > deadline || shared.stranded.load(Ordering::SeqCst) != 0 {
+                    break;
+                }
+                std::thread::yield_now();
+            }
+            if shared.popped.load(Ordering::SeqCst) < (round + 1) * count {
+                break;
+            }
+        }
+        let elapsed = start.elapsed();
+        for event in &shared.events {
+            event.signal();
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        Outcome {
+            convoys: shared.convoys.load(Ordering::SeqCst),
+            stranded: shared.stranded.load(Ordering::SeqCst) + ROUNDS * count - shared.popped.load(Ordering::SeqCst).min(ROUNDS * count),
+            elapsed,
+        }
+    }
+
+    #[test]
+    fn wakes_after_unlock_never_strand_a_worker_or_convoy_on_the_held_queue_lock() {
+        let under = run(WakeAfterUnlock(false), WORKERS);
+        let after = run(WakeAfterUnlock(true), WORKERS);
+        println!(
+            "queue-lock convoys under producer hold: under_lock={} after_unlock={} ({} wakes each); elapsed under_lock={:?} after_unlock={:?}",
+            under.convoys,
+            after.convoys,
+            ROUNDS * WORKERS,
+            under.elapsed,
+            after.elapsed,
+        );
+        assert_eq!(under.stranded, 0, "legacy placement stranded a wake");
+        assert_eq!(after.stranded, 0, "after-unlock placement stranded a wake");
+        assert_eq!(after.convoys, 0, "a woken worker found the producer still holding the queue lock");
+    }
+
+    #[test]
+    fn a_single_recorder_drains_repeated_queue_waves() {
+        for unlock_first in [false, true] {
+            let outcome = run(WakeAfterUnlock(unlock_first), 1);
+            assert_eq!(outcome.stranded, 0);
+        }
+    }
+
+    #[test]
+    fn exactly_one_placement_flushes_each_pending_wake() {
+        for ready in [false, true] {
+            let flushes = std::cell::Cell::new(0);
+            let released = std::cell::Cell::new(false);
+            let flushed_after_release = std::cell::Cell::new(false);
+            let flush = || {
+                flushes.set(flushes.get() + 1);
+                flushed_after_release.set(released.get());
+            };
+            WakeAfterUnlock(ready).at_lock(flush);
+            if !ready {
+                assert_eq!(flushes.get(), 1);
+                assert!(!flushed_after_release.get());
+            }
+            flushes.set(0);
+            release_then_flush(|| released.set(true), flush);
+            assert_eq!(flushes.get(), 1, "unlock hook must always drain");
+            assert!(flushed_after_release.get(), "unlock hook drained before release");
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn boost_cap_defaults_to_highest_with_zero_restoring_time_critical() {
+    for raw in [None, Some(""), Some("1"), Some("on")] {
+        assert!(boost_capped(raw), "{raw:?}");
+    }
+    for raw in ["0", " off ", "false", "no"] {
+        assert!(!boost_capped(Some(raw)), "{raw}");
+    }
 }
