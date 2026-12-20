@@ -1,6 +1,6 @@
-//! Clean-room Rust surgical recompilation of RAGE's lock-free LCM-aligned
+//! Clean-room Rust surgical recompilation of the guest engine's lock-free LCM-aligned
 //! double-ended bump allocator and relative alignment helpers
-//! (`game_scarlett_master.exe` 1.0.2.1):
+//! (target title 1.0.2.1):
 //!
 //! - `vic_AllocLcmBump` (`+0x31e30`, 684 B — #5 hottest self across the entire
 //!   binary): the title executes Euclid's GCD loop with hardware 64-bit `DIV`,
@@ -97,7 +97,7 @@ pub(crate) const ZERO_BUFFER_1024_NT_PROLOGUE: &[u8] = &[
 ];
 
 /// Stops right before `mov rdx, gs:[0x58]` so verification passes both before
-/// and after `victory_loader::tls::redirect`.
+/// and after `larp_loader::tls::redirect`.
 pub(crate) const SET_TLS_ALLOCATOR_PROLOGUE: &[u8] = &[
     0x56, 0x48, 0x83, 0xec, 0x20, 0x8b, 0x05, 0xa1, 0xed, 0xe2, 0x01,
 ];
@@ -269,7 +269,7 @@ pub extern "win64" fn recomp_alloc_lcm_bump(
 /// Replacement for `MEM_FlushCpuCacheRangeClwb` (`+0x4e4b670`, 33 xrefs):
 /// pure Xbox UMA `CLWB` loop that evicts CPU-written GPU buffers (4 LCM pools,
 /// GPU culling params, indirect mesh draw batches) from L1/L2 right before
-/// `victory-gpu` copies them on PC. Coherent PC RAM + D3D12 barriers make it a
+/// `larp-gpu` copies them on PC. Coherent PC RAM + D3D12 barriers make it a
 /// no-op.
 pub extern "win64" fn recomp_flush_cpu_cache_clwb(_ptr: *const u8, _len: usize) {}
 
@@ -299,7 +299,7 @@ type TlsInitHelperFn = unsafe extern "win64" fn();
 
 #[inline(always)]
 unsafe fn title_tls_allocator_slot(base: usize) -> *mut usize {
-    // SAFETY: `victory_loader::tls::redirect` sets the title's `_tls_index` to
+    // SAFETY: `larp_loader::tls::redirect` sets the title's `_tls_index` to
     // 0 and rewrites `mov reg, gs:[0x58]` to yield `&tls_array[image_tls_index()]`,
     // so both `[tls_array[_tls_index] + 8]` and `[tls_array[0] + 0x13a8]`
     // access the title's own TLS block (`current_title_tls_block()`).
@@ -345,7 +345,7 @@ pub(crate) const FREE_ENGINE_BLOCK_DIRECT_PROLOGUE: &[u8] = &[
 ];
 
 /// Stops at 13 bytes right before `mov r8, gs:[0x58]` so `tls::same_code`
-/// matches both before and after `victory_loader::tls::redirect`.
+/// matches both before and after `larp_loader::tls::redirect`.
 pub(crate) const PUSH_SCOPED_MEM_TYPE_HEAP_PROLOGUE: &[u8] = &[
     0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0x05, 0xef, 0xf1, 0xe3,
     0x01,
@@ -500,7 +500,7 @@ pub extern "win64" fn recomp_pop_default_heap_tls_scope() {
 }
 
 /// Initializes image-base global so cross-module callers (e.g. `stream_gc`)
-/// work even when `VICTORY_RECOMP_ALLOC=0`.
+/// work even when `LARP_RECOMP_ALLOC=0`.
 #[cfg(windows)]
 pub(crate) fn init_base(base: usize) {
     IMAGE_BASE.store(base, Relaxed);

@@ -7,6 +7,7 @@
 //! overlap there.
 
 mod cardwait;
+mod warp;
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -1242,6 +1243,8 @@ static RETIRED_RELEASE: Mutex<Vec<ReleaseEntry>> = Mutex::new(Vec::new());
 /// would push retained memory over `REAPER_BYTE_BUDGET` drop inline instead.
 static REAPER_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const REAPER_BYTE_BUDGET: usize = 64 * 1024 * 1024;
+/// The most one entry of [`reap_last`] holds: some fit in the budget.
+const REAPER_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 
 pub(crate) fn retire_release<T: Send + 'static>(bytes: usize, object: T) {
     let started = STARTED.load(Ordering::Acquire);
@@ -1365,6 +1368,24 @@ pub(crate) fn reap_now<T: Send + 'static>(bytes: usize, object: T) {
         REAPER_BYTES.fetch_sub(bytes, Ordering::Relaxed);
     }
     drop(object);
+}
+
+/// Lets go of references to release-only objects of `bytes` each: those
+/// nothing else holds any more are dropped by `larp-reaper` ([`reap_now`]),
+/// the others only lose a reference.
+pub(crate) fn reap_last<T: Send + Sync + 'static>(gone: Vec<std::sync::Arc<T>>, bytes: impl Fn(&T) -> usize) {
+    let (mut last, mut held) = (Vec::new(), 0usize);
+    for object in gone.into_iter().filter_map(std::sync::Arc::into_inner) {
+        let more = bytes(&object);
+        if !last.is_empty() && held.saturating_add(more) > REAPER_CHUNK_BYTES {
+            reap_now(std::mem::take(&mut held), std::mem::take(&mut last));
+        }
+        held = held.saturating_add(more);
+        last.push(object);
+    }
+    if !last.is_empty() {
+        reap_now(held, last);
+    }
 }
 
 /// Objects [`retire`] dropped at once (no submission was running) and
@@ -7708,14 +7729,15 @@ impl Host {
                 });
             }
             for send in &up {
-                copies.push(CopyRef {
-                    class: if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken },
+                let class = if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken };
+                copies.extend(send.copies().map(|(at, offset, len)| CopyRef {
+                    class,
                     to: &send.copy.buffer,
                     from: &send.upload,
-                    offset: send.offset,
-                    at: send.dst_at,
-                    len: send.len,
-                });
+                    offset,
+                    at,
+                    len,
+                }));
             }
             if let Some((ref queued, ref buffer)) = heap {
                 for q in queued {
@@ -7830,13 +7852,14 @@ impl Host {
         if !up.is_empty() {
             let copies: Vec<CopyUp> = up
                 .iter()
-                .map(|send| CopyUp {
+                .flat_map(|send| send.copies().map(move |copy| (send, copy)))
+                .map(|(send, (at, offset, len))| CopyUp {
                     class: if send.copy.uploaded() { CopyClass::Object } else { CopyClass::Taken },
                     to: send.copy.buffer.clone(),
                     from: send.upload.clone(),
-                    offset: send.offset,
-                    at: send.dst_at,
-                    len: send.len,
+                    offset,
+                    at,
+                    len,
                     upload_guard: None,
                 })
                 .collect();
@@ -14719,6 +14742,117 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
+/// The `present_queue` option (`LARP_PRESENT_QUEUE`): 0 not given (on), 1 off, 2 on.
+static PRESENT_QUEUE_ASKED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The `present_queue` option's value, read when the swap chain is made (`None`: on).
+pub fn ask_present_queue(on: Option<bool>) {
+    PRESENT_QUEUE_ASKED.store(on.map_or(0, |on| if on { 2 } else { 1 }), Ordering::Relaxed);
+}
+
+/// What the menu says of the present queue.
+pub fn present_queue_status() -> String {
+    if present_queue_active() {
+        "presents from a queue of its own".into()
+    } else if SHOWN_IN.load(Ordering::Relaxed) != 0 {
+        "presents from the graphics queue".into()
+    } else {
+        String::new()
+    }
+}
+
+/// The swap chain presents from a queue of its own instead of the graphics
+/// queue (from Beer 0.13.2's `BEER_PRESENT_QUEUE`, GPL-3.0-or-later). DLSS
+/// frame generation (Streamline's default `eBlockPresentingClientQueue`, the
+/// only mode it has on D3D12) holds the queue the swap chain presents from
+/// until its work for the present has run: on the graphics queue that leaves
+/// it idle a few milliseconds a frame. On a queue of its own only that queue
+/// waits, and the graphics queue goes on with the next frame beside frame
+/// generation. The present queue waits for the graphics queue's work so far
+/// ([`present_handoff`]); the next frame's writes of what frame generation
+/// reads wait until it has read them (`crate::skodar::wait_inputs_read`).
+/// On unless the option is off. Not with Intel's swap chain (`crate::xefg`)
+/// nor this tree's own Streamline backend (`crate::slfg`).
+pub(crate) fn present_queue_wanted() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = PRESENT_QUEUE_ASKED.load(Ordering::Relaxed) != 1;
+        tracing::info!(on, "swap chain: presents from a queue of its own (LARP_PRESENT_QUEUE)");
+        on
+    })
+}
+
+/// The queue the swap chain presents from where it is not the graphics
+/// queue ([`present_queue_wanted`]), with the fence the graphics queue
+/// signals behind the lists a present shows. `queue` is the native one
+/// (behind Streamline's proxy where Skodar made it).
+struct PresentQueue {
+    graphics: ID3D12CommandQueue,
+    queue: ID3D12CommandQueue,
+    fence: ID3D12Fence,
+    value: u64,
+}
+
+static PRESENT_QUEUE: Mutex<Option<PresentQueue>> = Mutex::new(None);
+
+/// Whether the swap chain presents from a queue of its own.
+pub(crate) fn present_queue_active() -> bool {
+    PRESENT_QUEUE.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// Right before a `Present`, under the graphics queue's lock: the present
+/// queue runs nothing more (the present among it) before the graphics queue
+/// has run what was sent to it so far, the lists that write the swap chain's
+/// buffer and frame generation's inputs among them. Nothing without a
+/// present queue.
+pub(crate) fn present_handoff() {
+    let mut held = PRESENT_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(q) = held.as_mut() else { return };
+    q.value += 1;
+    // SAFETY: our queues and fence; the value signalled on the graphics
+    // queue before the present queue is told to wait for it.
+    let handed = unsafe { q.graphics.Signal(&q.fence, q.value).and_then(|()| q.queue.Wait(&q.fence, q.value)) };
+    if let Err(e) = handed {
+        tracing::error!(error = %e, "swap chain: the present queue could not be told to wait for the graphics queue");
+    }
+}
+
+/// Waits until what was sent to the present queue has run (before the swap
+/// chain's buffers are made again). Nothing without a present queue.
+fn present_queue_idle() {
+    let mut held = PRESENT_QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(q) = held.as_mut() else { return };
+    q.value += 1;
+    // SAFETY: our queue and fence, and an event of our own waited on once.
+    unsafe {
+        if q.queue.Signal(&q.fence, q.value).is_err() {
+            return;
+        }
+        if q.fence.GetCompletedValue() >= q.value {
+            return;
+        }
+        let Ok(event) = windows::Win32::System::Threading::CreateEventW(None, false, false, None) else { return };
+        if q.fence.SetEventOnCompletion(q.value, event).is_ok() {
+            windows::Win32::System::Threading::WaitForSingleObject(event, 5_000);
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(event);
+    }
+}
+
+/// A queue of its own to present from and its fence, made on `device`.
+fn own_present_queue(device: &ID3D12Device) -> Option<(ID3D12CommandQueue, ID3D12Fence)> {
+    // SAFETY: plain object creation.
+    let made = unsafe {
+        device
+            .CreateCommandQueue::<ID3D12CommandQueue>(&D3D12_COMMAND_QUEUE_DESC {
+                Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                ..Default::default()
+            })
+            .and_then(|queue| Ok((queue, device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE)?)))
+    };
+    made.map_err(|e| tracing::warn!(error = %e, "swap chain: no queue of its own; presents from the graphics queue")).ok()
+}
+
 const BUFFERS: u32 = 2;
 
 /// The swap chain's back buffers: [`BUFFERS`], or more where Streamline's
@@ -14977,6 +15111,7 @@ impl Meter {
         crate::copystat::presented();
         self.frames += 1;
         self.line_frames += 1;
+        crate::list::thin_frame(now);
         self.plots.frame();
         crate::overlay::perf::frame();
         crate::cardzones::frame();
@@ -15814,6 +15949,7 @@ impl Host {
             );
             // As before a resize: nothing of ours still holds a back buffer.
             settle_now(WHY_SYNC);
+            present_queue_idle();
             crate::dlssfg::before_resize();
             crate::slfg::resizing();
             // Not the window shown in any more: until a swap chain is made
@@ -15834,6 +15970,7 @@ impl Host {
         if (p.width, p.height, p.format) != (width, height, format) {
             // Presents sent ahead hold back buffers until they have run.
             settle_now(WHY_SYNC);
+            present_queue_idle();
             crate::dlssfg::before_resize();
             crate::slfg::resizing();
             // SAFETY: no back buffer is held; every submission was waited for.
@@ -15876,6 +16013,15 @@ impl Host {
             p.meter.frame(p.hwnd);
             return Some(false);
         }
+        // `LARP_FRAME_WARP` (`warp`, from the 14 Dec larp fork): verify warps into a target never shown; live
+        // gives the warped picture, which the copy below takes in place of the title's (the planes still go over
+        // it). Frame generation on: refused inside. Unset: one cached load, `texture` as it was.
+        let warped = if crate::framewarp::on() && !streamline && !xefg {
+            warp::present(self, shown, frame, [own.0, own.1], format, read_now, over.len())
+        } else {
+            None
+        };
+        let texture = warped.as_ref().unwrap_or(texture);
         // SAFETY: our swap chain, list and a live source texture.
         unsafe {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
@@ -15996,7 +16142,10 @@ impl Host {
                     crate::xefg::before_present();
                 }
                 let (sync_interval, flags) = present_sync_and_flags(streamline);
-                presented(self.with_graphics_queue(|| p.swap_chain.Present(sync_interval, flags)));
+                presented(self.with_graphics_queue(|| {
+                    present_handoff();
+                    p.swap_chain.Present(sync_interval, flags)
+                }));
                 if streamline {
                     crate::slfg::after_present();
                 } else if xefg {
@@ -16097,9 +16246,36 @@ impl Host {
                 // the Streamline backend's (`crate::slfg`): only one of them is in.
                 let skodar = crate::skodar::swap_chain_factory(&factory);
                 let by_skodar = skodar.is_some();
-                let proxied = skodar.or_else(|| crate::slfg::swap_chain_factory(&factory)).map(|(proxy, queue)| {
-                    proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
-                });
+                // A queue of its own to present from ([`present_queue_wanted`]):
+                // with Skodar made through Streamline's proxy of the device as
+                // its graphics queue was, else on the device; not with the
+                // Streamline backend. Its native queue and fence, kept below.
+                *PRESENT_QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                let wanted = present_queue_wanted() && !crate::xefg::on();
+                let mut own: Option<(ID3D12CommandQueue, ID3D12Fence)> = None;
+                let proxied = if by_skodar {
+                    skodar.map(|(proxy, queue)| {
+                        let presenting = wanted
+                            .then(crate::skodar::present_queue)
+                            .flatten()
+                            .and_then(|(proxied, native)| {
+                                let fence = self.device.CreateFence::<ID3D12Fence>(0, D3D12_FENCE_FLAG_NONE).map_err(|e| {
+                                    tracing::warn!(error = %e, "swap chain: no fence for a queue of its own; presents from the graphics queue")
+                                });
+                                fence.ok().map(|fence| {
+                                    own = Some((native, fence));
+                                    proxied
+                                })
+                            })
+                            .unwrap_or(queue);
+                        proxy.CreateSwapChainForHwnd(&presenting, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
+                    })
+                } else {
+                    crate::slfg::swap_chain_factory(&factory).map(|(proxy, queue)| {
+                        proxy.CreateSwapChainForHwnd(&queue, hwnd, &desc, None, None).and_then(|s| s.cast::<IDXGISwapChain3>())
+                    })
+                };
+                let plain = proxied.is_none();
                 let made = |proxied: bool, error: Option<&windows::core::Error>| {
                     if by_skodar {
                         crate::skodar::swap_chain_made(proxied, error);
@@ -16107,21 +16283,34 @@ impl Host {
                         crate::slfg::swap_chain_made(proxied, error);
                     }
                 };
-                match proxied {
+                let swap_chain = match proxied {
                     Some(Ok(swap_chain)) => {
                         made(true, None);
                         swap_chain
                     }
                     Some(Err(e)) => {
                         made(false, Some(&e));
+                        own = None;
                         factory
                             .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
                             .cast::<IDXGISwapChain3>()?
                     }
-                    None => factory
-                        .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
-                        .cast::<IDXGISwapChain3>()?,
+                    None => {
+                        own = if plain && wanted { own_present_queue(&self.device) } else { None };
+                        let presenting = own.as_ref().map_or(&self.queues[crate::queues::GRAPHICS], |(queue, _)| queue);
+                        factory.CreateSwapChainForHwnd(presenting, hwnd, &desc, None, None)?.cast::<IDXGISwapChain3>()?
+                    }
+                };
+                if let Some((queue, fence)) = own {
+                    tracing::info!(skodar = by_skodar, "swap chain: presents from a queue of its own; the graphics queue is not held at presents");
+                    *PRESENT_QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = Some(PresentQueue {
+                        graphics: self.queues[crate::queues::GRAPHICS].clone(),
+                        queue,
+                        fence,
+                        value: 0,
+                    });
                 }
+                swap_chain
             };
             crate::indirect::set_output_size(width, height);
             crate::hdr::apply_swap_chain(&swap_chain, format);
@@ -17936,6 +18125,31 @@ mod stage64_tests {
         assert_eq!(twin_out_targets(true, (true, false)), (true, false));
         assert_eq!(twin_out_targets(true, (false, true)), (false, true));
         assert_eq!(twin_out_targets(false, (false, false)), (true, true));
+    }
+
+    #[test]
+    fn reap_last_frees_on_another_thread_what_nothing_else_holds() {
+        use super::{REAPER_CHUNK_BYTES, reap_last};
+        use std::{sync::Arc, time::Duration};
+        struct Told(u32, std::sync::mpsc::Sender<(u32, std::thread::ThreadId)>);
+        impl Drop for Told {
+            fn drop(&mut self) {
+                let _ = self.1.send((self.0, std::thread::current().id()));
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let made: Vec<_> = (0..6).map(|n| Arc::new(Told(n, tx.clone()))).collect();
+        let held = Arc::clone(&made[2]);
+        // Each more than half a chunk: every object is a chunk of its own.
+        reap_last(made, |_| REAPER_CHUNK_BYTES / 2 + 1);
+        let mut dropped: Vec<_> = (0..5).map(|_| rx.recv_timeout(Duration::from_secs(20)).unwrap()).collect();
+        assert!(dropped.iter().all(|d| d.1 != std::thread::current().id()));
+        dropped.sort_unstable_by_key(|d| d.0);
+        assert_eq!(dropped.iter().map(|d| d.0).collect::<Vec<_>>(), [0, 1, 3, 4, 5]);
+        assert!(rx.try_recv().is_err(), "a copy something else holds was dropped");
+        drop(held);
+        assert_eq!(rx.recv().unwrap(), (2, std::thread::current().id()));
+        reap_last(Vec::<Arc<Told>>::new(), |_| 1);
     }
 
     #[test]

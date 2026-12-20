@@ -1,5 +1,6 @@
 VISIX
 =====
+Made by six#0189 on Fluxer.
 
 Setup
 1. Extract the whole zip to a simple folder, for example C:\Visix. Do not put it in OneDrive,

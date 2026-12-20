@@ -1,5 +1,5 @@
 //! Clean-room Rust surgical recompilation of hot compact lookup functions
-//! (`game_scarlett_master.exe` 1.0.2.1):
+//! (target title 1.0.2.1):
 //!
 //! - `vic_LookupShaderParamSet` (`+0x1d7580`, 94 B — #18 hottest self across
 //!   both render and worker threads): inlines the 2-level call chain
@@ -72,8 +72,8 @@ pub(crate) const MURMUR3_LOCKED_LOOKUP_PTR_PROLOGUE: &[u8] = &[
     0x83, 0xc4, 0x20, 0x5e,
 ];
 
-/// Exact 61-element prime table at `DAT_1462fe8d0` (`game_scarlett_master.exe` 1.0.2.1).
-const RAGE_PRIMES: [u32; 61] = [
+/// Exact 61-element prime table at `DAT_1462fe8d0` (target title 1.0.2.1).
+const HASH_PRIMES: [u32; 61] = [
     11, 29, 53, 103, 211, 409, 647, 821, 1031, 1291, 1627, 2053, 2591, 3251,
     4099, 5167, 6521, 8209, 10331, 13007, 16411, 20663, 26017, 32771, 41299,
     52021, 65537, 82571, 104033, 131101, 165161, 208067, 262147, 330287,
@@ -83,12 +83,12 @@ const RAGE_PRIMES: [u32; 61] = [
     11088151, 11740151, 11740151,
 ];
 
-/// Precomputed Lemire reciprocals `ceil(2^64 / p)` for each entry of [`RAGE_PRIMES`].
-const RAGE_PRIME_RECIPS: [u64; 61] = {
+/// Precomputed Lemire reciprocals `ceil(2^64 / p)` for each entry of [`HASH_PRIMES`].
+const HASH_PRIME_RECIPS: [u64; 61] = {
     let mut out = [0u64; 61];
     let mut i = 0;
     while i < 61 {
-        let p = RAGE_PRIMES[i] as u64;
+        let p = HASH_PRIMES[i] as u64;
         out[i] = (u64::MAX / p) + 1;
         i += 1;
     }
@@ -96,11 +96,11 @@ const RAGE_PRIME_RECIPS: [u64; 61] = {
 };
 
 /// Precomputed floor-reciprocals `floor(2^64 / p)` for Barrett 64-bit modulo.
-const RAGE_PRIME_FLOOR_RECIPS: [u64; 61] = {
+const HASH_PRIME_FLOOR_RECIPS: [u64; 61] = {
     let mut out = [0u64; 61];
     let mut i = 0;
     while i < 61 {
-        let p = RAGE_PRIMES[i] as u128;
+        let p = HASH_PRIMES[i] as u128;
         out[i] = ((1u128 << 64) / p) as u64;
         i += 1;
     }
@@ -108,28 +108,28 @@ const RAGE_PRIME_FLOOR_RECIPS: [u64; 61] = {
 };
 
 /// Fast exact `key % d` without hardware `DIV` for power-of-two sizes and all
-/// RAGE prime table sizes.
+/// Guest prime table sizes.
 #[inline(always)]
 pub(crate) fn fast_rem_u32(key: u32, d: u32) -> u32 {
     if d.is_power_of_two() {
         return key & d.wrapping_sub(1);
     }
-    if let Ok(idx) = RAGE_PRIMES.binary_search(&d) {
-        let lowbits = RAGE_PRIME_RECIPS[idx].wrapping_mul(u64::from(key));
+    if let Ok(idx) = HASH_PRIMES.binary_search(&d) {
+        let lowbits = HASH_PRIME_RECIPS[idx].wrapping_mul(u64::from(key));
         return ((u128::from(lowbits) * u128::from(d)) >> 64) as u32;
     }
     key % d
 }
 
 /// Fast exact `key % (d as u64)` for 64-bit keys using Barrett reduction
-/// (zero hardware `DIV` for power-of-two sizes and all RAGE primes).
+/// (zero hardware `DIV` for power-of-two sizes and all guest primes).
 #[inline(always)]
 pub(crate) fn fast_rem_u64_by_u32(key: u64, d: u32) -> u32 {
     if d.is_power_of_two() {
         return (key as u32) & d.wrapping_sub(1);
     }
-    if let Ok(idx) = RAGE_PRIMES.binary_search(&d) {
-        let m = RAGE_PRIME_FLOOR_RECIPS[idx];
+    if let Ok(idx) = HASH_PRIMES.binary_search(&d) {
+        let m = HASH_PRIME_FLOOR_RECIPS[idx];
         let q = ((u128::from(key) * u128::from(m)) >> 64) as u64;
         let d64 = u64::from(d);
         let mut r = key.wrapping_sub(q.wrapping_mul(d64));
@@ -537,12 +537,12 @@ unsafe fn open_hash_probe_scalar(
 /// Replacement for `HASH_FindNextPrimeTableSize` (`+0x00f6200`, 840 xrefs).
 /// Binary-searches the 61-element prime table instead of scanning linearly.
 pub extern "win64" fn recomp_find_next_prime(min_size: u32) -> u32 {
-    let idx = RAGE_PRIMES.partition_point(|&p| p <= min_size);
-    RAGE_PRIMES.get(idx).copied().unwrap_or(0)
+    let idx = HASH_PRIMES.partition_point(|&p| p <= min_size);
+    HASH_PRIMES.get(idx).copied().unwrap_or(0)
 }
 
 /// Replacement for `HASH_LookupChainedMapU32` (`+0x50cef40`, 1,326 xrefs).
-/// Eliminates hardware `DIV` via Lemire reciprocal multiplication for RAGE
+/// Eliminates hardware `DIV` via Lemire reciprocal multiplication for guest
 /// prime bucket counts and bitmask for power-of-two bucket counts.
 pub extern "win64" fn recomp_lookup_chained_map_u32(
     buckets: *const *const u8,
@@ -665,7 +665,7 @@ pub extern "win64" fn recomp_find_key_in_chained_tables(
 }
 
 /// Replacement for `HASH_Murmur3LockedLookupPtr` (`+0x4f61f30`, 959 xrefs):
-/// calls Rust critical section lock/unlock directly and probes the power-of-two
+/// uses the title's lock entry and probes the power-of-two
 /// Murmur3 table cleanly via `(idx + 1) & mask`.
 pub extern "win64" fn recomp_murmur3_locked_lookup_ptr(key: u32) -> usize {
     if key == 0 {
@@ -675,7 +675,7 @@ pub extern "win64" fn recomp_murmur3_locked_lookup_ptr(key: u32) -> usize {
     let cs = (base + MURMUR3_PTR_CS_RVA) as *mut u8;
     // SAFETY: verified instruction-by-instruction against `+0x4f61f30`.
     unsafe {
-        super::sync::recomp_critical_section_lock(cs);
+        super::sync::title_critical_section_lock(base, cs);
         let cap = ((base + MURMUR3_PTR_CAP_RVA) as *const u32).read();
         let mut res = 0usize;
         if cap != 0 {
@@ -875,7 +875,7 @@ mod tests {
 
     #[test]
     fn fast_rem_and_next_prime_match_reference() {
-        for &p in &RAGE_PRIMES {
+        for &p in &HASH_PRIMES {
             for &k in &[0u32, 1, 2, p - 1, p, p + 1, 0x1234_5678, u32::MAX - 1, u32::MAX] {
                 assert_eq!(fast_rem_u32(k, p), k % p, "fast_rem_u32({k}, {p})");
             }

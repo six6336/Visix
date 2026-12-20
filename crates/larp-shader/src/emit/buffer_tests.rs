@@ -186,6 +186,29 @@ mod gpu {
         build_cs(body, false)
     }
 
+    /// The DXIL of [`build_valu_cs`] with `LARP_FMA_SPLIT` on (`split`) or off.
+    fn fma_dxil(body: &[u32], split: bool) -> Vec<u8> {
+        let was = super::super::lower::TEST_FMA_SPLIT.replace(Some(split));
+        let dxil = build_valu_cs(body).dxil;
+        super::super::lower::TEST_FMA_SPLIT.set(was);
+        dxil
+    }
+
+    /// dilih-stable 1.4's `LARP_FMA_SPLIT`: `v_fma_f32` and `v_fmac_f32` change with the
+    /// switch, and split they are the multiply and add `v_mad_f32` already was; `v_mad_f32`
+    /// itself does not change.
+    #[test]
+    fn fused_multiply_adds_split_into_a_multiply_and_an_add() {
+        let fma = [0xD54B_0000, 0x040E_0501]; // v_fma_f32 v0, v1, v2, v3
+        let fmac = [0x7E00_0303, 0x5600_0501]; // v_mov_b32 v0, v3; v_fmac_f32 v0, v1, v2
+        let mad = [0xD541_0000, 0x040E_0501]; // v_mad_f32 v0, v1, v2, v3
+        for body in [&fma[..], &fmac[..]] {
+            assert_ne!(fma_dxil(body, true), fma_dxil(body, false), "{body:x?}");
+        }
+        assert_eq!(fma_dxil(&mad, true), fma_dxil(&mad, false));
+        assert_eq!(fma_dxil(&fma, true), fma_dxil(&mad, true));
+    }
+
     /// [`build_valu_cs`], with `heap` the view heap's address in `s6` (a
     /// `ResourceHeap` parameter; the body sets `s7`), for descriptors the
     /// body picks from it.

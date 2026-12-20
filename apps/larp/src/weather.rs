@@ -10,7 +10,7 @@
 //! at runtime from the title's own loaded in-memory `SetEntry` / `CycleEntry` /
 //! `DayPattern` tables — no title data tables or asset strings are embedded.
 //!
-//! Opt-in: the fixes are installed only when `LARP_WEATHER_FIX=1` and this
+//! Opt-in: the fixes are installed only when `LARP_WEATHER_FIX=1` or the `weather_fix` option asks and this
 //! build has a weather hook table (`larp_game::hooks::Hooks::weather`). They
 //! are not installed, and no state of theirs is armed, otherwise.
 
@@ -948,6 +948,9 @@ extern "system" fn hook_update_dynamic() {
     let orig: extern "system" fn() =
         unsafe { std::mem::transmute(ORIG_UPDATE_DYNAMIC.load(Ordering::Acquire)) };
     orig();
+    // The rain fix shares this hook (`crate::rain`).
+    // SAFETY: the title's weather thread, right after its update.
+    unsafe { crate::rain::tick() };
 
     unsafe {
         if !weather_tables_ready(t) {
@@ -1096,7 +1099,11 @@ fn parse_enabled(value: Option<&str>) -> bool {
 
 fn env_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_enabled(std::env::var("LARP_WEATHER_FIX").ok().as_deref()))
+    *ON.get_or_init(|| {
+        let var = std::env::var("LARP_WEATHER_FIX").ok();
+        // The variable wins over the settings file (F10's Weather fix row).
+        if var.is_some() { parse_enabled(var.as_deref()) } else { larp_hle::settings::weather_fix() }
+    })
 }
 
 /// Atomically places the 1 byte patch + 10 detours; if ANY site fails to patch
@@ -1153,15 +1160,15 @@ unsafe fn restore_code_bytes(target: usize, orig: &[u8]) {
 
 /// Installs the dynamic weather and season fixes in the mapped image at `base`
 /// if this build has a weather hook table (`larp_game::hooks::Hooks::weather`).
-/// Call before the title runs.
-pub fn install(blake3_hex: &str, base: usize) {
+/// Call before the title runs. Whether the hooks are placed.
+pub fn install(blake3_hex: &str, base: usize) -> bool {
     if !env_enabled() {
         tracing::debug!("weather: not installed (LARP_WEATHER_FIX=1 installs the fixes)");
-        return;
+        return false;
     }
     let Some(w) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.weather) else {
         tracing::debug!("weather: no hook table for this build");
-        return;
+        return false;
     };
 
     // Nothing is placed unless every one of the eleven sites is this build's
@@ -1191,7 +1198,7 @@ pub fn install(blake3_hex: &str, base: usize) {
                 "weather: title+{rva:#x} ({name}) is not the shape this table has for this build; \
                  the weather fix is left out"
             );
-            return;
+            return false;
         }
     }
 
@@ -1273,9 +1280,11 @@ pub fn install(blake3_hex: &str, base: usize) {
             // Publish `AT` ONLY after all 11 hooks succeed atomically.
             let _ = AT.set(At { w, base });
             tracing::info!("weather: dynamic weather & season fixes installed ({placed}/11 hooks)");
+            true
         }
         Err(why) => {
             tracing::warn!("weather: {why}; weather fix left disabled");
+            false
         }
     }
 }

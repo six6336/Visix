@@ -228,15 +228,18 @@ pub(crate) fn behind(
     let last = runs.last()?;
     // The textures read through a buffer that the runs' lists wrote.
     let kept = buffers::written(runs);
+    // The live readback items (phone photos) whose texture the runs' lists
+    // wrote (`LARP_PHOTO_COPY_BEHIND`, larp-dilih 1.3).
+    let items = buffers::items_written(runs);
     // The readback objects the runs' lists wrote, and the check's compares.
     let buffer_copies = readbacks::copies(host, runs, number);
-    if kept.is_empty() && buffer_copies.is_empty() {
+    if kept.is_empty() && items.is_empty() && buffer_copies.is_empty() {
         return None;
     }
     let frame = crate::frame::current();
     // Every host texture copied, once.
     let mut sources: Vec<&Arc<HostTexture>> = Vec::new();
-    for (_, copy) in &kept {
+    for copy in kept.iter().map(|(_, copy)| copy).chain(items.iter().map(|item| &item.copy)) {
         if !sources.iter().any(|s| Arc::ptr_eq(s, copy)) {
             sources.push(copy);
         }
@@ -265,11 +268,13 @@ pub(crate) fn behind(
             let buf_after = readbacks::after_barriers(&buffer_copies);
             crate::barriers::record_buffers_and_textures(&list7, &buf_before, &to);
             buffers::record(list, &kept);
+            buffers::record_items(list, &items);
             readbacks::record_copies_only(list, &buffer_copies);
             crate::barriers::record_buffers_and_textures(&list7, &buf_after, &from);
         } else {
             crate::barriers::record_textures(list, &to);
             buffers::record(list, &kept);
+            buffers::record_items(list, &items);
             crate::barriers::record_textures(list, &from);
             readbacks::record(list, &buffer_copies);
         }
@@ -280,6 +285,7 @@ pub(crate) fn behind(
         return None;
     };
     readbacks::recorded(last, buffer_copies, frame);
+    buffers::keep_items(last, &items);
     buffers::sent(&kept, frame);
     if !kept.is_empty() {
         last.defer_texture_backs(kept.into_iter().map(|(k, _)| Back(k, frame)).collect());

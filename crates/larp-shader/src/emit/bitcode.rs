@@ -321,6 +321,10 @@ pub(crate) struct Module {
     /// `Select` instruction ids emitted by `Lower::legacy_mul` eligible for post-FACTS
     /// elimination in `Module::simplify_legacy_mul_guards`.
     legacy_mul_guards: Vec<u32>,
+    /// Instructions the lowerer wrote as the console's reciprocal of a value (`v_rcp_f32` moved to the
+    /// correctly rounded result, `Lower::rcp_rounded`): result id to operand. Read by the instruction
+    /// reverter (`opt::revert`, from Bandaid 0.0.3).
+    pub(crate) exact_rcps: FxHashMap<u32, V>,
     /// `Bin::Add` instruction ids emitted by `v_mad_legacy_f32`/`v_mac_legacy_f32` eligible
     /// for post-guard `FMad` fusion in `Module::fuse_fmad_candidates`.
     fmad_candidates: Vec<u32>,
@@ -476,6 +480,13 @@ impl Module {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// Records that `r` holds the console's reciprocal of `a` ([`Self::exact_rcps`]).
+    pub(crate) fn mark_exact_rcp(&mut self, r: V, a: V) {
+        if let V::Inst(i) = r {
+            self.exact_rcps.insert(i, a);
         }
     }
 

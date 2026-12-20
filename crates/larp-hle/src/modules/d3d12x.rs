@@ -26,6 +26,8 @@ extern "system" fn create_device(
 /// then the process ends as the console ends a title.
 fn host_gpu_failed(what: &str) -> ! {
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+    // Game saves handed in and still being written are written first (LARP_ASYNC_SAVES).
+    super::xgamesave::written();
     super::gameinput::shutdown();
     larp_loader::log_crash(&format!("larp: host GPU failure: {what}"));
     const DXGI_ERROR_DEVICE_REMOVED: u32 = 0x887A_0005;

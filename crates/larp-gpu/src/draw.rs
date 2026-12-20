@@ -2221,6 +2221,12 @@ thread_local! {
     static DEFER_HEAP_PASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// The calling thread's mark ([`set_defer_heap_pass`]).
+#[inline]
+pub(crate) fn defer_heap_pass() -> bool {
+    DEFER_HEAP_PASS.get()
+}
+
 pub fn set_defer_heap_pass(defer: bool) {
     DEFER_HEAP_PASS.with(|d| d.set(defer));
 }
@@ -2378,15 +2384,18 @@ impl Picks {
         }
     }
 
+    /// Puts `picked` in place of what `slot` had, touching only what differs.
+    /// Gives back the host copy the slot read before and reads no more, which
+    /// may be the last reference to it: the caller lets go of it where no
+    /// recording thread waits for that ([`crate::host::reap_last`]).
     #[cfg(not(feature = "diagnostics"))]
-    fn replace(&mut self, slot: u32, picked: Option<Picked>) {
+    fn replace(&mut self, slot: u32, picked: Option<Picked>) -> Option<std::sync::Arc<crate::shadow::Shadow>> {
         let Some(new) = picked else {
-            self.take(slot);
-            return;
+            return self.take(slot)?.copy.map(|(shadow, ..)| shadow);
         };
         if !self.slots.contains_key(&slot) {
             self.put(slot, new);
-            return;
+            return None;
         }
         // In-place field-by-field diff: avoid touching unchanged indices or
         // tearing down/rebuilding `spans` when the same `Shadow` only shifts range.
@@ -2401,7 +2410,7 @@ impl Picks {
             _ => false,
         };
         if old_entry == new.entry && old_watch == new.watch && same_copy {
-            return;
+            return None;
         }
         let old_copy = if same_copy { None } else { old.copy.take() };
         let new_copy_action = if same_copy {
@@ -2426,6 +2435,7 @@ impl Picks {
             self.by_watch.remove(old_watch, slot);
             self.by_watch.insert(new.watch, slot);
         }
+        let mut gone = None;
         if !same_copy {
             match (old_copy, new_copy_action) {
                 (Some((sa, fa, ta)), Some((sb, fb, tb))) if std::sync::Arc::ptr_eq(&sa, &sb) => {
@@ -2465,6 +2475,7 @@ impl Picks {
                 (old_c, new_c) => {
                     if let Some((sa, fa, ta)) = old_c {
                         self.remove_span_ref(&sa, fa, ta);
+                        gone = Some(sa);
                     }
                     if let Some((sb, fb, tb)) = new_c {
                         self.add_span_ref(&sb, fb, tb);
@@ -2472,6 +2483,7 @@ impl Picks {
                 }
             }
         }
+        gone
     }
 
     #[cfg(not(feature = "diagnostics"))]
@@ -3282,6 +3294,13 @@ impl State {
     /// and a slot nothing described asks again at its next bind (the
     /// persistent tables are read once the title has made them).
     pub(crate) fn set_table(&mut self, compute: bool, slot: u32, handle: u64) {
+        self.set_table_noted(compute, slot, handle, crate::tablefill::noted(handle));
+    }
+
+    /// [`Self::set_table`] with the fill noted taken already
+    /// (`crate::tablefill::noted`, on the thread that filled it: a list
+    /// written down is translated on another, `crate::list::thin`).
+    pub(crate) fn set_table_noted(&mut self, compute: bool, slot: u32, handle: u64, noted: Option<u64>) {
         let ci = usize::from(compute);
         let slots = &mut self.table_slots[ci];
         let s = slot as usize;
@@ -3291,7 +3310,7 @@ impl State {
         let at = &mut slots[s];
         at.used = true;
         let mut changed = false;
-        if let Some(layout) = crate::tablefill::noted(handle) {
+        if let Some(layout) = noted {
             // (Whether the list of the fill before stands: a build from it.)
             at.built.prior = at.built.made;
             (at.table, at.described, at.built.made) = (handle, Described::Transient(layout), false);
@@ -5012,9 +5031,13 @@ impl State {
         // it is named below.
         static GONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let mut alive = !GONE.load(Ordering::Relaxed) && crate::descriptor::host::device_removed().is_none();
+        // The copies slots read before and read no more.
+        let mut gone: Vec<std::sync::Arc<crate::shadow::Shadow>> = Vec::new();
         for (n, &index) in slots.iter().enumerate() {
             #[cfg(feature = "diagnostics")]
             let _before = picks.take(index);
+            #[cfg(feature = "diagnostics")]
+            gone.extend(_before.as_ref().and_then(|was| was.copy.as_ref()).map(|(shadow, ..)| shadow.clone()));
             // For a slot of the sweep's share: whether the title wrote it
             // since the pass began, and the counts now. Taken before the
             // look, which may make a copy itself.
@@ -5103,9 +5126,9 @@ impl State {
             }
             #[cfg(not(feature = "diagnostics"))]
             if fast {
-                picks.replace(index, now);
+                gone.extend(picks.replace(index, now));
             } else {
-                picks.take(index);
+                gone.extend(picks.take(index).and_then(|was| was.copy).map(|(shadow, ..)| shadow));
                 if let Some(now) = now {
                     picks.put(index, now);
                 }
@@ -5213,6 +5236,10 @@ impl State {
             drop(kept);
             (spans.len(), bytes)
         };
+        // (The snapshot of the pass before, which held them too, is gone by now.)
+        // Where nothing else holds one any more, to free its memory is a
+        // call into the system for each, and this thread records the frame.
+        crate::host::reap_last(gone, |shadow| shadow.span().1 as usize);
         HEAP_PASS_VIEWS[0].fetch_add(slots.len() as u64, Ordering::Relaxed);
         HEAP_PASS_VIEWS[1].fetch_add(spans_len as u64, Ordering::Relaxed);
         HEAP_BUFFER_PASSES.fetch_add(1, Ordering::Relaxed);
@@ -6589,6 +6616,11 @@ impl State {
                 .get(usize::from(slot))
                 .filter(|s| s.table == table)
                 .map_or(Described::None, |s| s.described);
+            // (Not while the title rewrites that table: `crate::list::thin`.)
+            let _table = match described {
+                Described::Persistent(i) => crate::list::table_reading(i),
+                _ => None,
+            };
             let at = match described {
                 Described::None => {
                     once!(

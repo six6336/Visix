@@ -29,6 +29,8 @@
 //! slowest to make again from a blob, a thread that dispatches with one not
 //! made makes it itself, and a dispatch dropped meanwhile loses what later
 //! passes and frames read ([`Pending::lasting`]).
+
+mod meshwarm;
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -193,6 +195,9 @@ impl Pending {
             made = timed();
         }
         if made.is_none() || !self.release_if_unasked(keep_resident) {
+            // A mesh pipeline made in play: drawn with once on this worker, so that the driver
+            // compiles it here and not at its first real draw (`meshwarm`).
+            meshwarm::after_make(made.as_ref(), in_play());
             let kept = if compute { &KEPT_COMPUTE } else { &KEPT_FOR_DRAWS };
             let prev = kept.fetch_add(u64::from(made.is_some()), Ordering::Relaxed);
             if (keep_drawn || keep_quad) && made.is_some() && (prev + 1).is_multiple_of(DRAWN_COMMIT_CHECK_STRIDE) {
@@ -574,6 +579,12 @@ impl SystemCommit {
 static KEPT_FOR_DRAWS: AtomicU64 = AtomicU64::new(0);
 static KEPT_COMPUTE: AtomicU64 = AtomicU64::new(0);
 static RELEASED: AtomicU64 = AtomicU64::new(0);
+
+/// Graphics pipelines kept for draws and compute pipelines kept, for the memory account line
+/// (`crate::hostmem`): the driver keeps each one's code on the card.
+pub(crate) fn kept_counts() -> (u64, u64) {
+    (KEPT_FOR_DRAWS.load(Ordering::Relaxed), KEPT_COMPUTE.load(Ordering::Relaxed))
+}
 
 /// Signalled whenever a worker has made a pipeline.
 static DONE: (Mutex<()>, Condvar) = (Mutex::new(()), Condvar::new());
@@ -1410,6 +1421,11 @@ fn listed() {
 /// Whether [`listed`] has queued all it had.
 static LISTED_QUEUED: AtomicBool = AtomicBool::new(false);
 
+/// Past the startup hold, with the listed pipelines queued: the game is in play.
+fn in_play() -> bool {
+    LISTED_QUEUED.load(Ordering::Relaxed) && !HOLD.load(Ordering::Relaxed)
+}
+
 /// Whether the title is kept at its menu ([`holding_input`]).
 static HOLD: AtomicBool = AtomicBool::new(false);
 
@@ -1585,6 +1601,7 @@ fn progress() {
                         created_without_blob = super::blobs::MADE.load(Ordering::Relaxed),
                         "pipelines: every queued one is made, the title gets its input"
                     );
+                    let _ = std::thread::Builder::new().name("larp-code-rest".into()).spawn(super::rest_code);
                     if preload_asked(std::env::var("LARP_PRELOAD").ok().as_deref()) {
                         preload_done(made);
                     }
@@ -2161,6 +2178,7 @@ fn workers() -> bool {
                     disable_worker_power_throttling();
                     super::blobs::waits_for_room();
                     register_worker(i);
+                    meshwarm::worker_started();
                     let spare = (Mutex::new(()), AtomicU8::new(BOOST_NONE));
                     let (lock, mark) = match (PRIORITY_LOCKS.get(i), BOOSTED.get(i)) {
                         (Some(lock), Some(mark)) => (lock, mark),

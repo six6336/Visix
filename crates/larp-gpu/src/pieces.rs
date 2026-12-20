@@ -133,7 +133,7 @@ const OWN: u64 = LARGE / 2;
 /// (a mapping is an operation on the graphics queue, which the copy queue
 /// then waits for: `Host::copies_behind_tiles`), small against what a
 /// buffer holds.
-const CHUNK: u64 = 4 << 20;
+pub(crate) const CHUNK: u64 = 4 << 20;
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const UPLOAD: u64 = 32 << 20;
@@ -304,6 +304,15 @@ struct State {
 // SAFETY: D3D12 objects are free-threaded; the upload mapping is written
 // only by the thread that cut its range.
 unsafe impl Send for State {}
+
+/// The live pieces' bytes, for `crate::hostmem`'s line ([`live_bytes`]).
+static LIVE: AtomicU64 = AtomicU64::new(0);
+
+/// The bytes of the live pieces; what the buffers hold past them is between pieces, or waits for
+/// the card.
+pub(crate) fn live_bytes() -> u64 {
+    LIVE.load(Relaxed)
+}
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 /// Lock-free mirrors of `State::copies` non-empty and the earliest
@@ -516,6 +525,7 @@ impl State {
     /// (`crate::descriptor::stage::left`).
     fn release(&mut self, address: u64) {
         let Some(p) = self.pieces.remove(&address) else { return };
+        LIVE.fetch_sub(p.len, Relaxed);
         crate::descriptor::stage::left(address, address + p.len.max(1));
         for part in p.system / REACH..=(p.system + p.used.max(1) - 1) / REACH {
             if let Some(there) = self.by_system.get_mut(&part) {
@@ -727,6 +737,7 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
         let address = slot_address(slot) + offset;
         s.next_id += 1;
         let id = s.next_id;
+        LIVE.fetch_add(plen, Relaxed);
         s.pieces.insert(
             address,
             Piece {
@@ -793,6 +804,16 @@ pub fn ended(object: usize, system: usize) {
     }
 }
 
+/// The bytes of a system copy. One in the streaming allocator's arena is
+/// committed while the title creates or fills the object that owns it, and
+/// is copied in place; should a page be gone all the same, or for memory
+/// elsewhere, the kernel reads it.
+fn read_system(system: usize, into: &mut [u8]) -> bool {
+    (crate::pager::in_arena(system, into.len())
+        && crate::safecopy::copy_known(system as *const u8, into.as_mut_ptr(), into.len()))
+        || crate::host::read_title(system as *const u8, into)
+}
+
 /// `len` bytes of the system copy at `system` go up to `at` bytes into the
 /// piece `id` at `address`, queued for the next submission; dropped if the
 /// piece is gone by then.
@@ -810,7 +831,7 @@ fn go_up(address: u64, id: u64, system: usize, len: usize, at: u64) {
     };
     // SAFETY: the upload memory cut for these `len` bytes.
     let into = unsafe { std::slice::from_raw_parts_mut(data, len) };
-    if !crate::host::read_title(system as *const u8, into) {
+    if !read_system(system, into) {
         add(UNREADABLE, 1);
     }
     let mut g = state();

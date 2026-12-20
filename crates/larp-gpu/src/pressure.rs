@@ -181,7 +181,7 @@ pub(crate) fn second() {
         COUNTS[7].fetch_add(1, Relaxed);
         tracing::info!(
             "card memory pressure: {} -> {} (texture detail {} levels down); budget {} MB, target {} MB, in use {} MB, shared {} MB",
-            was.level.name(), level.name(), actions.texture_drop,
+            was.level.name(), level.name(), if textures_lowered() { actions.texture_drop } else { 0 },
             s.budget >> 20, s.target >> 20, s.used >> 20, s.shared >> 20,
         );
     }
@@ -201,7 +201,19 @@ fn apply(ms: u64, a: Actions) {
     let (lo, lo_b) = crate::texheap::govern(a.demote_cold);
     COUNTS[4].store(lo, Relaxed);
     COUNTS[5].store(lo_b, Relaxed);
-    crate::cardmem::govern_texture_drop(a.texture_drop);
+    crate::cardmem::govern_texture_drop(if textures_lowered() { a.texture_drop } else { 0 });
+}
+
+/// Visix: whether the governor may take streamed textures levels down under pressure
+/// (`LARP_VRAM_GOVERNOR_TEXTURES=1`). Off by default: no picture is given up for memory; the governor still
+/// releases empty heaps and spare scratch and lowers cold texture heaps' residency priority.
+fn textures_lowered() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = flag_on(std::env::var("LARP_VRAM_GOVERNOR_TEXTURES").ok().as_deref());
+        tracing::info!(on, "card memory pressure: streamed textures taken levels down under pressure (LARP_VRAM_GOVERNOR_TEXTURES)");
+        on
+    })
 }
 
 /// Appended to the debug `hostmem` account line; empty when the governor is off.

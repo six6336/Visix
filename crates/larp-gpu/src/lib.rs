@@ -15,6 +15,7 @@
 //! share, [`console`] which console model the title sees. Planned:
 //! `present` (swap chain).
 
+pub mod aniso;
 mod submitzones;
 pub mod framewaits;
 pub mod cpuclass;
@@ -32,10 +33,12 @@ mod heaps;
 mod drivercache;
 mod ramtrim;
 mod bufahead;
+mod changed;
 mod sparse;
 pub mod cardmem;
 mod hostmem;
 mod poolheap;
+pub mod postfx;
 mod pressure;
 pub mod heapfeed;
 pub(crate) mod heapahead;
@@ -59,6 +62,7 @@ pub mod tableslots;
 pub mod bvh;
 pub mod dlss;
 pub mod dlssfg;
+pub mod framewarp;
 /// The programs of the title's depth of field, listed; nothing acts on them yet.
 pub mod dof;
 pub mod mfg;
@@ -99,6 +103,7 @@ pub mod hdr;
 pub(crate) mod hudless;
 mod host;
 pub use host::renderer_resetting;
+pub use host::{ask_present_queue, present_queue_status};
 pub mod nvapi;
 mod indirect;
 pub mod list;

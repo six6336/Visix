@@ -44,6 +44,8 @@ mod flm3;
 mod guarded;
 mod guarded_facts;
 mod vodka_passes;
+#[allow(dead_code)]
+pub(crate) mod revert;
 
 use super::{
     Attr, Bin, Cast, Const, Func, Inst, MdDef, Module, Op, Term, Ty, TypeDef, V,
@@ -486,12 +488,33 @@ impl Module {
     pub(crate) fn optimise_with(&mut self, passes: u32, ctx: &OptContext) {
         if passes & (FOLD | REUSE | FACTS | LOADS | FIXED | DOM_LOADS | LICM | BARRIERS) != 0 {
             let mut licm_cheap: HashMap<usize, usize> = HashMap::new();
+            let rv = revert::asked();
+            if rv & revert::UDIV != 0 {
+                self.revert_udiv();
+            }
             for _ in 0..6 {
                 let mut changed = false;
                 if passes & FOLD != 0 {
                     changed |= self.factor_select_i1();
                 }
                 changed |= self.merge(passes);
+                // The instruction reverter (`LARP_SHADER_REVERT`, from Bandaid 0.0.3): after the merge, so one
+                // value has one instruction and a lowering's shared parts are shared.
+                if rv & revert::UDIV != 0 {
+                    changed |= self.revert_udiv();
+                }
+                if rv & revert::CLAMP != 0 {
+                    changed |= self.revert_clamp();
+                }
+                if rv & revert::MASK != 0 {
+                    changed |= self.revert_mask();
+                }
+                if rv & revert::BOUND != 0 {
+                    changed |= self.revert_bound();
+                }
+                if rv & revert::WATERFALL != 0 {
+                    changed |= self.revert_waterfall();
+                }
                 if passes & FOLD != 0 {
                     changed |= self.retype_float_phis();
                     changed |= self.simplify_select_trees();

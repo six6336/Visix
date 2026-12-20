@@ -630,7 +630,7 @@ fn scheduler() -> Option<&'static Scheduler> {
                     .is_ok()
             })
             .count();
-        tracing::debug!(workers = started, "dstorage: workers");
+        tracing::info!(workers = started, "dstorage: workers (LARP_DSTORAGE_WORKERS)");
         #[cfg(feature = "diagnostics")]
         larp_gpu::on_report(stats::report);
     });
@@ -1318,6 +1318,20 @@ fn execute(request: &Request, into: Option<&Destination>) -> Result<Served, HRES
         let size = request.source_size as usize;
         if !matches!(into, Some(Destination::Title | Destination::Buffer(_))) {
             return Err(fail(E_INVALIDARG, "copying"));
+        }
+        // A mip handle's buffer is the layer's own, unguarded, and held until
+        // `landed`, which throws the whole of it away after a failed read: the
+        // file is read straight into it. (EmanuelErnesto, larp-more-better
+        // #219, by way of Vodka 0.8.)
+        if options & MEMORY_SOURCE == 0 && matches!(into, Some(Destination::Buffer(_))) {
+            return stats::timed(Phase::Write, || {
+                into_destination(request, into, size, |out| {
+                    read_into(request, out)?;
+                    Ok(size)
+                })
+            })
+            .map(|()| Served::Plain)
+            .map_err(|hr| fail(hr, "reading the plain source"));
         }
         // A file read into a title address is the kernel's write, and the
         // kernel does not fault into the GPU side's guard: a block guarded
@@ -2217,6 +2231,45 @@ mod queue_tests {
             .expect("small stream resumes once oversized finishes");
         assert_eq!(resumed.lane, 2);
         lanes.finish(&resumed, Ok(()));
+    }
+
+    /// A plain file read lands in the mip buffer itself, with the bytes it does not bring
+    /// zeroed; one past the file's end fails (its buffer is then thrown away by `landed`).
+    #[test]
+    fn plain_file_reads_fill_the_mip_buffer_and_clear_the_tail() {
+        use larp_gpu::mips;
+        let path = std::env::temp_dir().join(format!("visix-dstorage-mip-{}.bin", std::process::id()));
+        std::fs::write(&path, b"hello").unwrap();
+        let state = File::new(std::fs::File::open(&path).unwrap(), None, None);
+        let file = Instance::create(Object::new("dstorage file", &FILE_VTABLE), state);
+        for (offset, size, expected) in
+            [(2, 3, Some(b"llo\0\0\0\0\0")), (0, 0, Some(&[0; 8])), (0, 8, None), (64, 3, None)]
+        {
+            let at = mips::read_into(mips::HANDLE, 0, 8);
+            let into = mips::destination(at as usize, 8);
+            assert!(matches!(into, Destination::Buffer(_)));
+            // SAFETY: our hold covers all eight bytes, with no other writer.
+            unsafe { at.write_bytes(0xa5, 8) };
+            let request = Request {
+                destination: at.cast(),
+                destination_size: 8,
+                source: file.cast_const().cast(),
+                offset,
+                ..test_req(size, 0)
+            };
+            let result = execute(&request, Some(&into));
+            match expected {
+                Some(bytes) => {
+                    assert!(matches!(result, Ok(Served::Plain)));
+                    // SAFETY: execution is complete and the hold remains live.
+                    assert_eq!(unsafe { std::slice::from_raw_parts(at, 8) }, bytes);
+                }
+                None => assert!(matches!(result, Err(END_OF_FILE))),
+            }
+            mips::landed(into, expected.is_some());
+        }
+        release::<File>(file.cast());
+        std::fs::remove_file(path).unwrap();
     }
 
     fn mip_handle_with_buffer(len: u64) -> (u64, *mut u8) {

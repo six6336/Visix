@@ -146,10 +146,10 @@ struct State {
     /// also of one another object took the place of in `members`.
     alive: HashMap<(usize, usize), u64>,
     layouts: Vec<Layout>,
-    /// Layouts of earlier placements, and the frame each was replaced in:
+    /// Layouts of earlier placements, and when each was replaced ([`Left`]):
     /// their heaps are evicted once no title object laid out in them is left
     /// ([`leave`]).
-    leaving: Vec<(u64, Layout)>,
+    leaving: Vec<(Left, Layout)>,
     /// Reservations (with their placement) no heap could be made for: not
     /// tried again.
     refused: Vec<(usize, usize, u64)>,
@@ -312,8 +312,8 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
             std::mem::take(&mut s.layouts).into_iter().partition(|l| l.placement == placement && live.contains(&l.range));
         s.layouts = kept;
         if evicts() && !gone.is_empty() {
-            let frame = crate::frame::current();
-            s.leaving.extend(gone.into_iter().map(|l| (frame, l)));
+            let now = Left { frame: crate::frame::current(), at: std::time::Instant::now() };
+            s.leaving.extend(gone.into_iter().map(|l| (now, l)));
             LEAVING.store(true, Release);
         }
         s.refused.retain(|r| r.2 == placement && live.contains(&(r.0, r.1)));
@@ -363,13 +363,34 @@ static LEAVING: AtomicBool = AtomicBool::new(false);
 /// frame reset and sent after it has started by then.
 const LEAVE_AFTER: u64 = 60;
 
-/// Whether a layout replaced in frame `since`, whose members had `serials`,
+/// As [`LEAVE_AFTER`] once [`LEAVE_TIME`] has passed too: at a few frames a
+/// second 60 frames are 20 s, with both pools on the card, which is what made
+/// the frames that slow. Still many more frames than are ever in flight.
+const LEAVE_AFTER_SLOW: u64 = 12;
+const LEAVE_TIME: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// When a layout was replaced.
+#[derive(Clone, Copy)]
+struct Left {
+    frame: u64,
+    at: std::time::Instant,
+}
+
+impl Left {
+    /// Whether it has been left alone long enough at `now`.
+    fn long_ago(self, now: Left) -> bool {
+        let frames = now.frame.saturating_sub(self.frame);
+        frames >= LEAVE_AFTER || frames >= LEAVE_AFTER_SLOW && now.at.saturating_duration_since(self.at) >= LEAVE_TIME
+    }
+}
+
+/// Whether a layout replaced at `since`, whose members had `serials`,
 /// can be evicted: long enough ago, and none of the title's objects laid out
 /// in it is alive. (The pool's placement number alone does not say so: it
 /// moves with every reservation of the pool's kind, one inside the pool the
 /// title still has included.)
-fn done_with(since: u64, frame: u64, mut serials: impl Iterator<Item = u64>, alive: impl Fn(u64) -> bool) -> bool {
-    frame.saturating_sub(since) >= LEAVE_AFTER && !serials.any(alive)
+fn done_with(since: Left, now: Left, mut serials: impl Iterator<Item = u64>, alive: impl Fn(u64) -> bool) -> bool {
+    since.long_ago(now) && !serials.any(alive)
 }
 
 /// Evicts the heaps of the layouts no title object is left in, once the
@@ -378,19 +399,19 @@ fn leave() {
     if !LEAVING.load(Acquire) {
         return;
     }
-    let frame = crate::frame::current();
+    let now = Left { frame: crate::frame::current(), at: std::time::Instant::now() };
     let gone: Vec<Layout> = {
         let mut g = state();
         let Some(s) = g.as_mut() else { return };
-        if s.leaving.iter().all(|(since, _)| frame.saturating_sub(*since) < LEAVE_AFTER) {
+        if s.leaving.iter().all(|(since, _)| !since.long_ago(now)) {
             return;
         }
         let alive: std::collections::HashSet<u64> = s.alive.values().copied().collect();
         let (gone, left): (Vec<_>, Vec<_>) = std::mem::take(&mut s.leaving)
             .into_iter()
-            .partition(|(since, l)| done_with(*since, frame, l.places.values().map(|p| p.serial), |n| alive.contains(&n)));
+            .partition(|(since, l)| done_with(*since, now, l.places.values().map(|p| p.serial), |n| alive.contains(&n)));
         // Looked at again later, not at every submission.
-        s.leaving = left.into_iter().map(|(since, l)| (if frame.saturating_sub(since) < LEAVE_AFTER { since } else { frame }, l)).collect();
+        s.leaving = left.into_iter().map(|(since, l)| (if since.long_ago(now) { now } else { since }, l)).collect();
         LEAVING.store(!s.leaving.is_empty(), Release);
         gone.into_iter().map(|(_, l)| l).collect()
     };
@@ -1254,14 +1275,22 @@ pub(crate) fn report() {
 
 #[cfg(test)]
 mod tests {
-    use super::{LEAVE_AFTER, PAGE, allowed_overlap, done_with, pack_alias_heaps};
+    use super::{LEAVE_AFTER, LEAVE_AFTER_SLOW, LEAVE_TIME, Left, PAGE, allowed_overlap, done_with, pack_alias_heaps};
 
     #[test]
     fn a_layout_is_evicted_only_when_no_object_laid_out_in_it_is_left() {
         let alive = |n: u64| n == 7;
-        assert!(done_with(100, 100 + LEAVE_AFTER, [1, 2, 3].into_iter(), alive));
-        assert!(!done_with(100, 99 + LEAVE_AFTER, [1, 2, 3].into_iter(), alive));
-        assert!(!done_with(100, 10_000, [1, 7, 3].into_iter(), alive));
+        let at = std::time::Instant::now();
+        let since = Left { frame: 100, at };
+        let quick = |frames: u64| Left { frame: 100 + frames, at };
+        let slow = |frames: u64| Left { frame: 100 + frames, at: at + LEAVE_TIME };
+        assert!(done_with(since, quick(LEAVE_AFTER), [1, 2, 3].into_iter(), alive));
+        assert!(!done_with(since, quick(LEAVE_AFTER - 1), [1, 2, 3].into_iter(), alive));
+        assert!(!done_with(since, quick(10_000), [1, 7, 3].into_iter(), alive));
+        // at a few frames a second the time says it, after fewer frames
+        assert!(done_with(since, slow(LEAVE_AFTER_SLOW), [1, 2, 3].into_iter(), alive));
+        assert!(!done_with(since, slow(LEAVE_AFTER_SLOW - 1), [1, 2, 3].into_iter(), alive));
+        assert!(!done_with(since, slow(LEAVE_AFTER_SLOW), [1, 7, 3].into_iter(), alive));
     }
 
     #[test]

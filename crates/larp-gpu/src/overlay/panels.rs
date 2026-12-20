@@ -111,6 +111,34 @@ pub fn opacity() -> f32 {
     f32::from(p) / 100.0
 }
 
+/// The medium panel's colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Theme {
+    Turquoise = 0,
+    Gray = 1,
+    Classic = 2,
+}
+
+/// The themes by their keys in the menu's file, the default first.
+pub const THEMES: [(&str, Theme); 3] = [("turquoise", Theme::Turquoise), ("gray", Theme::Gray), ("classic", Theme::Classic)];
+
+/// The medium panel's theme, an index into [`THEMES`] (`u8::MAX` unread).
+static THEME: AtomicU8 = AtomicU8::new(u8::MAX);
+
+fn theme_of(value: &str) -> u8 {
+    THEMES.iter().position(|t| t.0 == value.trim()).unwrap_or(0) as u8
+}
+
+/// The medium panel's theme.
+pub fn theme() -> Theme {
+    let mut i = THEME.load(Ordering::Relaxed);
+    if i == u8::MAX {
+        i = theme_of(&var("panel_theme").unwrap_or_default());
+        THEME.store(i, Ordering::Relaxed);
+    }
+    THEMES[usize::from(i).min(THEMES.len() - 1)].1
+}
+
 /// The panels' size and their letters' size, in percent (`u8::MAX` unread).
 static SCALE: AtomicU8 = AtomicU8::new(u8::MAX);
 
@@ -135,6 +163,7 @@ pub fn set(key: &str, value: &str) -> bool {
         "panel_corner" => CORNER.store(corner_of(value), Ordering::Relaxed),
         "panel_opacity" => OPACITY.store(opacity_of(value), Ordering::Relaxed),
         "panel_scale" => SCALE.store(value.trim().parse::<u32>().map_or(100, |v| v.clamp(50, 200)) as u8, Ordering::Relaxed),
+        "panel_theme" => THEME.store(theme_of(value), Ordering::Relaxed),
         "panel_color" => COLOUR.store(COLOURS.iter().position(|c| c.0 == value.trim()).unwrap_or(0) as u8, Ordering::Relaxed),
         _ => {
             let Some(&(part, _)) = PARTS.iter().find(|(_, k)| *k == key) else { return false };

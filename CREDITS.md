@@ -1,5 +1,7 @@
 # Credits
 
+Visix was made by six#0189 on Fluxer.
+
 Visix is a modified version of LarpCeption, which is itself a fork of larp. It was made in December 2026 and is
 licensed under GPL-3.0-or-later ([LICENSE](LICENSE)). It is not any of the projects below, and their authors do not
 support it. Almost all of the work in it is theirs.
@@ -20,15 +22,43 @@ support it. Almost all of the work in it is theirs.
 Changes were ported, some of them rewritten, from these projects. The commit messages and the comments in the code say
 what came from where.
 
+- **Rain fix**: KetcappDev (Larp Universal Rain Fix, MIT), Enlil and kGierek, as in **Vodka** 0.8, with its pull request 4407. **Weather fix**: sov87.
 - **Vodka**: lighting order, Ray Reconstruction, first-person field of view, shader skips, DLAA at the exact size,
-  loader priority and others.
+  loader priority, 32 MB card heaps on small cards (off by default) and others. From its 0.8, with the work it carries:
+  far street lights read from cube arrays (PandaChanMan), underwater light columns (larp-more-better #90), sun shadow
+  tiles packed right (frizzynero, Whiskey), the local shadow body in each host wave (motixo, recompdev/tequila), plain
+  files read straight into mip buffers (EmanuelErnesto, larp-more-better #219), and small memory slots kept out of use
+  while a storage read writes them (v8816).
+- **DelusionFix 2.0**: its Adaptive VRAM (tight holes, idle texture heaps given back, largest textures placed first;
+  off by default).
 - **larp-more-better** (lmb): texture heaps and compaction, tiled alias pool, mip read pool, record pool and others.
 - **Kelvaroq**: refused textures made again, spare card memory given back, slow pipelines first and others.
 - **larpcity/larp**: its video memory pressure governor (off by default) and cheap refusals in the pager.
-- **VCRR**: a waiting thread makes its own pipeline, earlier pools evicted.
+- **VCRR**: a waiting thread makes its own pipeline, earlier pools evicted, idle tiles given back
+  sooner on a full card.
 - **JHX**: late heap buffers refreshed in the same frame.
-- **bandaid**: process and thread priorities.
-- **Legend, GhostX, dilih, AMER**: single fixes and ideas.
+- **bandaid**: process and thread priorities, the title functions rewritten in Rust, the shader reverts, and the fix
+  for a computed texture discarded just before it is read.
+- **Ryuki V1** (YukiRyuu) and the work it credits (jaxe, Zelbrad/VIda-LARP): even frame pacing, the hold before a
+  mip is dropped, the loop fold, the particle collision shader, and the deferred command lists (off by default; with
+  **Vodka**'s fix that holds the objects a list names).
+- **Golden Hour 0.6.0** (SenorFinn) and the work it carries: split fused multiply-adds, reverb overlap, shore terrain loads
+  and photos copied again (larp-dilih, RicerBoy), fog tile bounds (larpcity #2998, geektechniquestudios), game saves
+  written in the background (SASKOMANDO, after thanos-larp).
+- **Reflection clarity** (off by default): sov87's larp-rt-ultra 2.0 presets, as cuddlyblanket/larp-frontier and dilih
+  use them, written the way Gimzzy's `rt_raw` does.
+- **Beer 0.13.2** (GPL-3.0-or-later): the shapes by which the programs of depth of field, the vignette and heat haze are
+  found and left out (the F10 screen effect options); mesh pipelines made in play drawn with once on their worker
+  (`crates/larp-gpu/src/pipeline/make/meshwarm.rs`), anisotropic texture filtering (`crates/larp-gpu/src/aniso.rs`) and the
+  swap chain presenting from a queue of its own (`LARP_PRESENT_QUEUE`).
+- **larpcity/larp** (GPL-3.0): the dark screen edges switch, which leaves the title's vignette at rest while it builds its
+  screen effect values (`crates/larp-hle/src/screenfx.rs`).
+- **Legend[FAC] (FiXaFAiL)** (https://github.com/fixafail/Legend, GPL-3.0): uploads that leave out the pages the card has
+  already (`crates/larp-gpu/src/changed.rs`), one writer per shared table (`apps/larp/src/onewriter.rs`), shader code lent
+  to the system (`crates/larp-gpu/src/pipeline/code.rs`), dropped buffer copies freed on their own thread, streamed
+  geometry read in place, and the upper half of products in replacement shaders (`shaders/replace/high_product.hlsli`).
+  Adapted here to this tree; the first three files keep their own headers.
+- **GhostX, dilih, AMER**: single fixes and ideas.
 
 Other projects and people are named in the code the base came with, beside what is theirs; among them MiniXS,
 DelusionFix, SAS CNF LARP LAUNCHER, CuteBooty/victory-8gb and lobomfz/VIctory-xmem.

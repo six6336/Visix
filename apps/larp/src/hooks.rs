@@ -4,6 +4,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::onewriter::{Claim, OneWriter};
+
 /// Patches the title's constant buffer uploads in the image at `base` to
 /// allocate on 256 bytes of the transient pool, if it is a build we have
 /// them for (`larp_game::hooks::Hooks::constant_alignments`): a table's
@@ -1397,27 +1399,31 @@ pub fn reflex(blake3_hex: &str, base: usize) {
 
 /// The two functions that bind a global block's shared table, as they
 /// were; where the title's byte per block is and how many blocks there are;
-/// the lock one thread holds while a block's table is rewritten; first
-/// binds that took the lock, and those of them that found another thread
-/// holding it.
+/// which thread rewrites which block's table; first binds that rewrote one,
+/// and those that found another thread rewriting the same.
 static GLOBAL_TABLE_BINDS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 static GLOBAL_TABLE_WRITTEN: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
-static GLOBAL_TABLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static GLOBAL_TABLE_WRITERS: OneWriter<GLOBAL_TABLES_MOST> = OneWriter::new();
 static GLOBAL_TABLE_COUNTS: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+/// More than the title has blocks (62); the last slot is no block's.
+const GLOBAL_TABLES_MOST: usize = 64;
 thread_local! {
-    /// This thread is inside a bind that holds the lock (a block's setter
-    /// may bind another block).
+    /// This thread is inside a bind that rewrites a table (a block's setter
+    /// may bind another block): the outermost keeps the tables from the draws
+    /// being translated (`larp_hle::thin_drain_for`).
     static GLOBAL_TABLE_INSIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// In place of `desc_global_table_bind_gfx_q(context, block)` and
 /// `desc_global_table_bind_compute_q(context, block)`: the function, with
-/// one thread at a time in it while the block's byte says its table is not
-/// written this frame. The first thread rewrites the table and sets the
-/// byte; the others wait, find the byte set and bind the address alone, so
-/// no thread rewrites a table that another already records draws from
-/// (`larp_game::hooks::GlobalTables`). A bind that finds the byte set
-/// takes no lock: the byte is set after the last entry is written.
+/// one thread at a time in it per block while the block's byte says its
+/// table is not written this frame. The first thread rewrites the table and
+/// sets the byte; the others wait, find the byte set and bind the address
+/// alone, so no thread rewrites a table that another already records draws
+/// from (`larp_game::hooks::GlobalTables`). A bind that finds the byte set
+/// asks for nothing: the byte is set after the last entry is written.
+/// Threads that rewrite the tables of different blocks go on side by side,
+/// as on the console ([`crate::onewriter`]).
 ///
 /// The title takes no lock here: two threads that find the byte clear both
 /// rewrite the table, and a rewrite first writes the entry of the render
@@ -1431,32 +1437,41 @@ fn global_table_bound<const N: usize>(context: u64, block: u64) -> u64 {
     let original: extern "system" fn(u64, u64) -> u64 =
         unsafe { std::mem::transmute(GLOBAL_TABLE_BINDS[N].load(Ordering::Acquire)) };
     let index = block as u32 as usize;
-    let written = index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Relaxed)
-        // SAFETY: the title's array of a byte per block, in its image.
-        && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0;
-    if written || GLOBAL_TABLE_INSIDE.get() {
+    let written = || {
+        index < GLOBAL_TABLE_WRITTEN[1].load(Ordering::Relaxed)
+            // SAFETY: the title's array of a byte per block, in its image.
+            && unsafe { ((GLOBAL_TABLE_WRITTEN[0].load(Ordering::Relaxed) + index) as *const u8).read_volatile() } & 1 != 0
+    };
+    if written() {
         return original(context, block);
     }
-    let held = match GLOBAL_TABLE_LOCK.try_lock() {
-        Ok(held) => held,
-        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
-        Err(std::sync::TryLockError::WouldBlock) => {
-            let waited = GLOBAL_TABLE_COUNTS[1].fetch_add(1, Ordering::Relaxed) + 1;
-            if waited.is_power_of_two() {
-                tracing::debug!(
-                    "global tables: a frame's first bind found another thread in one {waited} times so far, of {} \
-                     first binds",
-                    GLOBAL_TABLE_COUNTS[0].load(Ordering::Relaxed) + 1
-                );
-            }
-            GLOBAL_TABLE_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    // Two blocks that write one table (only looked for while lists are
+    // written down): rewrites one at a time again.
+    let slot = if larp_hle::thin_tables_shared() { GLOBAL_TABLES_MOST - 1 } else { index.min(GLOBAL_TABLES_MOST - 1) };
+    let claim = GLOBAL_TABLE_WRITERS.claim(slot, crate::onewriter::this_thread(), written, || {
+        let waited = GLOBAL_TABLE_COUNTS[1].fetch_add(1, Ordering::Relaxed) + 1;
+        if waited.is_power_of_two() {
+            tracing::debug!(
+                "global tables: a frame's first bind found another thread in the same one {waited} times so far, of \
+                 {} first binds",
+                GLOBAL_TABLE_COUNTS[0].load(Ordering::Relaxed) + 1
+            );
         }
-    };
+    });
+    if claim != Claim::Mine {
+        return original(context, block);
+    }
     GLOBAL_TABLE_COUNTS[0].fetch_add(1, Ordering::Relaxed);
-    GLOBAL_TABLE_INSIDE.set(true);
+    // Lists written down (`LARP_DEFER_LISTS`): the tables the rewrite writes
+    // are kept from the draws being translated until it ends.
+    let outermost = !GLOBAL_TABLE_INSIDE.replace(true);
+    let drained = outermost.then(|| larp_hle::thin_drain_for(block as u32));
     let result = original(context, block);
-    GLOBAL_TABLE_INSIDE.set(false);
-    drop(held);
+    drop(drained);
+    if outermost {
+        GLOBAL_TABLE_INSIDE.set(false);
+    }
+    GLOBAL_TABLE_WRITERS.done(slot);
     result
 }
 
@@ -3006,5 +3021,148 @@ mod tests {
             assert_eq!(map_upscaler_mode(mode, 0x40, false), mode);
             assert_eq!(map_upscaler_mode(mode, 0x40, true), mode);
         }
+    }
+}
+
+/// `LARP_DROP_HOLD_MS=<ms>` (after Ryuki V1.3, GPL-3.0): a mip slot's drop (a request for fewer levels than it
+/// holds) is not eligible for `ms` after a raise of it (a request for more levels) passed, unless forced: the title
+/// asks again at a later tick. Its level targets flip finer and coarser within a second (about 25 band changes each
+/// way a frame at the bench route's house entry), and every flip costs a new mip handle and slot remakes in the layer
+/// on the submitting thread. Only drops are held: a texture keeps its finer levels a little longer, never fewer.
+/// Bench A/B 2026-12-18 (off/on/on/off): house 1% low 34.5 -> 38.1 fps, route 38.7 -> 41.7, worst frame 49.5 ->
+/// 39.5 ms, average unchanged, picture the same (lab\tracy\house-entry\RESULTS-house-entry.md). Off without the
+/// setting; not in diagnostics builds (`mip_counts` detours the same function).
+///
+/// Visix: nothing is held while the card or the title's stream pool runs short ([`hold_room`]), so the hold never
+/// keeps memory a new texture waits for.
+static DROP_HOLD_ORIGINAL: AtomicUsize = AtomicUsize::new(0);
+static DROP_HOLD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// `g_tex_mip_slots`, the pointer to the 16-byte slots (absolute).
+static DROP_HOLD_SLOTS: AtomicUsize = AtomicUsize::new(0);
+/// Per mip slot index: when a raise last passed (ms since the start, + 1; 0 never).
+static RAISED: [std::sync::atomic::AtomicU64; 65536] = [const { std::sync::atomic::AtomicU64::new(0) }; 65536];
+/// Since the last line: calls, raises, drops, same, drops held, forced drops passed.
+static HOLD_C: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
+/// The title's starved byte, stream pool bytes used and budget (absolute).
+static HOLD_POOL: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+
+/// Whether there is room to hold a drop: the card at least 512 MB under its budget, the title's stream pool
+/// under 92% of its own and not starved. Looked at four times a second.
+fn hold_room(now: u64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    static AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static ROOM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let at = AT.load(Relaxed);
+    if now >= at + 250 && AT.compare_exchange(at, now, Relaxed, Relaxed).is_ok() {
+        let [starved, used, budget] = std::array::from_fn(|i| HOLD_POOL[i].load(Relaxed));
+        // SAFETY: the title's globals in its mapped image (the table is this build's), plain reads.
+        let pool = starved != 0
+            && unsafe {
+                let (u, b) = ((used as *const u64).read_volatile(), (budget as *const u64).read_volatile());
+                (starved as *const u8).read_volatile() == 0 && u / 92 < b / 100
+            };
+        ROOM.store(pool && larp_hle::cardmem::room_under_budget(512 << 20), Relaxed);
+    }
+    ROOM.load(Relaxed)
+}
+
+fn hold_now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
+}
+
+/// In place of `tex_mip_request_eligible_q(class, slot, job, target, force)` with `LARP_DROP_HOLD_MS`.
+extern "system" fn hold_eligible(class: u64, slot: u64, job: u64, target: u64, force: u64) -> u64 {
+    use std::sync::atomic::Ordering::Relaxed;
+    // SAFETY: the function as it was (`drop_hold`).
+    let original: extern "system" fn(u64, u64, u64, u64, u64) -> u64 =
+        unsafe { std::mem::transmute(DROP_HOLD_ORIGINAL.load(Ordering::Acquire)) };
+    let index = slot as u16 as usize;
+    let target_arg = target;
+    let target = target as u8;
+    let forced = force as u8 != 0;
+    let slots = DROP_HOLD_SLOTS.load(Relaxed);
+    // SAFETY: the title's slot array pointer and, when set, its slot (the index is the title's own), read in its
+    // own call.
+    let resident = unsafe {
+        let base = (slots as *const usize).read_volatile();
+        (base != 0).then(|| ((base + 16 * index + 14) as *const u8).read_volatile())
+    };
+    HOLD_C[0].fetch_add(1, Relaxed);
+    let now = hold_now_ms();
+    match resident {
+        Some(r) if target < r => {
+            HOLD_C[2].fetch_add(1, Relaxed);
+            let raised = RAISED[index].load(Relaxed);
+            if raised != 0 && now < raised + DROP_HOLD_MS.load(Relaxed) {
+                if !forced && !hold_room(now) {
+                    HOLD_C[6].fetch_add(1, Relaxed);
+                } else if !forced {
+                    HOLD_C[4].fetch_add(1, Relaxed);
+                    hold_line(now);
+                    return 0;
+                } else {
+                    HOLD_C[5].fetch_add(1, Relaxed);
+                }
+            }
+        }
+        Some(r) if target > r => {
+            HOLD_C[1].fetch_add(1, Relaxed);
+        }
+        _ => {
+            HOLD_C[3].fetch_add(1, Relaxed);
+        }
+    }
+    let result = original(class, slot, job, target_arg, force);
+    if result as u8 != 0 && resident.is_some_and(|r| target > r) {
+        RAISED[index].store(now, Relaxed);
+    }
+    hold_line(now);
+    result
+}
+
+fn hold_line(now: u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let last = LAST.load(Relaxed);
+    if now < last + 10_000 || LAST.compare_exchange(last, now, Relaxed, Relaxed).is_err() {
+        return;
+    }
+    let c: Vec<u64> = HOLD_C.iter().map(|c| c.swap(0, Relaxed)).collect();
+    tracing::info!(
+        "mip drop hold (LARP_DROP_HOLD_MS={}) over the last 10 s: eligibility asks {}, raises {}, drops {}, other {}; drops held {}, forced drops passed in the hold {}, passed for want of room {}",
+        DROP_HOLD_MS.load(Relaxed),
+        c[0],
+        c[1],
+        c[2],
+        c[3],
+        c[4],
+        c[5],
+        c[6]
+    );
+}
+
+/// With `LARP_DROP_HOLD_MS` set: detours `tex_mip_request_eligible_q` in the image at `base` (a build we have it
+/// for). Call before the title runs.
+#[cfg(not(feature = "diagnostics"))]
+pub fn drop_hold(blake3_hex: &str, base: usize) {
+    let ms = std::env::var("LARP_DROP_HOLD_MS").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(0);
+    if ms == 0 {
+        return;
+    }
+    let Some(m) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.mip_counts) else {
+        tracing::warn!("mip drop hold: no hook for this build; LARP_DROP_HOLD_MS ignored");
+        return;
+    };
+    DROP_HOLD_MS.store(ms, Ordering::Relaxed);
+    DROP_HOLD_SLOTS.store(base + m.slots, Ordering::Relaxed);
+    for (at, offset) in HOLD_POOL.iter().zip([m.starved, m.used, m.budget]) {
+        at.store(base + offset, Ordering::Relaxed);
+    }
+    let f = &m.eligible;
+    // SAFETY: the table is for this exact image (its hash), mapped at `base`, and no title code runs yet.
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, hold_eligible as *const () as usize, &DROP_HOLD_ORIGINAL) } {
+        Ok(()) => tracing::info!("mip drop hold: a slot's drop waits {ms} ms after a raise of it (LARP_DROP_HOLD_MS)"),
+        Err(e) => tracing::warn!("mip drop hold: tex_mip_request_eligible_q not detoured: {e}"),
     }
 }

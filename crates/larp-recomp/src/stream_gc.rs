@@ -1,12 +1,12 @@
 //! Clean-room Rust surgical recompilation of hot streaming slot lookup and
-//! script GC handle release/flush paths (`game_scarlett_master.exe` 1.0.2.1):
+//! script GC handle release/flush paths (target title 1.0.2.1):
 //!
 //! - `STREAM_FindOrCreateResourceSlot` (`+0x165d4b0`, 2,130 xrefs): hoists the
 //!   linear scan over existing slots ABOVE the TLS allocator scope push so
 //!   95%+ cache hits skip both TLS allocator swaps completely.
 //! - `SCR_ReleaseGcHandle` (`+0x0c18c80`, 91 xrefs): eliminates BOTH redundant
-//!   32-bit hardware `DIV`s (`(idx * stride) / stride == idx`), calls Rust CS
-//!   lock/unlock + TLS allocator helpers directly, and adds `spin_loop()` on
+//!   32-bit hardware `DIV`s (`(idx * stride) / stride == idx`), uses the title's
+//!   lock entry and Rust TLS allocator helpers, and adds `spin_loop()` on
 //!   the bit-lock and ABA CAS loops.
 //! - `SCR_FlushDeferredGcHandles` (`+0x095df10`, 3 xrefs): eliminates BOTH
 //!   redundant 32-bit `DIV`s per deferred handle in the batch flush and adds
@@ -211,7 +211,7 @@ pub extern "win64" fn recomp_scr_release_gc_handle(mgr: *mut u8, handle: u32, de
         let mut saved_alloc = 0usize;
         super::alloc::recomp_push_scoped_mem_type_heap(&mut saved_alloc, 0);
         let cs = mgr.add(0x140);
-        super::sync::recomp_critical_section_lock(cs);
+        super::sync::title_critical_section_lock(base, cs);
 
         let cap_ptr = mgr.add(0x160) as *mut u32;
         let len_ptr = mgr.add(0x164) as *mut u32;
@@ -261,7 +261,7 @@ pub extern "win64" fn recomp_scr_flush_deferred_gc_handles(mgr: *mut u8) {
     // SAFETY: verified instruction-by-instruction against `+0x095df10`.
     unsafe {
         let cs = mgr.add(0x140);
-        super::sync::recomp_critical_section_lock(cs);
+        super::sync::title_critical_section_lock(base, cs);
 
         // 1. Copy deferred move pairs `[mgr + 0x1b8]` (count at `[mgr + 0x1b4]`).
         let move_len_ptr = mgr.add(0x1b4) as *mut u32;

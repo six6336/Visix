@@ -1,469 +1,1472 @@
-//! Rain fix: give the title's rainy weather kinds the rain they are missing.
+//! Restore missing free-roam rain on build 1.0.2.1.
 //!
-//! Port of the community "Larp Universal Rain Fix"
-//! (<https://github.com/KetcappDev/Larp-Universal-Rain-Fix>), which patches the
-//! running title's memory from outside the process (`weather-probe.ps1`). The
-//! same patch is applied here from inside the layer, so it needs no external
-//! tool and survives world reloads.
+//! Adapted from @kGierek's rebase (#2326, originally #1652) of Enlil's
+//! rain fix (GPL-3.0-or-later), based on KetcappDev's Larp Universal Rain Fix
+//! (MIT, <https://github.com/KetcappDev/Larp-Universal-Rain-Fix>).
 //!
-//! The bug: each weather type record (0x38 bytes, in the table the title keeps
-//! at `[0x14AB45EB8]`) names its kind at `+0x30` (a pointer to the kind's name
-//! hash: rain, shower, drizzle, thunderstorm, ...) and its precipitation preset
-//! at `+0x28` (a pointer whose `+0x18` float is how much it rains). Every
-//! preset the 151-type cycle uses is dry except the hurricane's, so rain clouds
-//! roll in and nothing falls.
+//! Visix: taken from VODKA (`apps/larp/src/rain.rs`, 0.7.4 and later) with its pull
+//! request #4407 (the sky and the drops' strength follow the rain), in place of the
+//! earlier port of the same fix, which polled the table and also held a season.
 //!
-//! The fix repoints each rainy kind at the type whose preset already rains with
-//! the matching strength (types 7/8/10/11/12), and keeps it applied: the title
-//! rebuilds the table when a world loads, and a save or a story script sets its
-//! own season again.
-//!
-//! Opt-in: `LARP_RAIN_FIX=1` turns it on. `LARP_RAIN_SEASON` holds a
-//! season and defaults to mode 1, "Regular" (`calendar`: follow the in-game
-//! month); `winter`/`spring`/`summer`/`autumn` lock one, and `game` leaves the
-//! title's own alone (fix the rain only).
-//!
-//! It is off by default because rain rendering is expensive and this build is
-//! CPU-bound on the per-draw "preparing" cost: giving 45 weather types their
-//! rain drops frames noticeably, so it is a deliberate opt-in.
-//!
-//! All writes are aligned single words (an 8-byte preset pointer, a 4-byte
-//! season index), so the title never sees a torn value even though this runs on
-//! its own thread.
+//! Only the two records being blended can affect this update. Re-read both
+//! after every dynamic update, including the first one after a save load.
+//! This avoids keeping a table of stale pointers or hooking save loading.
+//! F10 publishes a choice. Only the weather thread touches title memory.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
-// ---------------------------------------------------------------------------
-// Title addresses (RVA from the image base) and record layout
-// ---------------------------------------------------------------------------
+use larp_game::hooks::{Weather, WeatherGlobals};
 
-/// Number of loaded weather types (`i32`); zero until the world loads.
-const TYPE_COUNT: usize = 0xAB4_5E80;
-/// `i64` pointer to the weather type table.
-const TYPE_TABLE: usize = 0xAB4_5EB8;
+/// Executable BLAKE3 for the verified 1.0.2.1 layout.
+const IMAGE: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
 
-/// Weather type record stride.
+const WEATHER_TYPE_COUNT: usize = 0x0AB4_5E80;
+const WEATHER_TYPES_PTR: usize = 0x0AB4_5EB8;
+const PREV_TYPE_IDX: usize = 0x0AB4_6190;
+const NEXT_TYPE_IDX: usize = 0x0AB4_6194;
+const INTERP: usize = 0x0AB4_6198;
+/// Negative values let the game sample the weather at the camera.
+const RAIN_FX_OVERRIDE: usize = 0x09E6_FFD0;
+
+/// A weather type's record.
 const TYPE_STRIDE: usize = 0x38;
-/// `i64` pointer to the kind's name hash (`u32`).
-const TYPE_KIND: usize = 0x30;
-/// `i64` pointer to the type's precipitation preset.
+/// The type's `ModAtmosphere` timecycle modifier hash (0 when it has none).
+const TYPE_ATMOSPHERE: usize = 0x04;
 const TYPE_PRESET: usize = 0x28;
-/// `f32` how much it rains, inside a preset.
+const TYPE_KIND: usize = 0x30;
 const PRESET_RAIN: usize = 0x18;
+/// The cycle's types start here; below are the base types (by their own name).
+const FIRST_CYCLE_TYPE: usize = 17;
+const MAX_TYPES: u32 = 512;
 
-/// The first type the weather cycle picks from (0..=16 are the fixed ones).
-const FIRST_CYCLE_TYPE: i32 = 17;
-/// Sanity bound so a stale/garbage count never makes us walk a wild table.
-const MAX_TYPES: i32 = 4096;
+const RAINY_BASE_TYPES: [usize; 5] = [7, 8, 10, 11, 12];
 
-/// Rainy kind name hash -> the base type whose preset rains like it (numbers
-/// from the community fix; the base presets are drizzle 0.4, rain 0.6,
-/// thunderstorm 1.0, hurricane 0.8, shower 0.2).
-const RAINY: [(u32, i32); 6] = [
-    (0x54a6_9840, 8),  // rain          -> rain
-    (0x7d71_0bf6, 10), // heavyrain     -> thunderstorm
-    (0xe726_79d5, 12), // shower        -> shower
-    (0x995c_7f44, 7),  // drizzle       -> drizzle
-    (0x7c1c_4a13, 10), // thunderstorm  -> thunderstorm
-    (0x6515_d1fa, 11), // tropicalstorm -> hurricane
-];
-
-// Season/cycle state and the in-game clock (the same globals the weather fix
-// uses: `cycle` is the season, `season` the sub-season inside it).
-const ACTIVE_CYCLE: usize = 0xAB4_6548;
-const ACTIVE_SEASON: usize = 0xAB4_654C;
-const CYCLES: usize = 0xAB4_6538;
-const CYCLE_STRIDE: usize = 24;
-const CYCLE_SUBCOUNT: usize = 0x10;
-const CLOCK_MONTH: usize = 0xAB5_CDC0 + 8; // i32, 0 = January
-/// Name hash of each season, in season order: winter, spring, summer, autumn.
-const SEASON_HASHES: [u32; 4] = [0x3eac_282a, 0x6a4f_dbc9, 0x91f6_d955, 0x6c51_f409];
-
-// ---------------------------------------------------------------------------
-// Installation
-// ---------------------------------------------------------------------------
-
-static INSTALLED: AtomicBool = AtomicBool::new(false);
-
-/// Whether `LARP_RAIN_FIX=1` asks for the fix: opt-in.
-///
-/// Off by default: with it on, rain actually renders - that is the point - and
-/// the extra draws cost frames on a CPU-bound build, so it stays off until the
-/// user asks for it.
-fn enabled() -> bool {
-    std::env::var("LARP_RAIN_FIX").is_ok_and(|v| v.trim() == "1")
+/// The base type that rains for a wet kind (its name hash), if it is one.
+fn rainy_base(kind: u32) -> Option<usize> {
+    Some(match kind {
+        0x54A6_9840 => 8,  // rain -> rain
+        0x7D71_0BF6 => 10, // heavyrain -> thunderstorm
+        0xE726_79D5 => 12, // shower -> shower
+        0x031E_5073 => 12, // showers -> shower
+        0xE7CB_5783 => 10, // heavyshower -> thunderstorm
+        0x995C_7F44 => 7,  // drizzle -> drizzle
+        0x7C1C_4A13 => 10, // thunderstorm -> thunderstorm
+        0x6515_D1FA => 11, // tropicalstorm -> hurricane
+        0x320D_0951 => 11, // hurricane -> hurricane
+        0xB677_829F => 8,  // thunder -> rain (the game's own thunder is dry)
+        0x606D_FA69 => 10, // thunderlightning -> thunderstorm
+        _ => return None,
+    })
 }
 
-/// The season to hold, or `None` to leave the title's own alone.
-///
-/// Default is "Regular" (the community tool's mode 1): follow the in-game month.
-fn season_want() -> Option<i32> {
-    let v = std::env::var("LARP_RAIN_SEASON").unwrap_or_default();
-    match v.trim().to_ascii_lowercase().as_str() {
-        "" | "1" | "regular" | "calendar" => Some(-2), // follow the in-game month
-        "game" | "0" => None,                          // fix the rain only
-        "winter" | "5" => Some(0),
-        "spring" | "4" => Some(1),
-        "summer" | "2" => Some(2),
-        "autumn" | "3" => Some(3),
-        other => {
-            tracing::warn!("rain: unknown LARP_RAIN_SEASON {other:?}; leaving the season alone");
-            None
-        }
-    }
+/// The rain strength encoded in a `ModPrecipitation` tag (0 for `W_MOD_precip_0`).
+fn precipitation_intensity(tag: u32) -> Option<f32> {
+    Some(match tag {
+        0x03AB_85B6 => 0.0,                                                        // W_MOD_precip_0
+        0xCCF4_59BC | 0x2F81_3006 | 0xF959_E7D1 => 0.2,                           // *_20_*
+        0x342D_C4B6 | 0xDAB7_C79C | 0xE45B_8E26 => 0.4,                           // *_40_*
+        0x2C20_7B4E | 0x7534_96AE | 0xF10E_1333 => 0.6,                           // *_60_*
+        0xCE5F_F86F | 0x341E_67D4 | 0x2574_1297 => 0.8,                           // *_80_*
+        0x2ADD_2736 | 0x2045_4440 | 0x60CE_51BB => 1.0,                           // *_100_*
+        _ => return None,
+    })
 }
 
-/// Applies the rain fix for the title mapped at `base`, on a thread of its own
-/// that keeps it applied. Nothing is armed unless `LARP_RAIN_FIX=1`.
-pub fn install(base: usize) {
-    if !enabled() {
-        tracing::debug!("rain: not installed (LARP_RAIN_FIX=1 enables it)");
-        return;
+/// The rainy base type for a wet kind, using the type's `ModPrecipitation` tag
+/// for showers so the visible rain matches the stronger rain-audio modifier:
+/// 60/80/100 rain -> RAIN, 40 rain -> DRIZZLE, HeavyRain -> THUNDERSTORM.
+fn rainy_base_for(kind: u32, precipitation: Option<u32>) -> Option<usize> {
+    let base = rainy_base(kind)?;
+    if base != 12 {
+        return Some(base);
     }
-    if INSTALLED.swap(true, Ordering::AcqRel) {
-        return;
-    }
-    let season = season_want();
-    let spawned = std::thread::Builder::new()
-        .name("larp-rain-fix".to_owned())
-        .spawn(move || run(base, season));
-    match spawned {
-        Ok(_) => tracing::info!("rain: installed (rainy weather kinds given their rain)"),
-        Err(e) => {
-            INSTALLED.store(false, Ordering::Release);
-            tracing::warn!("rain: could not start the thread: {e}");
-        }
-    }
-}
-
-fn run(base: usize, season: Option<i32>) {
-    let mut last_changed = -2;
-    let mut last_season: Option<i32> = None;
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
-        let changed = unsafe { repair(base) };
-        if changed >= 0 && changed != last_changed {
-            if changed > 0 {
-                tracing::info!("rain: {changed} rainy weather kinds given their rain");
-            }
-            last_changed = changed;
-        } else if changed < 0 {
-            last_changed = changed; // layout did not match; said once, below
-        }
-        if let Some(want) = season {
-            let want = if want == -2 {
-                match unsafe { read_i32_at(base, CLOCK_MONTH) } {
-                    Some(m) if (0..=11).contains(&m) => ((m + 1) % 12) / 3,
-                    _ => -1,
-                }
-            } else {
-                want
-            };
-            if want >= 0 {
-                let was = unsafe { read_i32_at(base, ACTIVE_CYCLE) };
-                unsafe { set_season(base, want) };
-                if was != Some(want) && was != last_season {
-                    tracing::info!("rain: season held at {}", SEASON_NAMES[want as usize]);
-                    last_season = Some(want);
-                }
-            }
-        }
-    }
-}
-
-const SEASON_NAMES: [&str; 4] = ["winter", "spring", "summer", "autumn"];
-
-// ---------------------------------------------------------------------------
-// The fix
-// ---------------------------------------------------------------------------
-
-/// Points every rainy-kind type whose preset is dry at its kind's rainy preset.
-/// Returns how many it changed, `0` when the world is not loaded yet, and `-1`
-/// when the layout is not the one this build expects (nothing is written).
-///
-/// # Safety
-/// `base` must be the title image base; every read is guarded by
-/// [`readable`] so a stale pointer is skipped rather than faulted.
-unsafe fn repair(base: usize) -> i32 {
-    let Some(count) = (unsafe { read_i32_at(base, TYPE_COUNT) }) else {
-        return 0;
+    let Some(tag) = precipitation else {
+        return Some(base);
     };
-    if count <= FIRST_CYCLE_TYPE || count > MAX_TYPES {
-        return 0;
-    }
-    let Some(table) = (unsafe { read_usize_at(base, TYPE_TABLE) }) else {
-        return 0;
-    };
-    if !readable(table, count as usize * TYPE_STRIDE) {
-        return 0;
-    }
-    let changed = unsafe { repair_table(count, table) };
-    if changed < 0 {
-        if !LAYOUT_WARNED.swap(true, Ordering::AcqRel) {
-            tracing::warn!(
-                "rain: the base type's preset does not rain - not this build's layout; nothing changed"
-            );
-        }
-        return 0;
-    }
-    changed
+    Some(match tag {
+        0xF959_E7D1 | 0xE45B_8E26 | 0xF10E_1333 | 0x2574_1297 | 0x60CE_51BB => 10,
+        0x7534_96AE | 0x341E_67D4 | 0x2045_4440 => 8,
+        0xDAB7_C79C => 7,
+        _ => base,
+    })
 }
 
-static LAYOUT_WARNED: AtomicBool = AtomicBool::new(false);
-
-/// The core walk, over a table already known to be readable.
-///
-/// # Safety
-/// `table` must point at `count` readable `TYPE_STRIDE`-byte records, and any
-/// pointer stored in them must be readable (checked here before use).
-unsafe fn repair_table(count: i32, table: usize) -> i32 {
-    let mut changed = 0;
-    for i in FIRST_CYCLE_TYPE..count {
-        let rec = table + i as usize * TYPE_STRIDE;
-
-        let Some(kind_ptr) = (unsafe { read_at::<usize>(rec + TYPE_KIND) }) else {
-            continue;
-        };
-        if !readable(kind_ptr, 4) {
-            continue;
-        }
-        let kind = unsafe { read_u32(kind_ptr) };
-        let Some(&(_, base_type)) = RAINY.iter().find(|(k, _)| *k == kind) else {
-            continue;
-        };
-
-        // Already raining? Leave it (another kind may share the preset).
-        let preset_slot = rec + TYPE_PRESET;
-        let Some(now) = (unsafe { read_at::<usize>(rec + TYPE_PRESET) }) else {
-            continue;
-        };
-        if now != 0 && rain_of(now) > 0.0 {
-            continue;
-        }
-
-        let want_slot = table + base_type as usize * TYPE_STRIDE + TYPE_PRESET;
-        let Some(want) = (unsafe { read_at::<usize>(want_slot) }) else {
-            continue;
-        };
-        if want == 0 || !(rain_of(want) > 0.0) {
-            return -1;
-        }
-        unsafe { write_usize(preset_slot, want) };
-        changed += 1;
+fn sanitize_interp(interp: f32) -> f32 {
+    if interp.is_finite() {
+        interp.clamp(0.0, 1.0)
+    } else {
+        0.0
     }
-    changed
 }
 
-/// `f32` at `preset + PRESET_RAIN`, or `-1.0` when it is not readable.
-fn rain_of(preset: usize) -> f32 {
-    if !readable(preset + PRESET_RAIN, 4) {
-        return -1.0;
+fn blend_rain(prev: f32, next_idx: i32, next: f32, interp: f32) -> f32 {
+    if next_idx < 0 {
+        prev
+    } else {
+        prev * (1.0 - interp) + next * interp
     }
-    unsafe { ((preset + PRESET_RAIN) as *const f32).read_unaligned() }
 }
 
-/// Holds `want` as the season if the title is on another one, and the season
-/// table is where this build keeps it (checked by name hash).
-///
-/// # Safety
-/// `base` must be the title image base.
-unsafe fn set_season(base: usize, want: i32) {
-    if !(0..=3).contains(&want) {
-        return;
-    }
-    let Some(was) = (unsafe { read_i32_at(base, ACTIVE_CYCLE) }) else {
-        return;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MappedRegion {
+    base: usize,
+    end: usize,
+    writable: bool,
+}
+
+impl MappedRegion {
+    const EMPTY: Self = Self {
+        base: 0,
+        end: 0,
+        writable: false,
     };
-    if was == want {
-        return;
+}
+
+/// Small cache of committed Win32 virtual-memory regions verified via
+/// `VirtualQuery`. Avoids calling `VirtualQuery` on every weather tick (which
+/// contends on the process-wide Windows VAD lock with GPU page-watch/pager
+/// `VirtualProtect`/`VirtualAlloc` calls and stalls the update thread).
+/// Invalidated whenever the title's weather table or atmosphere manager root
+/// pointer changes or becomes null.
+struct MappedCache {
+    entries: [MappedRegion; 16],
+    len: usize,
+    next: usize,
+}
+
+impl MappedCache {
+    const fn new() -> Self {
+        Self {
+            entries: [MappedRegion::EMPTY; 16],
+            len: 0,
+            next: 0,
+        }
     }
-    let Some(regs) = (unsafe { read_usize_at(base, CYCLES) }) else {
-        return;
-    };
-    let entry = regs + want as usize * CYCLE_STRIDE;
-    if regs == 0 || !readable(entry, CYCLE_STRIDE) {
-        return;
+
+    fn clear(&mut self) {
+        self.len = 0;
+        self.next = 0;
     }
-    if unsafe { read_u32(entry) } != SEASON_HASHES[want as usize] {
-        return;
-    }
-    if let Some(subs) = unsafe { read_u16_at(entry, CYCLE_SUBCOUNT) } {
-        if let Some(sub) = unsafe { read_i32_at(base, ACTIVE_SEASON) } {
-            if sub < 0 || sub >= subs as i32 {
-                unsafe { write_i32(base + ACTIVE_SEASON, 0) };
+
+    fn record(&mut self, region: MappedRegion) {
+        for slot in &mut self.entries[..self.len] {
+            if slot.base == region.base && slot.end == region.end {
+                slot.writable |= region.writable;
+                return;
             }
         }
+        if self.len < self.entries.len() {
+            self.entries[self.len] = region;
+            self.len += 1;
+        } else {
+            self.entries[self.next] = region;
+            self.next = (self.next + 1) % self.entries.len();
+        }
     }
-    unsafe { write_i32(base + ACTIVE_CYCLE, want) };
-}
 
-// ---------------------------------------------------------------------------
-// Guarded memory access
-// ---------------------------------------------------------------------------
-
-/// Whether `[addr, addr + len)` is committed, readable memory in this process.
-fn readable(addr: usize, len: usize) -> bool {
-    use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
-    };
-
-    if addr == 0 || len == 0 {
-        return false;
-    }
-    let Some(end) = addr.checked_add(len) else {
-        return false;
-    };
-    let mut cur = addr;
-    while cur < end {
-        let mut mbi: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-        let written = unsafe {
-            VirtualQuery(
-                cur as *const _,
-                &mut mbi,
-                std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
-            )
+    fn check(&mut self, addr: usize, len: usize, write: bool) -> bool {
+        let Some(end) = addr.checked_add(len) else {
+            return false;
         };
-        if written == 0 || mbi.State != MEM_COMMIT {
+        if addr < 0x10000 || len == 0 {
             return false;
         }
-        if mbi.Protect & PAGE_NOACCESS != 0 || mbi.Protect & PAGE_GUARD != 0 {
-            return false;
+        for entry in &self.entries[..self.len] {
+            if entry.base <= addr && end <= entry.end && (!write || entry.writable) {
+                return true;
+            }
         }
-        let region_end = (mbi.BaseAddress as usize).wrapping_add(mbi.RegionSize);
-        if region_end <= cur {
+        let Some(region) = query_mapped_region(addr, len, write) else {
             return false;
-        }
-        cur = region_end;
+        };
+        self.record(region);
+        true
     }
-    true
 }
 
-unsafe fn read_u32(addr: usize) -> u32 {
-    unsafe { (addr as *const u32).read_unaligned() }
+impl Default for MappedCache {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
-unsafe fn write_usize(addr: usize, value: usize) {
-    unsafe { (addr as *mut usize).write_unaligned(value) };
+// Count even probes that bypass the cache, without counting parallel tests.
+#[cfg(test)]
+thread_local! {
+    static REGION_PROBES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-unsafe fn write_i32(addr: usize, value: i32) {
-    unsafe { (addr as *mut i32).write_unaligned(value) };
-}
+// Check dynamic title pointers before forming references. The weather thread
+// owns the lifetime of the active table and its records throughout this hook.
+fn query_mapped_region(addr: usize, len: usize, write: bool) -> Option<MappedRegion> {
+    #[repr(C)]
+    struct MemoryBasicInformation {
+        base_address: usize,
+        allocation_base: usize,
+        allocation_protect: u32,
+        partition_id: u16,
+        region_size: usize,
+        state: u32,
+        protect: u32,
+        kind: u32,
+    }
 
-/// Reads `T` at `base + rva` (or `rva == 0` for `base + off_slot` callers)
-/// after checking it is readable.
-unsafe fn read_at<T: Copy>(addr: usize) -> Option<T> {
-    if !readable(addr, std::mem::size_of::<T>()) {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualQuery(
+            address: *const core::ffi::c_void,
+            buffer: *mut MemoryBasicInformation,
+            length: usize,
+        ) -> usize;
+    }
+    const MEM_COMMIT: u32 = 0x1000;
+    const PAGE_GUARD: u32 = 0x100;
+    const READ: u32 = 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80;
+    const WRITE: u32 = 0x04 | 0x08 | 0x40 | 0x80;
+    let end = addr.checked_add(len)?;
+    if addr < 0x10000 || len == 0 {
         return None;
     }
-    Some(unsafe { (addr as *const T).read_unaligned() })
+    let mut info = std::mem::MaybeUninit::<MemoryBasicInformation>::uninit();
+    let size = size_of::<MemoryBasicInformation>();
+    #[cfg(test)]
+    REGION_PROBES.set(REGION_PROBES.get() + 1);
+    // SAFETY: VirtualQuery only probes the address. The output has the Win64 layout.
+    if unsafe { VirtualQuery(addr as *const _, info.as_mut_ptr(), size) } != size {
+        return None;
+    }
+    // SAFETY: the complete structure was returned.
+    let info = unsafe { info.assume_init() };
+    let limit = info.base_address.checked_add(info.region_size)?;
+    let writable = info.protect & WRITE != 0;
+    let readable = info.protect & READ != 0;
+    (info.state == MEM_COMMIT
+        && info.protect & PAGE_GUARD == 0
+        && if write { writable } else { readable }
+        && info.base_address <= addr
+        && end <= limit)
+        .then_some(MappedRegion {
+            base: info.base_address,
+            end: limit,
+            writable,
+        })
+}
+
+fn mapped(addr: usize, len: usize, write: bool) -> bool {
+    query_mapped_region(addr, len, write).is_some()
+}
+
+/// Read an aligned word from a live, checked title range.
+///
+/// # Safety
+/// `addr` must be 4-byte aligned and readable for the duration of the call.
+unsafe fn word(addr: usize) -> u32 {
+    unsafe { (addr as *const u32).read_volatile() }
 }
 
 /// # Safety
-/// `base` must be the title image base.
-unsafe fn read_i32_at(base: usize, rva: usize) -> Option<i32> {
-    unsafe { read_at(base + rva) }
-}
-/// # Safety
-/// `base` must be the title image base.
-unsafe fn read_usize_at(base: usize, rva: usize) -> Option<usize> {
-    unsafe { read_at(base + rva) }
-}
-/// # Safety
-/// `base` must be the title image base.
-unsafe fn read_u16_at(base: usize, rva: usize) -> Option<u16> {
-    unsafe { read_at(base + rva) }
+/// `addr` must be pointer-aligned and readable for the duration of the call.
+unsafe fn pointer(addr: usize) -> usize {
+    unsafe { (addr as *const usize).read_volatile() }
 }
 
-// ---------------------------------------------------------------------------
-// Tests over a synthetic table
-// ---------------------------------------------------------------------------
+/// # Safety
+/// `addr` must be readable for the duration of the call.
+unsafe fn byte(addr: usize) -> u8 {
+    unsafe { (addr as *const u8).read_volatile() }
+}
+
+fn preset_rain_with(preset: usize, cache: &mut MappedCache) -> Option<f32> {
+    if preset == 0 {
+        return Some(0.0);
+    }
+    if !preset.is_multiple_of(4) || !cache.check(preset, PRESET_RAIN + 4, false) {
+        return None;
+    }
+    // SAFETY: the weather update holds this preset live, checked through the rain field.
+    let value = f32::from_bits(unsafe { word(preset + PRESET_RAIN) });
+    value.is_finite().then(|| value.max(0.0))
+}
+
+#[cfg(test)]
+fn preset_rain(preset: usize) -> Option<f32> {
+    let mut cache = MappedCache::new();
+    preset_rain_with(preset, &mut cache)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Types {
+    table: usize,
+    count: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Patch {
+    index: usize,
+    kind: u32,
+    original: usize,
+    replacement: usize,
+    /// The type's own `ModAtmosphere` modifier hash before we patched it.
+    original_atmosphere: u32,
+    /// The rainy base type's `ModAtmosphere` hash (0: no override).
+    replacement_atmosphere: u32,
+    /// The type's `ModPrecipitation` modifier hash, if it names one.
+    precipitation: u32,
+}
+
+impl Types {
+    fn checked_with(table: usize, count: u32, cache: &mut MappedCache) -> Option<Self> {
+        let count = count as usize;
+        if count <= FIRST_CYCLE_TYPE || count > MAX_TYPES as usize {
+            return None;
+        }
+        (table.is_multiple_of(align_of::<AtomicUsize>())
+            && cache.check(table, count * TYPE_STRIDE, true))
+        .then_some(Self { table, count })
+    }
+
+    #[cfg(test)]
+    fn checked(table: usize, count: u32) -> Option<Self> {
+        let mut cache = MappedCache::new();
+        Self::checked_with(table, count, &mut cache)
+    }
+
+    fn record(&self, index: usize) -> Option<usize> {
+        (index < self.count).then(|| self.table + index * TYPE_STRIDE)
+    }
+
+    fn kind(&self, index: usize, cache: &mut MappedCache) -> Option<u32> {
+        let record = self.record(index)?;
+        // SAFETY: checked, aligned record within the current table.
+        let named = unsafe { pointer(record + TYPE_KIND) };
+        if named == 0 {
+            return Some(if index < FIRST_CYCLE_TYPE {
+                unsafe { word(record) }
+            } else {
+                0
+            });
+        }
+        if !named.is_multiple_of(4) || !cache.check(named, 4, false) {
+            return None;
+        }
+        // SAFETY: the kind's name hash is live and readable.
+        Some(unsafe { word(named) })
+    }
+
+    fn slot(&self, index: usize) -> Option<&AtomicUsize> {
+        let record = self.record(index)?;
+        // SAFETY: checked for read/write, aligned, and never retained beyond this tick.
+        Some(unsafe { AtomicUsize::from_ptr((record + TYPE_PRESET) as *mut usize) })
+    }
+
+    fn preset(&self, index: usize) -> Option<usize> {
+        Some(self.slot(index)?.load(Ordering::Relaxed))
+    }
+
+    fn atmosphere_slot(&self, index: usize) -> Option<&AtomicU32> {
+        let record = self.record(index)?;
+        // SAFETY: checked, aligned record field within the current table.
+        Some(unsafe { AtomicU32::from_ptr((record + TYPE_ATMOSPHERE) as *mut u32) })
+    }
+
+    fn atmosphere(&self, index: usize) -> Option<u32> {
+        Some(self.atmosphere_slot(index)?.load(Ordering::Relaxed))
+    }
+
+    fn precipitation_tag(&self, index: usize) -> Option<u32> {
+        let record = self.record(index)?;
+        // The eight Mod* axes sit in the type record after its name hash, the
+        // atmosphere's first (Visix: not looked at, it is another field).
+        // SAFETY: words of the checked, aligned record.
+        (1..8)
+            .map(|i| unsafe { word(record + 4 + i * 4) })
+            .find(|&v| precipitation_intensity(v).is_some())
+    }
+
+    // Compute both changes before writing either. If the weather table is
+    // partially constructed, retry on the next tick without a partial patch.
+    fn sample(
+        &self,
+        index: usize,
+        old: &[Option<Patch>; 2],
+        cache: &mut MappedCache,
+    ) -> Option<(f32, Option<Patch>)> {
+        let current = self.preset(index)?;
+        let kind = self.kind(index, cache)?;
+        let rain = preset_rain_with(current, cache)?;
+        let current_atmosphere = self.atmosphere(index)?;
+        let precipitation = self.precipitation_tag(index);
+        let Some(base) = rainy_base_for(kind, precipitation) else {
+            return Some((rain, None));
+        };
+        let with_tag = |value: f32| {
+            precipitation
+                .and_then(precipitation_intensity)
+                .map_or(value, |tag| value.max(tag))
+        };
+        let ours = old
+            .iter()
+            .flatten()
+            .find(|p| p.index == index && p.kind == kind && p.replacement == current);
+        if rain > 0.0 && ours.is_none() {
+            return Some((with_tag(rain), None));
+        }
+        let original = ours.map_or(current, |p| p.original);
+        let replacement = self.preset(base)?;
+        let amount = with_tag(if replacement == current {
+            rain
+        } else {
+            preset_rain_with(replacement, cache)?
+        });
+        if amount <= 0.0 || (ours.is_some() && preset_rain_with(original, cache)? > 0.0) {
+            return None;
+        }
+        let original_atmosphere = ours.map_or(current_atmosphere, |p| p.original_atmosphere);
+        let replacement_atmosphere = self.atmosphere(base)?;
+        Some((
+            amount,
+            Some(Patch {
+                index,
+                kind,
+                original,
+                replacement,
+                original_atmosphere,
+                replacement_atmosphere,
+                precipitation: precipitation.unwrap_or(0),
+            }),
+        ))
+    }
+
+    fn plan(
+        &self,
+        blend: Blend,
+        old: &[Option<Patch>; 2],
+        cache: &mut MappedCache,
+    ) -> Option<Plan> {
+        let (prev, a) = self.sample(usize::try_from(blend.prev).ok()?, old, cache)?;
+        let (next, b) = if blend.next == -1 || blend.next == blend.prev {
+            (prev, None)
+        } else {
+            self.sample(usize::try_from(blend.next).ok()?, old, cache)?
+        };
+        let amount = blend_rain(prev, blend.next, next, sanitize_interp(blend.interp));
+        if amount <= 0.0 {
+            return None;
+        }
+        let patches = [a, b];
+        if patches != *old && patches.iter().any(Option::is_some) {
+            for base in RAINY_BASE_TYPES {
+                if preset_rain_with(self.preset(base)?, cache)? <= 0.0 {
+                    return None;
+                }
+            }
+        }
+        Some(Plan {
+            patches,
+            intensity: amount.min(1.0),
+        })
+    }
+
+    fn restore(&self, patch: Patch, cache: &mut MappedCache) {
+        // A load can rebuild a table in place. Never replace a different kind,
+        // a new game-owned preset or a pointer whose old allocation is gone.
+        if self.kind(patch.index, cache) == Some(patch.kind)
+            && let Some(slot) = self.slot(patch.index)
+            && slot.load(Ordering::Relaxed) == patch.replacement
+            && preset_rain_with(patch.original, cache).is_some()
+        {
+            let restored = slot
+                .compare_exchange(
+                    patch.replacement,
+                    patch.original,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_ok();
+            if restored
+                && patch.original_atmosphere != patch.replacement_atmosphere
+                && let Some(atmosphere) = self.atmosphere_slot(patch.index)
+            {
+                let _ = atmosphere.compare_exchange(
+                    patch.replacement_atmosphere,
+                    patch.original_atmosphere,
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                );
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Blend {
+    prev: i32,
+    next: i32,
+    interp: f32,
+}
+
+struct Plan {
+    patches: [Option<Patch>; 2],
+    intensity: f32,
+}
+
+#[derive(Default)]
+struct State {
+    table: Option<Types>,
+    patches: [Option<Patch>; 2],
+    // Original and last written bits, so even a nonstandard override round-trips exactly.
+    fx: Option<(u32, u32)>,
+    // Last logged engagement state: Some((prev, next, patched_count)) when active, None when idle.
+    logged_active: Option<(i32, i32, u8)>,
+    // Root pointers (`WEATHER_TYPES_PTR`, `atmos_preset_mgr_ptr`) for `mapped_cache` invalidation.
+    last_roots: (usize, usize),
+    mapped_cache: MappedCache,
+}
+
+impl State {
+    fn release_fx(&mut self, fx: &AtomicU32) {
+        if let Some((original, mine)) = self.fx.take() {
+            let _ = fx.compare_exchange(mine, original, Ordering::Relaxed, Ordering::Relaxed);
+        }
+    }
+
+    fn update(&mut self, types: Option<Types>, blend: Option<Blend>, fx: &AtomicU32) {
+        let Some(types) = types else {
+            // A transient invalid table or count drops our FX override but keeps
+            // remembered preset patches so disabling later can still restore them
+            // if the same table returns.
+            self.release_fx(fx);
+            return;
+        };
+        if self.table.is_some_and(|old| old.table != types.table) {
+            self.release_fx(fx);
+            self.patches = [None; 2];
+        }
+        self.table = Some(types);
+        let plan = blend.and_then(|b| types.plan(b, &self.patches, &mut self.mapped_cache));
+        let wanted = plan.as_ref().map_or([None; 2], |p| p.patches);
+        let mut kept_unresolved = [None; 2];
+        let mut unresolved_n = 0usize;
+        for &patch in self.patches.iter().flatten() {
+            if !wanted.contains(&Some(patch)) {
+                if patch.index < types.count {
+                    types.restore(patch, &mut self.mapped_cache);
+                } else if unresolved_n < kept_unresolved.len() {
+                    kept_unresolved[unresolved_n] = Some(patch);
+                    unresolved_n += 1;
+                }
+            }
+        }
+        if unresolved_n != 0 {
+            // A transiently shrunk count hid an owned patch at the same table
+            // address. Restore any remaining owned patches that are still in
+            // bounds, release FX, and keep only the unresolved patches until
+            // the table count recovers so disabling/missions can still restore
+            // every slot we touched.
+            for &patch in self.patches.iter().flatten() {
+                if wanted.contains(&Some(patch)) && patch.index < types.count {
+                    types.restore(patch, &mut self.mapped_cache);
+                }
+            }
+            self.patches = kept_unresolved;
+            self.release_fx(fx);
+            return;
+        }
+        for (i, change) in wanted.iter().enumerate() {
+            let Some(patch) = *change else { continue };
+            let Some(slot) = types.slot(patch.index) else {
+                continue;
+            };
+            let owned_before = self.patches.contains(&Some(patch));
+            let preset_mine = slot.load(Ordering::Relaxed) == patch.replacement;
+            let atmosphere_slot = (patch.original_atmosphere != patch.replacement_atmosphere)
+                .then(|| types.atmosphere_slot(patch.index))
+                .flatten();
+            let atmosphere_mine = atmosphere_slot
+                .is_none_or(|a| a.load(Ordering::Relaxed) == patch.replacement_atmosphere);
+            if owned_before && preset_mine && atmosphere_mine {
+                continue;
+            }
+            let mut wrote_preset = false;
+            if !preset_mine {
+                if slot
+                    .compare_exchange(
+                        patch.original,
+                        patch.replacement,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    // Roll back only slots we acquired or already owned. A game
+                    // write that won this comparison must be left alone.
+                    for &p in wanted[..i].iter().chain(&self.patches).flatten() {
+                        types.restore(p, &mut self.mapped_cache);
+                    }
+                    self.patches = [None; 2];
+                    self.release_fx(fx);
+                    return;
+                }
+                wrote_preset = true;
+            }
+            if let Some(atmosphere) = atmosphere_slot
+                && atmosphere.load(Ordering::Relaxed) != patch.replacement_atmosphere
+                && atmosphere
+                    .compare_exchange(
+                        patch.original_atmosphere,
+                        patch.replacement_atmosphere,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+            {
+                if wrote_preset {
+                    let _ = slot.compare_exchange(
+                        patch.replacement,
+                        patch.original,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
+                }
+                for &p in wanted[..i].iter().chain(&self.patches).flatten() {
+                    types.restore(p, &mut self.mapped_cache);
+                }
+                self.patches = [None; 2];
+                self.release_fx(fx);
+                return;
+            }
+        }
+        self.patches = wanted;
+        let Some(plan) = plan else {
+            self.release_fx(fx);
+            return;
+        };
+        let now = fx.load(Ordering::Relaxed);
+        let owned = self.fx.filter(|&(_, mine)| mine == now);
+        if owned.is_none() {
+            self.fx = None;
+            let current = f32::from_bits(now);
+            // Acquire only from the game's finite negative inactive sentinel (e.g. -1.0).
+            if !(current.is_finite() && current < 0.0) {
+                return;
+            }
+        }
+        let original = owned.map_or(now, |(saved, _)| saved);
+        let mine = plan.intensity.to_bits();
+        if self.fx == Some((original, mine)) && now == mine {
+            return;
+        }
+        if fx
+            .compare_exchange(now, mine, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+        {
+            self.fx = Some((original, mine));
+        }
+    }
+}
+
+struct Site {
+    base: usize,
+    globals: WeatherGlobals,
+    default_on: bool,
+}
+
+static SITE: OnceLock<Site> = OnceLock::new();
+static STATE: Mutex<State> = Mutex::new(State {
+    table: None,
+    patches: [None; 2],
+    fx: None,
+    logged_active: None,
+    last_roots: (0, 0),
+    mapped_cache: MappedCache::new(),
+});
+static ORIG_UPDATE_DYNAMIC: AtomicUsize = AtomicUsize::new(0);
+
+fn supported(hash: &str) -> Option<Weather> {
+    if hash != IMAGE {
+        return None;
+    }
+    larp_game::hooks::hooks(hash)?.weather
+}
+
+fn valid_image(base: usize, size: usize, w: &Weather) -> bool {
+    let g = &w.globals;
+    let fields = [
+        (WEATHER_TYPES_PTR, 8),
+        (WEATHER_TYPE_COUNT, 4),
+        (PREV_TYPE_IDX, 4),
+        (NEXT_TYPE_IDX, 4),
+        (INTERP, 4),
+        (RAIN_FX_OVERRIDE, 4),
+        (g.on_mission_flag, 1),
+        (g.atmos_preset_mgr_ptr, 8),
+        (g.force_type_idx, 4),
+        (g.override_type_idx, 4),
+    ];
+    let f = w.update_dynamic;
+    base >= 0x10000
+        && base.checked_add(size).is_some()
+        && f.rva
+            .checked_add(f.entry.len())
+            .is_some_and(|end| end <= size)
+        && mapped(base + f.rva, f.entry.len(), false)
+        && fields.into_iter().all(|(rva, len)| {
+            rva.checked_add(len).is_some_and(|end| end <= size)
+                && (base + rva).is_multiple_of(len)
+                && mapped(base + rva, len, rva == RAIN_FX_OVERRIDE)
+        })
+}
+
+impl Site {
+    /// True only when a story mission or cutscene atmosphere manager owns weather.
+    /// Free-roam weather locks (`force_type_idx`, `override_type_idx`, `over_type_idx`,
+    /// `freeze_weather`) are intentionally allowed so player/trainer weather selection
+    /// still receives working rain presets and falling drops.
+    fn mission_or_cutscene_with(&self, cache: &mut MappedCache) -> bool {
+        let g = &self.globals;
+        // SAFETY: valid_image checked each fixed global before installation.
+        unsafe {
+            if byte(self.base + g.on_mission_flag) != 0 {
+                return true;
+            }
+            let mgr = pointer(self.base + g.atmos_preset_mgr_ptr);
+            mgr != 0
+                && (!mgr.is_multiple_of(4) || !cache.check(mgr, 8, false) || word(mgr + 4) != 0)
+        }
+    }
+
+    #[cfg(test)]
+    fn mission_or_cutscene(&self) -> bool {
+        let mut cache = MappedCache::new();
+        self.mission_or_cutscene_with(&mut cache)
+    }
+
+    /// Resolve the active weather blend, honoring forced/overridden weather indices
+    /// before falling back to the dynamic cycle's prev/next/interp fields.
+    fn active_blend(&self) -> Blend {
+        let g = &self.globals;
+        // SAFETY: valid_image checked each fixed global before installation.
+        unsafe {
+            let override_idx = word(self.base + g.override_type_idx) as i32;
+            if override_idx >= 0 {
+                return Blend {
+                    prev: override_idx,
+                    next: -1,
+                    interp: 0.0,
+                };
+            }
+            let force_idx = word(self.base + g.force_type_idx) as i32;
+            if force_idx >= 0 {
+                return Blend {
+                    prev: force_idx,
+                    next: -1,
+                    interp: 0.0,
+                };
+            }
+            Blend {
+                prev: word(self.base + PREV_TYPE_IDX) as i32,
+                next: word(self.base + NEXT_TYPE_IDX) as i32,
+                interp: f32::from_bits(word(self.base + INTERP)),
+            }
+        }
+    }
+}
+
+/// # Safety
+/// Call only synchronously on the title's weather thread immediately after the
+/// dynamic weather update, while the title owns and keeps the active records live.
+/// `STATE` serializes only Rust-side bookkeeping, not foreign game writers.
+pub(crate) unsafe fn tick() {
+    let Some(site) = SITE.get() else { return };
+    let enabled = larp_hle::settings::rain_fix().unwrap_or(site.default_on);
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    // SAFETY: SITE was validated at install and the caller keeps the records live.
+    unsafe { tick_at(site, &mut state, enabled) }
+}
+
+// Same safety requirements as tick, with a validated site and exclusive state.
+unsafe fn tick_at(site: &Site, state: &mut State, enabled: bool) {
+    if !enabled && state.fx.is_none() && state.patches == [None; 2] {
+        return;
+    }
+    // SAFETY: on the weather thread after its update. All globals were checked
+    // at install. Only this tick holds references into the live weather table.
+    unsafe {
+        let base = site.base;
+        let raw_table = pointer(base + WEATHER_TYPES_PTR);
+        let raw_mgr = pointer(base + site.globals.atmos_preset_mgr_ptr);
+        if raw_table == 0 || (raw_table, raw_mgr) != state.last_roots {
+            state.mapped_cache.clear();
+            state.last_roots = (raw_table, raw_mgr);
+        }
+        let types = Types::checked_with(
+            raw_table,
+            word(base + WEATHER_TYPE_COUNT),
+            &mut state.mapped_cache,
+        );
+        let mission = site.mission_or_cutscene_with(&mut state.mapped_cache);
+        let blend = (enabled && !mission).then(|| site.active_blend());
+        let fx = AtomicU32::from_ptr((base + RAIN_FX_OVERRIDE) as *mut u32);
+        state.update(types, blend, fx);
+        let active_key = state.fx.map(|(_, mine)| {
+            let b = blend.unwrap_or(Blend {
+                prev: -1,
+                next: -1,
+                interp: 0.0,
+            });
+            let patched = state.patches.iter().flatten().count() as u8;
+            (b.prev, b.next, patched, f32::from_bits(mine))
+        });
+        let compact = active_key.map(|(p, n, c, _)| (p, n, c));
+        if compact != state.logged_active {
+            state.logged_active = compact;
+            if let Some((prev, next, patched, intensity)) = active_key {
+                let atmosphere = state
+                    .patches
+                    .iter()
+                    .flatten()
+                    .find(|p| p.original_atmosphere != p.replacement_atmosphere)
+                    .map(|p| {
+                        format!(
+                            "{:#010x}->{:#010x}",
+                            p.original_atmosphere, p.replacement_atmosphere
+                        )
+                    })
+                    .unwrap_or_default();
+                let precipitation = state
+                    .patches
+                    .iter()
+                    .flatten()
+                    .map(|p| p.precipitation)
+                    .find(|&p| p != 0)
+                    .map(|p| format!("{p:#010x}"))
+                    .unwrap_or_default();
+                tracing::info!(
+                    prev,
+                    next,
+                    patched,
+                    intensity,
+                    atmosphere = %atmosphere,
+                    precipitation = %precipitation,
+                    "rain fix: driving falling rain"
+                );
+            } else {
+                let reason = if !enabled {
+                    "disabled"
+                } else if mission {
+                    "mission_or_cutscene"
+                } else {
+                    "dry_or_external"
+                };
+                tracing::info!(reason, "rain fix: released");
+            }
+        }
+    }
+}
+
+extern "system" fn hook_update_dynamic() {
+    // SAFETY: detour publishes the trampoline before any title thread runs.
+    let orig: extern "system" fn() =
+        unsafe { std::mem::transmute(ORIG_UPDATE_DYNAMIC.load(Ordering::Acquire)) };
+    orig();
+    // SAFETY: this is the title thread immediately after the original update.
+    unsafe { tick() };
+}
+
+/// Install before the title starts, even when initially off, so F10 works
+/// without restarting. Share the built-in weather hook if it was installed.
+pub(crate) fn install(hash: &str, base: usize, size: usize, weather_hooked: bool) {
+    let Some(w) = supported(hash) else { return };
+    if !valid_image(base, size, &w) {
+        tracing::warn!("rain fix: invalid weather image ranges");
+        return;
+    }
+    if !weather_hooked {
+        let f = w.update_dynamic;
+        // SAFETY: exact build, mapped function bounds checked above. The
+        // loader checks all displaced bytes before writing the detour.
+        if let Err(e) = unsafe {
+            larp_loader::detour(
+                base + f.rva,
+                f.entry,
+                f.rip_relative,
+                hook_update_dynamic as *const () as usize,
+                &ORIG_UPDATE_DYNAMIC,
+            )
+        } {
+            tracing::warn!("rain fix: weather update hook unavailable: {e}");
+            return;
+        }
+    }
+    let default_on =
+        std::env::var("LARP_RAIN_FIX").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true"));
+    let _ = SITE.set(Site {
+        base,
+        globals: w.globals,
+        default_on,
+    });
+    larp_hle::settings::set_rain_hook_available();
+    tracing::info!(
+        enabled = larp_hle::settings::rain_fix().unwrap_or(default_on),
+        "rain fix: live toggle available"
+    );
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A heap preset with the rain amount at `PRESET_RAIN`, like the title's.
-    fn preset(rain: f32) -> usize {
-        let mut b: Box<[u8; 0x20]> = Box::new([0u8; 0x20]);
-        let addr = b.as_mut_ptr() as usize;
-        unsafe { ((addr + PRESET_RAIN) as *mut f32).write_unaligned(rain) };
-        (Box::leak(b) as *mut [u8; 0x20]).cast::<u8>() as usize
+    #[test]
+    fn interp_and_missing_next_type_preserve_rain() {
+        assert_eq!(sanitize_interp(f32::NAN), 0.0);
+        assert_eq!(sanitize_interp(1.5), 1.0);
+        assert_eq!(sanitize_interp(-0.2), 0.0);
+        assert_eq!(blend_rain(0.75, -1, 0.0, 1.0), 0.75);
+        assert_eq!(blend_rain(0.75, 8, 0.25, 0.5), 0.5);
     }
 
-    /// A heap-built weather type table, laid out like the title's.
-    struct Table {
-        buf: Vec<u8>,
-        count: i32,
-        kinds: Vec<Box<u32>>,
+    #[test]
+    fn every_wet_kind_has_a_rainy_base_type() {
+        for kind in [
+            0x54A6_9840,
+            0x7D71_0BF6,
+            0xE726_79D5,
+            0x995C_7F44,
+            0x7C1C_4A13,
+            0x6515_D1FA,
+            0xB677_829F,
+            0x606D_FA69,
+        ] {
+            assert!(
+                rainy_base(kind).is_some_and(|b| (7..=12).contains(&b) && b != 9),
+                "{kind:#x}"
+            );
+        }
+        assert_eq!(rainy_base(0x614A_1F91), None); // Sunny
     }
 
-    impl Table {
-        fn new(count: i32) -> Self {
-            let mut t = Self {
-                buf: vec![0u8; count as usize * TYPE_STRIDE],
-                count,
-                kinds: Vec::new(),
-            };
-            // The base presets: drizzle / rain / thunderstorm / hurricane / shower.
-            for (ty, rain) in [(7usize, 0.4f32), (8, 0.6), (10, 1.0), (11, 0.8), (12, 0.2)] {
-                t.set_preset(ty, preset(rain));
+    const WET: Blend = Blend {
+        prev: 17,
+        next: -1,
+        interp: 1.0,
+    };
+    const DRY: Blend = Blend {
+        prev: 0,
+        next: -1,
+        interp: 0.0,
+    };
+
+    // Synthetic title layout, including real pointers and the field offsets used by the hook.
+    struct World {
+        records: [AtomicUsize; 19 * TYPE_STRIDE / 8],
+        wet: [AtomicU32; 7],
+        dry: [AtomicU32; 7],
+        kind: AtomicU32,
+        fx: AtomicU32,
+    }
+
+    impl World {
+        fn new() -> Self {
+            Self {
+                records: std::array::from_fn(|_| AtomicUsize::new(0)),
+                wet: std::array::from_fn(|_| AtomicU32::new(0.75f32.to_bits())),
+                dry: std::array::from_fn(|_| AtomicU32::new(0)),
+                kind: AtomicU32::new(0x54A6_9840),
+                fx: AtomicU32::new((-1.0f32).to_bits()),
             }
-            t
         }
 
-        fn rec(&self, i: usize) -> usize {
-            self.buf.as_ptr() as usize + i * TYPE_STRIDE
+        fn init(&self) -> Types {
+            let table = self.records.as_ptr() as usize;
+            let types = Types::checked(table, 19).unwrap();
+            for i in RAINY_BASE_TYPES {
+                types
+                    .slot(i)
+                    .unwrap()
+                    .store(self.wet.as_ptr() as usize, Ordering::Relaxed);
+            }
+            for i in [17, 18] {
+                self.records[(i * TYPE_STRIDE + TYPE_KIND) / 8]
+                    .store(self.kind.as_ptr() as usize, Ordering::Relaxed);
+                types
+                    .slot(i)
+                    .unwrap()
+                    .store(self.dry.as_ptr() as usize, Ordering::Relaxed);
+            }
+            types
         }
 
-        fn set_kind(&mut self, i: usize, hash: u32) {
-            let k: Box<u32> = Box::new(hash);
-            let p = &*k as *const u32 as usize;
-            self.kinds.push(k);
-            let rec = self.rec(i);
-            unsafe { ((rec + TYPE_KIND) as *mut usize).write_unaligned(p) };
-        }
-
-        fn set_preset(&mut self, i: usize, slot: usize) {
-            let rec = self.rec(i);
-            unsafe { ((rec + TYPE_PRESET) as *mut usize).write_unaligned(slot) };
-        }
-
-        fn preset_of(&self, i: usize) -> usize {
-            let rec = self.rec(i);
-            unsafe { ((rec + TYPE_PRESET) as *const usize).read_unaligned() }
+        fn intensity(&self) -> f32 {
+            f32::from_bits(self.fx.load(Ordering::Relaxed))
         }
     }
 
     #[test]
-    fn dry_rainy_kinds_get_their_kind_preset() {
-        let mut t = Table::new(24);
-        // A shower type and a thunderstorm type, both with dry presets.
-        t.set_kind(19, 0xe726_79d5); // shower
-        t.set_preset(19, preset(0.0));
-        t.set_kind(20, 0x7c1c_4a13); // thunderstorm
-        t.set_preset(20, preset(0.0));
-        // A rainy kind that already rains must be left alone.
-        t.set_kind(18, 0x54a6_9840); // rain
-        let own = preset(0.5);
-        t.set_preset(18, own);
-
-        assert_eq!(unsafe { repair_table(t.count, t.buf.as_ptr() as usize) }, 2);
-        assert_eq!(t.preset_of(19), t.preset_of(12), "shower -> shower preset");
-        assert_eq!(t.preset_of(20), t.preset_of(10), "thunderstorm -> its preset");
-        assert_eq!(t.preset_of(18), own, "already-raining kind untouched");
+    fn exact_build_and_checked_addresses_only() {
+        let w = supported(IMAGE).unwrap();
+        assert!(supported(&IMAGE[1..]).is_none());
+        assert!(!valid_image(usize::MAX - 1, usize::MAX, &w));
+        assert!(!valid_image(0x10000, 32, &w));
+        for addr in [0, 1, 0x10000 - 8, usize::MAX - 7, usize::MAX] {
+            assert!(Types::checked(addr, 19).is_none());
+        }
+        let world = World::new();
+        let types = world.init();
+        assert!(Types::checked(types.table, MAX_TYPES + 1).is_none());
+        assert!(Types::checked(types.table, 17).is_none());
+        assert!(Types::checked(types.table + 1, 19).is_none());
+        assert!(types.record(usize::MAX).is_none());
+        assert!(types.record(19).is_none());
+        assert!(preset_rain(usize::MAX - 3).is_none());
     }
 
     #[test]
-    fn a_base_preset_that_does_not_rain_is_refused() {
-        let mut t = Table::new(20);
-        t.set_kind(19, 0xe726_79d5); // shower
-        let dry = preset(0.0);
-        t.set_preset(19, dry);
-        t.set_preset(12, preset(0.0)); // the shower base preset is dry too
+    fn shower_precipitation_tags_pick_a_matching_base_and_amount() {
+        // 100_rain: base RAIN (Rain 0.6) and intensity 1.0.
+        assert_eq!(rainy_base_for(0xE726_79D5, Some(0x2045_4440)), Some(8));
+        // 60/80_rain and 100/60./20._HeavyRain map to RAIN or THUNDERSTORM.
+        assert_eq!(rainy_base_for(0xE726_79D5, Some(0x7534_96AE)), Some(8));
+        assert_eq!(rainy_base_for(0xE726_79D5, Some(0x341E_67D4)), Some(8));
+        assert_eq!(rainy_base_for(0xE726_79D5, Some(0x60CE_51BB)), Some(10));
+        assert_eq!(rainy_base_for(0xE726_79D5, Some(0xF10E_1333)), Some(10));
+        // 40_rain -> DRIZZLE (0.4); 20_rain stays SHOWER (0.2).
+        assert_eq!(rainy_base_for(0xE726_79D5, Some(0xDAB7_C79C)), Some(7));
+        assert_eq!(rainy_base_for(0xE726_79D5, Some(0x2F81_3006)), Some(12));
+        assert_eq!(precipitation_intensity(0x2045_4440), Some(1.0));
+        assert_eq!(precipitation_intensity(0x03AB_85B6), Some(0.0));
+        assert_eq!(precipitation_intensity(0), None);
+    }
 
-        assert_eq!(unsafe { repair_table(t.count, t.buf.as_ptr() as usize) }, -1);
-        assert_eq!(t.preset_of(19), dry, "nothing written");
+    #[test]
+    fn wet_patch_syncs_base_atmosphere_and_restores_the_types_own() {
+        let world = World::new();
+        let types = world.init();
+        let own = 0x11b4_94d3u32; // joaat("w_mod_atmos_hipr")
+        let base = 0x0000_0042u32;
+        types.atmosphere_slot(17).unwrap().store(own, Ordering::Relaxed);
+        types.atmosphere_slot(8).unwrap().store(base, Ordering::Relaxed);
+        let mut state = State::default();
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(types.preset(17), types.preset(8));
+        assert_eq!(types.atmosphere_slot(17).unwrap().load(Ordering::Relaxed), base);
+        state.update(Some(types), None, &world.fx);
+        assert_eq!(types.atmosphere_slot(17).unwrap().load(Ordering::Relaxed), own);
+        // A wet type that already has no atmosphere override needs no atmosphere swap.
+        types.atmosphere_slot(18).unwrap().store(base, Ordering::Relaxed);
+        state.update(
+            Some(types),
+            Some(Blend { prev: 18, next: -1, interp: 0.0 }),
+            &world.fx,
+        );
+        assert_eq!(types.atmosphere_slot(18).unwrap().load(Ordering::Relaxed), base);
+        state.update(Some(types), None, &world.fx);
+        assert_eq!(types.atmosphere_slot(18).unwrap().load(Ordering::Relaxed), base);
+    }
+
+    #[test]
+    fn wet_blend_releases_both_presets_and_fx_on_dry_or_disable() {
+        let world = World::new();
+        let types = world.init();
+        let mut state = State::default();
+        for stop in [Some(DRY), None] {
+            state.update(
+                Some(types),
+                Some(Blend {
+                    next: 0,
+                    interp: 0.5,
+                    ..WET
+                }),
+                &world.fx,
+            );
+            assert_eq!(world.intensity(), 0.375);
+            assert_eq!(types.preset(17), types.preset(8));
+            assert_eq!(types.preset(18), Some(world.dry.as_ptr() as usize));
+            state.update(Some(types), Some(Blend { next: 18, ..WET }), &world.fx);
+            assert_eq!(types.preset(18), types.preset(8));
+            assert_eq!(world.intensity(), 0.75);
+            state.update(Some(types), stop, &world.fx);
+            for index in [17, 18] {
+                assert_eq!(types.preset(index), Some(world.dry.as_ptr() as usize));
+            }
+            assert_eq!(world.intensity(), -1.0);
+        }
+    }
+
+    #[test]
+    fn load_rechecks_rebuilt_records_and_never_restores_into_another_table() {
+        let a = World::new();
+        let b = World::new();
+        let mut state = State::default();
+        let first = a.init();
+        state.update(Some(first), Some(WET), &a.fx);
+        a.init();
+        state.update(Some(first), Some(WET), &a.fx);
+        assert_eq!(first.preset(17), first.preset(8));
+        let second = b.init();
+        state.update(Some(second), Some(WET), &a.fx);
+        assert_eq!(second.preset(17), second.preset(8));
+        state.update(Some(second), None, &a.fx);
+        assert_eq!(second.preset(17), Some(b.dry.as_ptr() as usize));
+        assert_eq!(first.preset(17), first.preset(8));
+        assert_eq!(a.intensity(), -1.0);
+        state.update(Some(second), Some(WET), &a.fx);
+        state.update(None, None, &a.fx);
+        assert_eq!(a.intensity(), -1.0);
+    }
+
+    #[test]
+    fn shrunk_count_at_same_table_preserves_patch_until_recovery() {
+        let world = World::new();
+        let full = world.init();
+        let mut state = State::default();
+        // Patch index 18 at count = 19.
+        state.update(Some(full), Some(Blend { prev: 18, next: -1, interp: 0.0 }), &world.fx);
+        assert_eq!(full.preset(18), full.preset(8));
+        assert_eq!(world.intensity(), 0.75);
+        // Transiently shrunk count = 18 at the same table address hides index 18.
+        let shrunk = Types::checked(full.table, 18).unwrap();
+        state.update(Some(shrunk), None, &world.fx);
+        assert_eq!(world.intensity(), -1.0);
+        // Count recovers to 19 while disabled/in-mission: index 18 restores cleanly.
+        state.update(Some(full), None, &world.fx);
+        assert_eq!(full.preset(18), Some(world.dry.as_ptr() as usize));
+        assert_eq!(world.intensity(), -1.0);
+    }
+
+    #[test]
+    fn transient_unavailable_table_preserves_patches_until_restore() {
+        let world = World::new();
+        let types = world.init();
+        let mut state = State::default();
+        // valid -> unavailable (None) -> same table -> off
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(types.preset(17), types.preset(8));
+        assert_eq!(world.intensity(), 0.75);
+        state.update(None, Some(WET), &world.fx);
+        assert_eq!(world.intensity(), -1.0);
+        // Same table returns while Rain Fix is now disabled: original preset restores.
+        state.update(Some(types), None, &world.fx);
+        assert_eq!(types.preset(17), Some(world.dry.as_ptr() as usize));
+        assert_eq!(world.intensity(), -1.0);
+    }
+
+    #[test]
+    fn new_game_owned_values_survive_release_and_wet_updates() {
+        let world = World::new();
+        let types = world.init();
+        let mut state = State::default();
+        // Pre-existing external or non-finite FX overrides are never stomped during wet weather.
+        for special in [0.25f32, f32::INFINITY, f32::NAN] {
+            let bits = special.to_bits();
+            world.fx.store(bits, Ordering::Relaxed);
+            state.update(Some(types), Some(WET), &world.fx);
+            assert_eq!(world.fx.load(Ordering::Relaxed), bits);
+            state.update(Some(types), None, &world.fx);
+            assert_eq!(world.fx.load(Ordering::Relaxed), bits);
+        }
+
+        // Once the game clears its override back to -1.0, Rain Fix drives it,
+        // then yields immediately if the game writes a new non-negative value mid-rain.
+        world.fx.store((-1.0f32).to_bits(), Ordering::Relaxed);
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(world.intensity(), 0.75);
+        types.slot(17).unwrap().store(0, Ordering::Relaxed);
+        world.fx.store(0.1f32.to_bits(), Ordering::Relaxed);
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(types.preset(17), types.preset(8));
+        assert_eq!(world.intensity(), 0.1);
+        state.update(Some(types), None, &world.fx);
+        assert_eq!(types.preset(17), Some(0));
+        assert_eq!(world.intensity(), 0.1);
+        // Once the game resets FX back to -1.0, Rain Fix resumes cleanly.
+        world.fx.store((-1.0f32).to_bits(), Ordering::Relaxed);
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(world.intensity(), 0.75);
+        state.update(Some(types), None, &world.fx);
+        assert_eq!(world.intensity(), -1.0);
+        assert_eq!(types.preset(17), Some(0));
+    }
+
+    #[test]
+    fn invalid_or_partial_weather_never_leaves_a_partial_patch() {
+        let world = World::new();
+        let types = world.init();
+        let mut state = State::default();
+        let bad = usize::MAX - 3;
+        for index in [12, 18] {
+            types.slot(index).unwrap().store(bad, Ordering::Relaxed);
+            state.update(Some(types), Some(Blend { next: 18, ..WET }), &world.fx);
+            assert_eq!(types.preset(17), Some(world.dry.as_ptr() as usize));
+            assert_eq!(world.intensity(), -1.0);
+            world.init();
+        }
+        state.update(Some(types), Some(WET), &world.fx);
+        state.update(Some(types), Some(Blend { next: 19, ..WET }), &world.fx);
+        assert_eq!(world.intensity(), -1.0);
+        assert_eq!(types.preset(17), Some(world.dry.as_ptr() as usize));
+        world.wet[6].store(f32::NAN.to_bits(), Ordering::Relaxed);
+        state.update(Some(types), Some(WET), &world.fx);
+        assert_eq!(world.intensity(), -1.0);
+    }
+
+    #[test]
+    fn working_rain_is_left_in_place_and_particle_intensity_is_capped() {
+        let world = World::new();
+        let types = world.init();
+        world.wet[6].store(1.5f32.to_bits(), Ordering::Relaxed);
+        let mut state = State::default();
+        state.update(Some(types), Some(Blend { prev: 8, ..WET }), &world.fx);
+        assert_eq!(state.patches, [None; 2]);
+        assert_eq!(world.intensity(), 1.0);
+        state.update(Some(types), Some(DRY), &world.fx);
+        assert_eq!(world.intensity(), -1.0);
+    }
+
+    #[test]
+    fn mission_and_cutscene_own_weather_while_forced_freeroam_stays_active() {
+        use std::sync::atomic::AtomicU8;
+        let mission = AtomicU8::new(0);
+        let frozen = AtomicU8::new(1);
+        let release_pending = AtomicU8::new(1);
+        let manager = [AtomicU32::new(0), AtomicU32::new(0)];
+        let mgr = AtomicUsize::new(manager.as_ptr() as usize);
+        let force = AtomicU32::new(17);
+        let over = AtomicU32::new(17);
+        let override_type = AtomicU32::new(u32::MAX);
+        let script = AtomicU32::new(17);
+        let globals = WeatherGlobals {
+            on_mission_flag: mission.as_ptr() as usize,
+            freeze_weather: frozen.as_ptr() as usize,
+            release_pending: release_pending.as_ptr() as usize,
+            atmos_preset_mgr_ptr: mgr.as_ptr() as usize,
+            force_type_idx: force.as_ptr() as usize,
+            over_type_idx: over.as_ptr() as usize,
+            override_type_idx: override_type.as_ptr() as usize,
+            script_trans_prev: script.as_ptr() as usize,
+            script_trans_next: script.as_ptr() as usize,
+            ..supported(IMAGE).unwrap().globals
+        };
+        let site = Site {
+            base: 0,
+            globals,
+            default_on: false,
+        };
+        // Trainer/player forced weather + freeze in free roam must NOT disable Rain Fix.
+        assert!(!site.mission_or_cutscene());
+        assert_eq!(
+            site.active_blend(),
+            Blend {
+                prev: 17,
+                next: -1,
+                interp: 0.0,
+            }
+        );
+        // Override takes precedence over force.
+        override_type.store(18, Ordering::Relaxed);
+        assert_eq!(
+            site.active_blend(),
+            Blend {
+                prev: 18,
+                next: -1,
+                interp: 0.0,
+            }
+        );
+        // End-to-end: forced regional wet type gets patched and drives FX override.
+        let world = World::new();
+        let types = world.init();
+        let mut state = State::default();
+        state.update(Some(types), Some(site.active_blend()), &world.fx);
+        assert_eq!(types.preset(18), types.preset(8));
+        assert_eq!(world.intensity(), 0.75);
+
+        // Mission flag and cutscene atmosphere manager DO yield ownership.
+        mission.store(1, Ordering::Relaxed);
+        assert!(site.mission_or_cutscene());
+        mission.store(0, Ordering::Relaxed);
+        assert!(!site.mission_or_cutscene());
+
+        manager[1].store(1, Ordering::Relaxed);
+        assert!(site.mission_or_cutscene());
+        manager[1].store(0, Ordering::Relaxed);
+        assert!(!site.mission_or_cutscene());
+
+        mgr.store(usize::MAX - 3, Ordering::Relaxed);
+        assert!(site.mission_or_cutscene());
+    }
+
+    #[test]
+    fn shrink_and_blend_change_with_two_owned_patches_restores_in_bounds_slot() {
+        let world = World::new();
+        let types = world.init();
+        let mut state = State::default();
+        let orig_17 = types.preset(17);
+        let orig_18 = types.preset(18);
+        assert_ne!(orig_17, types.preset(8));
+        assert_ne!(orig_18, types.preset(8));
+
+        // Acquire two owned patches simultaneously: index 17 and index 18.
+        state.update(
+            Some(types),
+            Some(Blend { prev: 17, next: 18, interp: 0.5 }),
+            &world.fx,
+        );
+        assert_eq!(types.preset(17), types.preset(8));
+        assert_eq!(types.preset(18), types.preset(8));
+
+        // Same tick: table shrinks to hide index 18 while blend changes to keep
+        // only index 17 wanted. Index 17 must be restored before bailing out,
+        // and index 18 must remain tracked until the count recovers.
+        let shrunk = Types { count: 18, ..types };
+        state.update(
+            Some(shrunk),
+            Some(Blend { prev: 17, next: -1, interp: 0.0 }),
+            &world.fx,
+        );
+        assert_eq!(types.preset(17), orig_17);
+        assert_eq!(types.preset(18), types.preset(8));
+        assert_eq!(world.intensity(), -1.0);
+
+        // Once count recovers and weather clears, index 18 is restored too.
+        state.update(
+            Some(types),
+            Some(Blend { prev: 0, next: -1, interp: 0.0 }),
+            &world.fx,
+        );
+        assert_eq!(types.preset(17), orig_17);
+        assert_eq!(types.preset(18), orig_18);
+    }
+
+    #[test]
+    fn all_region_probes_use_the_counted_call_site() {
+        let calls = include_str!("rain.rs")
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("fn VirtualQuery"))
+            .map(|line| line.matches(concat!("VirtualQuery", "(")).count())
+            .sum::<usize>();
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn weather_ticks_probe_only_on_warmup_and_root_changes() {
+        let world = World::new();
+        let replacement = World::new();
+        let table = world.init().table;
+        let other_table = replacement.init().table;
+        let managers = [const { [const { AtomicU32::new(0) }; 2] }; 2];
+        let mgr = managers[0].as_ptr() as usize;
+        let other_mgr = managers[1].as_ptr() as usize;
+        let mut state = State::default();
+
+        // Back just the span between the first and last fixed RVAs. Keep the
+        // installed SITE and process-wide settings untouched during tests.
+        let mut image = vec![0u64; (INTERP - RAIN_FX_OVERRIDE) / 8 + 1];
+        let site = Site {
+            base: image.as_mut_ptr() as usize - RAIN_FX_OVERRIDE,
+            globals: WeatherGlobals {
+                on_mission_flag: RAIN_FX_OVERRIDE + 4,
+                atmos_preset_mgr_ptr: RAIN_FX_OVERRIDE + 8,
+                force_type_idx: RAIN_FX_OVERRIDE + 16,
+                override_type_idx: RAIN_FX_OVERRIDE + 20,
+                ..supported(IMAGE).unwrap().globals
+            },
+            default_on: true,
+        };
+        // SAFETY: aligned, disjoint fields in image. Both tables and managers
+        // remain live on this thread through the last tick.
+        let field = |rva| unsafe { AtomicU32::from_ptr((site.base + rva) as *mut u32) };
+        field(WEATHER_TYPE_COUNT).store(19, Ordering::Relaxed);
+        field(site.globals.force_type_idx).store(u32::MAX, Ordering::Relaxed);
+        field(site.globals.override_type_idx).store(u32::MAX, Ordering::Relaxed);
+        field(RAIN_FX_OVERRIDE).store((-1.0f32).to_bits(), Ordering::Relaxed);
+        let mut run = |table: usize, manager: usize, prev: u32, next: u32, interp: f32, expected: f32| {
+            field(PREV_TYPE_IDX).store(prev, Ordering::Relaxed);
+            field(NEXT_TYPE_IDX).store(next, Ordering::Relaxed);
+            field(INTERP).store(interp.to_bits(), Ordering::Relaxed);
+            REGION_PROBES.set(0);
+            unsafe {
+                ((site.base + WEATHER_TYPES_PTR) as *mut usize).write(table);
+                ((site.base + site.globals.atmos_preset_mgr_ptr) as *mut usize).write(manager);
+                tick_at(&site, &mut state, true);
+            }
+            assert_eq!(field(RAIN_FX_OVERRIDE).load(Ordering::Relaxed), expected.to_bits());
+            REGION_PROBES.get()
+        };
+        assert!(run(table, mgr, 17, 18, 0.5, 0.75) > 0);
+        for _ in 0..32 {
+            assert_eq!(run(table, mgr, 17, 18, 0.25, 0.75), 0);
+            assert_eq!(run(table, mgr, 18, 0, 0.5, 0.375), 0);
+            assert_eq!(run(table, mgr, 0, u32::MAX, 0.0, -1.0), 0);
+            assert_eq!(run(table, mgr, 0, 17, 0.75, 0.5625), 0);
+        }
+        // Changing either root independently must invalidate even when the
+        // new address lies inside an already cached region.
+        for (table, manager) in [(other_table, mgr), (other_table, other_mgr), (other_table, 0), (other_table, mgr)] {
+            assert!(run(table, manager, 17, 18, 0.5, 0.75) > 0);
+            assert_eq!(run(table, manager, 17, 18, 0.5, 0.75), 0);
+        }
+        assert!(run(0, mgr, 17, 18, 0.5, -1.0) > 0);
+        assert_eq!(run(0, 0, 17, 18, 0.5, -1.0), 0);
+        assert!(run(other_table, mgr, 17, 18, 0.5, 0.75) > 0);
+        assert_eq!(run(other_table, mgr, 17, 18, 0.5, 0.75), 0);
+
+        // Keep both roots warm while ownership changes and patches are restored.
+        let tick = |state: &mut State, enabled| {
+            REGION_PROBES.set(0);
+            // SAFETY: same live image, table and manager as above.
+            unsafe { tick_at(&site, state, enabled) };
+            assert_eq!(REGION_PROBES.get(), 0);
+        };
+        for owner in [field(site.globals.on_mission_flag), &managers[0][1]] {
+            assert!(state.patches.iter().any(Option::is_some));
+            owner.store(1, Ordering::Relaxed);
+            for _ in 0..8 {
+                tick(&mut state, true);
+                assert_eq!(state.patches, [None; 2]);
+                assert!(state.fx.is_none());
+            }
+            owner.store(0, Ordering::Relaxed);
+            tick(&mut state, true);
+        }
+
+        // A temporarily hidden slot prevents the disabled fast path from
+        // skipping the tick. Keep retrying, then restore it on count recovery.
+        field(WEATHER_TYPE_COUNT).store(18, Ordering::Relaxed);
+        for _ in 0..8 {
+            tick(&mut state, false);
+            assert!(state.patches.iter().flatten().any(|p| p.index == 18));
+            assert!(state.fx.is_none());
+        }
+        field(WEATHER_TYPE_COUNT).store(19, Ordering::Relaxed);
+        tick(&mut state, false);
+        assert_eq!(state.patches, [None; 2]);
+    }
+
+    #[test]
+    fn mapped_cache_rechecks_permissions_and_cleared_regions() {
+        let world = World::new();
+        let types = world.init();
+        REGION_PROBES.set(0);
+        // Read-only cached region must not satisfy a write=true request without probing.
+        let mut cache = MappedCache::new();
+        cache.record(MappedRegion {
+            base: types.table,
+            end: types.table + 0x1000,
+            writable: false,
+        });
+        assert!(cache.check(types.table, 8, false));
+        assert_eq!(REGION_PROBES.get(), 0);
+        assert!(cache.check(types.table, 8, true));
+        assert_eq!(REGION_PROBES.get(), 1);
+
+        // Invalid/unmapped addresses are never cached.
+        assert!(!cache.check(0, 4, false));
+        assert!(!cache.check(usize::MAX - 3, 4, false));
+
+        // Clearing forces a fresh probe.
+        let before_clear = REGION_PROBES.get();
+        cache.clear();
+        assert!(cache.check(types.table, 8, true));
+        assert_eq!(REGION_PROBES.get(), before_clear + 1);
     }
 }

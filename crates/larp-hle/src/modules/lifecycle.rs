@@ -483,6 +483,8 @@ pub fn wait_for_previous() {
 }
 
 fn end() {
+    // Game saves handed in and still being written are written first (LARP_ASYNC_SAVES).
+    super::xgamesave::written();
     // Release any stiff DualSense triggers and stop pad rumble before terminating.
     super::gameinput::shutdown();
     // Compiled host pipelines kept for the next run.

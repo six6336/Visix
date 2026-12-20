@@ -881,6 +881,9 @@ namespace Visix
             AddLink(Say.S("link.shortcut"), delegate { Shortcut(); });
             AddLink(Say.S("link.folder"), delegate { Open(Paths.Root); });
             AddLink(Say.S("link.help"), delegate { Open(Path.Combine(Paths.Root, Say.S("readme"))); });
+            // The maker's mark, small in the bottom right corner.
+            Controls.Add(new Label { Text = "made by six#0189 on Fluxer", ForeColor = Theme.Wait, Font = new Font("Segoe UI", 7.5f),
+                TextAlign = ContentAlignment.MiddleRight, Bounds = new Rectangle(S(400), S(574), S(272), S(15)) });
 
             LoadChoices();
             string saved = File.Exists(Paths.GameDirFile) ? File.ReadAllText(Paths.GameDirFile).Trim().Trim('"') : "";

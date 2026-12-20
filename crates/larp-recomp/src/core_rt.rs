@@ -1,15 +1,15 @@
-//! Clean-room Rust surgical recompilation of RAGE's hottest core runtime
-//! helpers (`game_scarlett_master.exe` 1.0.2.1):
+//! Clean-room Rust surgical recompilation of the guest engine's hottest core runtime
+//! helpers (target title 1.0.2.1):
 //!
-//! - `RAGE_SetTlsBitsetPlaneFlags` (`+0x12ec180`, 3,423 xrefs): collapses 4
-//!   nested calls + duplicated `RAGE_GetArrayElementPtr` into 1 leaf.
-//! - `RAGE_PushAndCopyFivePlaneBitset` (`+0x1c86590`, 2,075 xrefs): collapses
+//! - `Title_SetTlsBitsetPlaneFlags` (`+0x12ec180`, 3,423 xrefs): collapses 4
+//!   nested calls + duplicated `Title_GetArrayElementPtr` into 1 leaf.
+//! - `Title_PushAndCopyFivePlaneBitset` (`+0x1c86590`, 2,075 xrefs): collapses
 //!   5 redundant array lookups + `VZEROUPPER` calls into 1 lookup + 5 384B copies.
-//! - `RAGE_ClearFivePlaneBitsetArray` (`+0x1c864b0`, 1,299 xrefs): collapses
+//! - `Title_ClearFivePlaneBitsetArray` (`+0x1c864b0`, 1,299 xrefs): collapses
 //!   5 array lookups + 5 `memset(0x180)` calls into 1 `write_bytes(0x780)`.
-//! - `RAGE_SetTlsSecondaryBitsetFlags` (`+0x12ec470`, 865 xrefs): inlines
+//! - `Title_SetTlsSecondaryBitsetFlags` (`+0x12ec470`, 865 xrefs): inlines
 //!   `tls[+0x128]` load + 6 bitmask updates directly.
-//! - `RAGE_CopyCStringBounded` (`+0x4dac8f0`, 506 xrefs): hoists `*src_ptr`
+//! - `Title_CopyCStringBounded` (`+0x4dac8f0`, 506 xrefs): hoists `*src_ptr`
 //!   load and null check outside the per-byte copy loop.
 //! - `PED_FindActiveTaskInTree` (`+0x4f3ea40`, 1,633 xrefs) &
 //!   `AI_SearchTaskTreeDfsByType` (`+0x4f3eaa0`): inlines active-task bitset
@@ -17,10 +17,10 @@
 //! - `ANIM_CheckClipStateActiveDispatch` (`+0x4f97ea0`, 860 xrefs) &
 //!   `ANIM_CheckClipStateActiveBase` (`+0x4f97ff0`, 638 xrefs): devirtualizes
 //!   base clip checks and eliminates duplicate `vtable[+0x28]`/`[+0x20]` call.
-//! - `RAGE_UnlinkPoolListNode` (`+0x50cb0e0`, 3,633 xrefs) &
-//!   `RAGE_AddWeakRefNodeToObject` (`+0x50caf90`, 838 xrefs): eliminates 64-bit
-//!   hardware `DIV` (`(idx * stride) / stride == idx`), calls Rust CS lock/unlock
-//!   directly, and adds `spin_loop()` on ABA CAS loops.
+//! - `Title_UnlinkPoolListNode` (`+0x50cb0e0`, 3,633 xrefs) &
+//!   `Title_AddWeakRefNodeToObject` (`+0x50caf90`, 838 xrefs): eliminates 64-bit
+//!   hardware `DIV` (`(idx * stride) / stride == idx`), uses the title's lock
+//!   entry, and adds `spin_loop()` on ABA CAS loops.
 
 use std::sync::atomic::{
     AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
@@ -120,7 +120,7 @@ pub(crate) const ADD_WEAK_REF_NODE_TO_OBJECT_PROLOGUE: &[u8] = &[
 
 #[inline(always)]
 unsafe fn tls_bitset_ctx() -> *mut u8 {
-    // SAFETY: verified against `RAGE_GetTlsBitsetStackContext` (`+0x12ec210`).
+    // SAFETY: verified against `Title_GetTlsBitsetStackContext` (`+0x12ec210`).
     unsafe {
         let tls = super::sync::current_title_tls_block();
         (tls.add(TLS_BITSET_CTX_OFFSET) as *const *mut u8).read()
@@ -129,7 +129,7 @@ unsafe fn tls_bitset_ctx() -> *mut u8 {
 
 #[inline(always)]
 unsafe fn top_bitset_frame(ctx: *mut u8) -> *mut u8 {
-    // SAFETY: verified against `RAGE_GetTopBitsetStackFrame` (`+0x12ec1f0`).
+    // SAFETY: verified against `Title_GetTopBitsetStackFrame` (`+0x12ec1f0`).
     unsafe {
         let cnt = (ctx.add(0x3c) as *const u32).read().wrapping_sub(1);
         let arr = (ctx.add(0x40) as *const *const *mut u8).read();
@@ -139,7 +139,7 @@ unsafe fn top_bitset_frame(ctx: *mut u8) -> *mut u8 {
 
 #[inline(always)]
 unsafe fn frame_bitset_element(frame: *mut u8) -> *mut u8 {
-    // SAFETY: verified against `RAGE_GetArrayElementPtr` (`+0x4f2e340`).
+    // SAFETY: verified against `Title_GetArrayElementPtr` (`+0x4f2e340`).
     unsafe {
         let outer = (frame.add(0x80) as *const *const u8).read();
         let idx = (frame.add(0x88) as *const u32).read();
@@ -188,7 +188,7 @@ unsafe fn update_five_plane_bitset_mask(
     }
 }
 
-/// Replacement for `RAGE_SetTlsBitsetPlaneFlags` (`+0x12ec180`, 3,423 xrefs).
+/// Replacement for `Title_SetTlsBitsetPlaneFlags` (`+0x12ec180`, 3,423 xrefs).
 pub extern "win64" fn recomp_set_tls_bitset_plane_flags(bit_idx: i16, flag_a: u8, flag_b: u8) {
     let base = IMAGE_BASE.load(Relaxed);
     // SAFETY: verified against `+0x12ec180` + `+0x12ec1f0` + `+0x12ec210` + `+0x4f2e340` + `+0x12ec230`.
@@ -206,7 +206,7 @@ type PushBitsetFrameFn = unsafe extern "win64" fn(*mut u8, *const [u8; 32], u32)
 type EngineAllocFn = unsafe extern "win64" fn(u32, u32) -> *mut usize;
 type EngineFreeFn = unsafe extern "win64" fn(*mut usize);
 
-/// Replacement for `RAGE_PushAndCopyFivePlaneBitset` (`+0x1c86590`, 2,075 xrefs).
+/// Replacement for `Title_PushAndCopyFivePlaneBitset` (`+0x1c86590`, 2,075 xrefs).
 pub extern "win64" fn recomp_push_and_copy_five_plane_bitset(
     desc: *const [u8; 32],
     arg2: u32,
@@ -260,7 +260,7 @@ pub extern "win64" fn recomp_push_and_copy_five_plane_bitset(
     }
 }
 
-/// Replacement for `RAGE_ClearFivePlaneBitsetArray` (`+0x1c864b0`, 1,299 xrefs).
+/// Replacement for `Title_ClearFivePlaneBitsetArray` (`+0x1c864b0`, 1,299 xrefs).
 pub extern "win64" fn recomp_clear_five_plane_bitset_array() {
     // SAFETY: verified against `+0x1c864b0` (5 contiguous 0x180-byte planes = 0x780 bytes).
     unsafe {
@@ -271,7 +271,7 @@ pub extern "win64" fn recomp_clear_five_plane_bitset_array() {
     }
 }
 
-/// Replacement for `RAGE_SetTlsSecondaryBitsetFlags` (`+0x12ec470`, 865 xrefs).
+/// Replacement for `Title_SetTlsSecondaryBitsetFlags` (`+0x12ec470`, 865 xrefs).
 pub extern "win64" fn recomp_set_tls_secondary_bitset_flags(bit_idx: u16) {
     // SAFETY: verified instruction-by-instruction against `+0x12ec470` + `+0x12ec490`.
     unsafe {
@@ -300,7 +300,7 @@ pub extern "win64" fn recomp_set_tls_secondary_bitset_flags(bit_idx: u16) {
 // ---------------------------------------------------------------------------
 // 2. Bounded C-string copy (`+0x4dac8f0`).
 
-/// Replacement for `RAGE_CopyCStringBounded` (`+0x4dac8f0`, 506 xrefs):
+/// Replacement for `Title_CopyCStringBounded` (`+0x4dac8f0`, 506 xrefs):
 /// hoists `*src_ptr` dereference and null check outside the byte copy loop.
 pub extern "win64" fn recomp_copy_cstring_bounded(
     dst: *mut u8,
@@ -520,15 +520,15 @@ unsafe fn pool_slot_if_used(storage: *mut u8, stride: u32, bitmap: *const u8, id
     }
 }
 
-/// Replacement for `RAGE_UnlinkPoolListNode` (`+0x50cb0e0`, 3,633 xrefs):
-/// eliminates 64-bit hardware `DIV`, calls Rust CS lock/unlock directly, and
+/// Replacement for `Title_UnlinkPoolListNode` (`+0x50cb0e0`, 3,633 xrefs):
+/// eliminates 64-bit hardware `DIV`, follows the title's lock entry, and
 /// adds `spin_loop()` on the ABA freelist CAS.
 pub extern "win64" fn recomp_unlink_pool_list_node(obj: *mut u8, target: usize) {
     let base = IMAGE_BASE.load(Relaxed);
     let cs = (base + WEAK_REF_CS_RVA) as *mut u8;
     // SAFETY: verified instruction-by-instruction against `+0x50cb0e0`.
     unsafe {
-        super::sync::recomp_critical_section_lock(cs);
+        super::sync::title_critical_section_lock(base, cs);
         let mut idx = (obj.add(0x8) as *const u16).read();
         if idx != 0xffff {
             let pool = ((base + WEAK_REF_POOL_PTR_RVA) as *const *mut u8).read();
@@ -591,15 +591,15 @@ pub extern "win64" fn recomp_unlink_pool_list_node(obj: *mut u8, target: usize) 
     }
 }
 
-/// Replacement for `RAGE_AddWeakRefNodeToObject` (`+0x50caf90`, 838 xrefs):
-/// eliminates 64-bit hardware `DIV`, calls Rust CS lock/unlock directly, and
+/// Replacement for `Title_AddWeakRefNodeToObject` (`+0x50caf90`, 838 xrefs):
+/// eliminates 64-bit hardware `DIV`, follows the title's lock entry, and
 /// adds `spin_loop()` on the ABA freelist CAS.
 pub extern "win64" fn recomp_add_weak_ref_node_to_object(obj: *mut u8, target: usize) -> u32 {
     let base = IMAGE_BASE.load(Relaxed);
     let cs = (base + WEAK_REF_CS_RVA) as *mut u8;
     // SAFETY: verified instruction-by-instruction against `+0x50caf90`.
     unsafe {
-        super::sync::recomp_critical_section_lock(cs);
+        super::sync::title_critical_section_lock(base, cs);
         let pool = ((base + WEAK_REF_POOL_PTR_RVA) as *const *mut u8).read();
         let free_atom = &*(pool.add(0x20) as *const AtomicU64);
         let mut old = free_atom.load(Relaxed);
@@ -665,31 +665,31 @@ pub(crate) unsafe fn apply(base: usize, size: usize, pool: &mut super::DetourPoo
 
     let targets = [
         FunctionTarget {
-            name: "RAGE_SetTlsBitsetPlaneFlags",
+            name: "Title_SetTlsBitsetPlaneFlags",
             offset: SET_TLS_BITSET_PLANE_FLAGS_RVA,
             prologue: SET_TLS_BITSET_PLANE_FLAGS_PROLOGUE,
             replacement: recomp_set_tls_bitset_plane_flags as *const () as usize,
         },
         FunctionTarget {
-            name: "RAGE_PushAndCopyFivePlaneBitset",
+            name: "Title_PushAndCopyFivePlaneBitset",
             offset: PUSH_AND_COPY_FIVE_PLANE_BITSET_RVA,
             prologue: PUSH_AND_COPY_FIVE_PLANE_BITSET_PROLOGUE,
             replacement: recomp_push_and_copy_five_plane_bitset as *const () as usize,
         },
         FunctionTarget {
-            name: "RAGE_ClearFivePlaneBitsetArray",
+            name: "Title_ClearFivePlaneBitsetArray",
             offset: CLEAR_FIVE_PLANE_BITSET_ARRAY_RVA,
             prologue: CLEAR_FIVE_PLANE_BITSET_ARRAY_PROLOGUE,
             replacement: recomp_clear_five_plane_bitset_array as *const () as usize,
         },
         FunctionTarget {
-            name: "RAGE_SetTlsSecondaryBitsetFlags",
+            name: "Title_SetTlsSecondaryBitsetFlags",
             offset: SET_TLS_SECONDARY_BITSET_FLAGS_RVA,
             prologue: SET_TLS_SECONDARY_BITSET_FLAGS_PROLOGUE,
             replacement: recomp_set_tls_secondary_bitset_flags as *const () as usize,
         },
         FunctionTarget {
-            name: "RAGE_CopyCStringBounded",
+            name: "Title_CopyCStringBounded",
             offset: COPY_CSTRING_BOUNDED_RVA,
             prologue: COPY_CSTRING_BOUNDED_PROLOGUE,
             replacement: recomp_copy_cstring_bounded as *const () as usize,
@@ -719,13 +719,13 @@ pub(crate) unsafe fn apply(base: usize, size: usize, pool: &mut super::DetourPoo
             replacement: recomp_anim_check_clip_active_base as *const () as usize,
         },
         FunctionTarget {
-            name: "RAGE_UnlinkPoolListNode",
+            name: "Title_UnlinkPoolListNode",
             offset: UNLINK_POOL_LIST_NODE_RVA,
             prologue: UNLINK_POOL_LIST_NODE_PROLOGUE,
             replacement: recomp_unlink_pool_list_node as *const () as usize,
         },
         FunctionTarget {
-            name: "RAGE_AddWeakRefNodeToObject",
+            name: "Title_AddWeakRefNodeToObject",
             offset: ADD_WEAK_REF_NODE_TO_OBJECT_RVA,
             prologue: ADD_WEAK_REF_NODE_TO_OBJECT_PROLOGUE,
             replacement: recomp_add_weak_ref_node_to_object as *const () as usize,

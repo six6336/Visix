@@ -54,6 +54,48 @@ fn needs(
     }
 }
 
+/// Whether a texture of unordered access only, which the title's shaders write, keeps what it holds when
+/// the title takes it out of the undefined layout, with discard, into a layout that is only read
+/// (`LARP_DISCARD_READ_KEEP`; on unless `0`). After Bandaid 0.0.4 (GPL-3.0).
+///
+/// The title lets go of a texture its compute passes have just written and takes it back for the pass that
+/// reads it, with discard. A discard can only empty a texture with clear metadata (a render target or
+/// depth); one of unordered access only keeps its memory. Zeros there took the written data away: the
+/// picture smeared at some render sizes. A render target, and a take to be written, are zeroed as before.
+fn read_keep() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_DISCARD_READ_KEEP").map_or(true, |v| v.trim() != "0");
+        tracing::info!(on, "barriers: a shader-written texture keeps its content when taken back to be read with discard (LARP_DISCARD_READ_KEEP)");
+        on
+    })
+}
+
+/// The rule of [`read_keep`] by the entry's layouts and flags and the texture's resource flags.
+fn keeps(layout: [u32; 2], flags: u32, made: u32, written: bool) -> bool {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    };
+    let has = |f: windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAGS| made & f.0 as u32 != 0;
+    layout[0] == LAYOUT_UNDEFINED
+        && flags & BARRIER_FLAG_DISCARD != 0
+        && written
+        && read_only_layout(layout[1])
+        && has(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)
+        && !has(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
+        && !has(D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)
+}
+
+/// The layouts a shader or a copy only reads a texture in (the queues' own of them included).
+fn read_only_layout(layout: u32) -> bool {
+    matches!(layout, 1 | 6 | 7 | 19 | 21 | 22 | 25 | 27 | 28)
+}
+
+pub(super) fn kept_for_read(layout: [u32; 2], flags: u32, copy: &crate::resource::HostTexture) -> bool {
+    layout[0] == LAYOUT_UNDEFINED && keeps(layout, flags, copy.made_flags(), copy.shader_written()) && read_keep()
+}
+
 /// Whether two subresource ranges of one texture may meet.
 fn meet(a: [u32; 6], b: [u32; 6]) -> bool {
     if a[0] == ALL_SUBRESOURCES || b[0] == ALL_SUBRESOURCES {
@@ -343,6 +385,19 @@ mod tests {
         assert_eq!(needs(to(LAYOUT_SHADER_RESOURCE), 1, rt, 28, 4, true), None);
         assert_eq!(needs(to(LAYOUT_SHADER_RESOURCE), 1, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, 41, 1, true), None);
         assert_eq!(needs([LAYOUT_SHADER_RESOURCE, LAYOUT_UNORDERED_ACCESS], 1, uav, 28, 1, true), None);
+    }
+
+    #[test]
+    fn a_texture_the_shaders_wrote_is_kept_when_taken_back_to_be_read() {
+        let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 as u32;
+        let rt = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET.0 as u32;
+        let to = |l: u32| [LAYOUT_UNDEFINED, l];
+        assert!(keeps(to(LAYOUT_SHADER_RESOURCE), 1, uav, true));
+        assert!(!keeps(to(LAYOUT_SHADER_RESOURCE), 1, uav, false));
+        assert!(!keeps(to(LAYOUT_SHADER_RESOURCE), 0, uav, true));
+        assert!(!keeps(to(LAYOUT_UNORDERED_ACCESS), 1, uav, true));
+        assert!(!keeps(to(LAYOUT_SHADER_RESOURCE), 1, uav | rt, true));
+        assert!(!keeps([LAYOUT_SHADER_RESOURCE; 2], 1, uav, true));
     }
 
     #[test]

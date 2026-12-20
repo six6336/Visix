@@ -1,10 +1,10 @@
 //! Clean-room Rust surgical recompilation of the title's Heap 0 / Heap 2
-//! GPU resource memory allocator & deallocator (`game_scarlett_master.exe` 1.0.2.1):
+//! GPU resource memory allocator & deallocator (target title 1.0.2.1):
 //!
 //! - `vic_AllocResourceMemoryFromHeap0or2` (`+0x2474690`, 61 B)
 //! - `vic_FreeResourceMemoryFromHeap0or2` (`+0x1086b0`, 61 B)
 //!
-//! Every RAGE buffer (`vic_CreateBufferPlacedMemory`) and placed texture/resource
+//! Every guest buffer (`vic_CreateBufferPlacedMemory`) and placed texture/resource
 //! (`vic_CreateBufferResourceMemory`) allocated from Heap 0 (Cached, `0xd00000000`)
 //! or Heap 2 (Write-Combined, `0xd49400000`) passes its exact `cpu_access` bits
 //! (`0` = GPU-only, `1` = CPU-write, `2` = CPU-read, `3` = CPU-RW) and `heap_bits`
@@ -13,7 +13,7 @@
 //!
 //! Replacing these two small functions in Rust forwards each allocation's exact
 //! `(address, effective_size, cpu_access, heap_bits)` and free `(address)` directly
-//! into `victory-gpu::recomp_mem`, eliminating guesswork for GPU-only buffers and
+//! into `larp-gpu::recomp_mem`, eliminating guesswork for GPU-only buffers and
 //! non-CPU-read textures.
 
 use std::sync::atomic::{AtomicUsize, Ordering::{Relaxed, Release}};
@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::{Relaxed, Release}};
 use super::{FunctionTarget, RecompStatus, STATS};
 
 // ---------------------------------------------------------------------------
-// Image offsets & verified prologue signatures (game_scarlett_master.exe 1.0.2.1).
+// Image offsets & verified prologue signatures (target title 1.0.2.1).
 
 pub const ALLOC_HEAP0OR2_RVA: usize = 0x247_4690;
 pub const FREE_HEAP0OR2_RVA: usize = 0x10_86b0;
@@ -43,7 +43,7 @@ pub(crate) const FREE_HEAP0OR2_PROLOGUE: &[u8] = &[
     0x89, 0xd6, 0xe8, 0xbd, 0xa7, 0x36, 0x02, 0x84, 0xc0, 0x74, 0x07, 0x48,
 ];
 
-/// Callbacks into `victory-gpu::recomp_mem` passed from `apps/victory`.
+/// Callbacks into `larp-gpu::recomp_mem` passed from `apps/larp`.
 #[derive(Clone, Copy, Default)]
 pub struct Callbacks {
     /// `extern "system" fn(addr: u64, len: u64, cpu_access: u8, heap_bits: u8)`
@@ -89,7 +89,7 @@ unsafe extern "win64" fn recomp_alloc_heap0or2(
     let (eff_size, eff_align) = effective_size_align(cpu_access, size, align);
     let base = IMAGE_BASE.load(Relaxed);
     // SAFETY: `IMAGE_BASE` is published before detours are installed; targets
-    // verified against `game_scarlett_master.exe` 1.0.2.1.
+    // verified against target title 1.0.2.1.
     let ptr = unsafe {
         let alloc_fn: HeapAllocFn = if heap_bits <= 1 {
             std::mem::transmute::<usize, HeapAllocFn>(base + ALLOC_HEAP2_WC_RVA)
@@ -102,7 +102,7 @@ unsafe extern "win64" fn recomp_alloc_heap0or2(
         STATS.mem_allocs.fetch_add(1, Relaxed);
         let cb = ON_ALLOC_CB.load(Relaxed);
         if cb != 0 {
-            // SAFETY: registered by `apps/victory` as `OnAllocFn` living for `'static`.
+            // SAFETY: registered by `apps/larp` as `OnAllocFn` living for `'static`.
             unsafe {
                 let on_alloc: OnAllocFn = std::mem::transmute(cb);
                 on_alloc(ptr as u64, eff_size, (cpu_access & 3) as u8, heap_bits);

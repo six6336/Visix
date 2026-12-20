@@ -1,13 +1,11 @@
 //! Surgical recompilation of hot title functions in native Rust
-//! (`VICTORY_RECOMP=1|2`, or per-subsystem `VICTORY_RECOMP_TABLES=1`,
-//! `VICTORY_RECOMP_RING=1`, `VICTORY_RECOMP_READBACK=1|2`,
-//! `VICTORY_RECOMP_SYNC=1`, `VICTORY_RECOMP_RENDER=1`,
-//! `VICTORY_RECOMP_LOOKUP=1`; off by default).
+//! (`LARP_RECOMP=1|2`, a module list such as `LARP_RECOMP=lookup,spatial`,
+//! or per-subsystem overrides such as `LARP_RECOMP_SYNC=1`). Off by default.
 //!
 //! Instead of lifting the entire x86-64 PE image to C/IR (the binary is already
 //! native x86-64), this module replaces selected hot graphics/allocator/sync
 //! functions whole with clean-room Rust implementations compiled into
-//! `victory-loader`, wired directly into `victory-gpu`'s tracking structures:
+//! `larp-loader`, wired directly into `larp-gpu`'s tracking structures:
 //!
 //! - [`tables`] (5 functions): replaces `vic_FillGraphicsDescriptorTable`
 //!   (`+0x4d9efd0`), `vic_FillComputeDescriptorTable` (`+0x4eec8e0`), and the
@@ -21,7 +19,7 @@
 //!   (`+0x2474690`) and `vic_FreeResourceMemoryFromHeap0or2` (`+0x1086b0`),
 //!   forwarding exact per-allocation `cpu_access` flags (`0` = GPU-only,
 //!   `1` = CPU-write, `2` = CPU-read, `3` = CPU-RW) into
-//!   `victory-gpu::recomp_mem`.
+//!   `larp-gpu::recomp_mem`.
 //! - [`sync`] (4 functions): replaces `vic_CriticalSectionLock` (`+0x4b40`),
 //!   `vic_MpmcPriorityPop` (`+0x4d9d9f0`), `vic_MarkStreamingBit`
 //!   (`+0x4d9ed60`), and `vic_MarkStreamingBitRaw` (`+0x4d9edf0`).
@@ -58,6 +56,8 @@ pub mod stream_gc;
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub mod sync;
 pub mod tables;
+#[cfg(windows)]
+pub mod tupdate;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -97,7 +97,7 @@ pub struct Config {
     pub lod: bool,
     /// Replace SIMD spatial culling kernels (`spatial` module).
     pub spatial: bool,
-    /// Replace core RAGE runtime helpers (`core_rt` module: 5-plane bitsets, task tree, anim clips, weak-ref pool).
+    /// Replace core guest runtime helpers (`core_rt` module: 5-plane bitsets, task tree, anim clips, weak-ref pool).
     pub core_rt: bool,
     /// Replace hot job dependency ring & lock-free enqueue (`jobs` module).
     pub jobs: bool,
@@ -258,13 +258,15 @@ impl Config {
     /// `LARP_RECOMP_RENDER`, `LARP_RECOMP_LOOKUP`, `LARP_RECOMP_ALLOC`,
     /// `LARP_RECOMP_LOD`, `LARP_RECOMP_SPATIAL`, `LARP_RECOMP_CORE`,
     /// `LARP_RECOMP_JOBS`, `LARP_RECOMP_STREAM`, `LARP_RECOMP_SKIP_SAME`) from
-    /// the process environment. Defaults to `1` (52 pure-CPU subsystems) when
-    /// `LARP_RECOMP` is unset; set `LARP_RECOMP=0` to disable.
+    /// the process environment. An unset master leaves all modules off unless
+    /// a per-module override enables them.
     pub fn from_env() -> Self {
-        let get = |k: &str| std::env::var(k).ok();
-        let master = get("LARP_RECOMP");
+        Self::from_vars(|k| std::env::var(k).ok())
+    }
+
+    fn from_vars(get: impl Fn(&str) -> Option<String>) -> Self {
         Self::parse(
-            Some(master.as_deref().unwrap_or("1")),
+            get("LARP_RECOMP").as_deref(),
             get("LARP_RECOMP_TABLES").as_deref(),
             get("LARP_RECOMP_RING").as_deref(),
             get("LARP_RECOMP_READBACK").as_deref(),
@@ -329,7 +331,7 @@ pub struct Applied {
     pub lod_replaced: usize,
     /// Spatial culling kernels replaced (out of 2).
     pub spatial_replaced: usize,
-    /// Core RAGE runtime helpers replaced (out of 11).
+    /// Core guest runtime helpers replaced (out of 11).
     pub core_rt_replaced: usize,
     /// Job dependency ring / enqueue functions replaced (out of 2).
     pub jobs_replaced: usize,
@@ -452,12 +454,14 @@ unsafe fn write_code_bytes(at: usize, bytes: &[u8]) -> Result<(), &'static str> 
 pub(crate) struct DetourPool {
     base: usize,
     used: usize,
+    // The loader assigns this once, before any detours for this image.
+    title_tls_index: Option<u32>,
 }
 
 #[cfg(windows)]
 impl DetourPool {
     pub(crate) fn new(near_addr: usize) -> Option<Self> {
-        Some(Self { base: near_exec(near_addr)?, used: 0 })
+        Some(Self { base: near_exec(near_addr)?, used: 0, title_tls_index: larp_loader::title_tls_index() })
     }
 
     /// Allocates 16-byte-aligned stub space and writes a `tail_jump_stub` to
@@ -478,6 +482,35 @@ impl DetourPool {
         self.used += align_len;
         Some(addr)
     }
+}
+
+// Fail closed for new targets. Only replacements known to avoid title TLS
+// (including indirect lock and allocator calls) may run without a title slot.
+#[cfg(any(windows, test))]
+fn target_tls_ready(offset: usize, title_index: Option<u32>) -> bool {
+    const TLS_INDEPENDENT: &[usize] = &[
+        alloc::ALIGN_DOWN_REL_RVA, alloc::ALIGN_UP_REL_RVA, alloc::FILL_BUFFER_NT_0XFF_RVA,
+        alloc::ZERO_BUFFER_1024_NT_RVA, core_rt::COPY_CSTRING_BOUNDED_RVA,
+        core_rt::PED_FIND_ACTIVE_TASK_IN_TREE_RVA, core_rt::AI_SEARCH_TASK_TREE_DFS_RVA,
+        core_rt::ANIM_CHECK_CLIP_ACTIVE_DISPATCH_RVA, core_rt::ANIM_CHECK_CLIP_ACTIVE_BASE_RVA,
+        jobs::ALLOC_DEPENDENCY_SLOT_RING_RVA, jobs::ENQUEUE_LOCK_FREE_NODE16_RVA,
+        lookup::LOOKUP_SHADER_PARAM_RVA, lookup::OPEN_HASH_LOOKUP_U32_RVA, lookup::FIND_NEXT_PRIME_RVA,
+        lookup::LOOKUP_CHAINED_MAP_U32_RVA, lookup::LOOKUP_GLOBAL_CHAINED_U64_RVA,
+        lookup::FIND_KEY_IN_CHAINED_TABLES_RVA, lookup::MURMUR3_LOOKUP_U16_RVA, mem::ALLOC_HEAP0OR2_RVA,
+        mem::FREE_HEAP0OR2_RVA, render::BIND_SHADER_PARAMS_RVA, render::CLEAR_BOUND_SLOTS_RVA,
+        render::BIND_GFX_TABLES_RVA, render::BIND_CMP_TABLES_RVA, render::BIND_GFX_TABLES_ALT_RVA,
+        render::INDIRECT_DRAW_DISPATCH_RVA, render::INDIRECT_DRAW_OFFSET_RVA, ring::RING_BUMP_FAST_RVA,
+        ring::RING_INC_USERS_RVA, ring::RING_ALLOC_GFX_RVA, ring::RING_ALLOC_CMP_RVA,
+        ring::RING_RELEASE_PAGE_RVA, ring::SET_BOUND_SRV_ENC_RVA, ring::SET_BOUND_SRV_DIR_RVA,
+        ring::SET_BOUND_CBV_DIR_RVA, spatial::SPATIAL_RADIUS_CULL_RVA,
+        spatial::ADVANCE_SPATIAL_GRID_ITER_RVA, sync::NODE_SPIN_LOCK_RVA, sync::NODE_SPIN_TRY_LOCK_RVA,
+        sync::CRIT_SECTION_UNLOCK_RVA, sync::MPMC_PRIORITY_POP_RVA, sync::MPMC_PRIORITY_PUSH_RVA,
+        sync::MPMC_DRAIN_QUEUE_RVA, sync::MARK_STREAMING_BIT_RVA, sync::MARK_STREAMING_RAW_RVA,
+        sync::RWLOCK_REL_WRITE_RVA, sync::RWLOCK_REL_SHARED_DIRECT_RVA, tables::GFX_TABLE_FILL_RVA,
+        tables::CMP_TABLE_FILL_RVA, tables::COPY_SRV_GATED_RVA, tables::COPY_CBV_GATED_RVA,
+        tables::COPY_UAV_GATED_RVA,
+    ];
+    title_index.is_some() || TLS_INDEPENDENT.contains(&offset)
 }
 
 /// Verifies `target.prologue` at `base + target.offset` without modifying
@@ -512,10 +545,14 @@ pub(crate) unsafe fn verify_target(base: usize, size: usize, target: &FunctionTa
 /// `extern "win64"` function with matching ABI that does not unwind.
 #[cfg(windows)]
 pub(crate) unsafe fn install_detour(base: usize, size: usize, pool: &mut DetourPool, target: &FunctionTarget) -> RecompStatus {
-    // SAFETY: delegated to caller.
+    // SAFETY: delegated to caller. Report an existing host hook as Differs
+    // even when no title TLS slot is available.
     let verified = unsafe { verify_target(base, size, target) };
     if verified != RecompStatus::Done {
         return verified;
+    }
+    if !target_tls_ready(target.offset, pool.title_tls_index) {
+        return RecompStatus::Failed("title TLS index unavailable");
     }
     let at = base + target.offset;
     let Some(stub_addr) = pool.emit_tail_jump(target.replacement) else {
@@ -608,7 +645,7 @@ static LAST_PERIODIC: Mutex<StatsSnapshot> = Mutex::new(StatsSnapshot {
 });
 
 /// Logs per-frame deltas for surgical-recomp tables, constant ring, and Heap
-/// 0/2 alloc/free hooks. Designed to be called from `victory-gpu`'s 5-second
+/// 0/2 alloc/free hooks. Designed to be called from `larp-gpu`'s 5-second
 /// periodic meter so telemetry appears even when the title exits via
 /// `ExitProcess`.
 pub fn log_periodic(frames: f64) {
@@ -676,12 +713,12 @@ pub fn log_summary() {
 /// Applies all requested surgical recompilations to the title image at
 /// `[base, base + size)`.
 ///
-/// - `marks_addr`: address of `victory_gpu::port_descriptors::MARKS` (or 0 if
-///   renderer port #2 is disabled).
+/// - `marks_addr`: address of the GPU layer's descriptor `MARKS` (or 0 if
+///   they are disabled).
 /// - `cbv_min_align`: minimum alignment enforced inside recompiled
 ///   `vic_ConstantRingAllocGraphics`/`vic_ConstantRingAllocCompute` (pass `256`
-///   when `VICTORY_TITLE_CBV_ALIGN=all`, otherwise `1`).
-/// - `mem_cbs`: `victory-gpu::recomp_mem` allocation/free callbacks.
+///   when the title CBV alignment switch is `all`, otherwise `1`).
+/// - `mem_cbs`: `larp-gpu::recomp_mem` allocation/free callbacks.
 ///
 /// # Safety
 /// The image of `size` bytes at `base` stays mapped for the lifetime of the
@@ -862,6 +899,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn standalone_recomp_defaults_and_overrides() {
+        let config = |master: Option<&str>| {
+            Config::from_vars(|k| master.filter(|_| k == "LARP_RECOMP").map(str::to_owned))
+        };
+        assert_eq!(config(None), Config::default());
+        assert_eq!(config(None), config(Some("0")));
+        let cpu = Config {
+            sync: true, lookup: true, alloc: true, lod: true, spatial: true,
+            core_rt: true, jobs: true, stream_gc: true, ..Config::default()
+        };
+        assert_eq!(config(Some("1")), cpu);
+        assert_eq!(config(Some("2")), Config { tables: true, ring: true, readback: 2, render: true, ..cpu });
+        let list = Config { lookup: true, spatial: true, ..Config::default() };
+        assert_eq!(config(Some("lookup,spatial")), list);
+        assert_eq!(
+            Config::from_vars(|k| matches!(k, "LARP_RECOMP_LOOKUP" | "LARP_RECOMP_SPATIAL").then(|| "1".into())),
+            list
+        );
+    }
+
+    #[test]
+    fn unknown_title_tls_refuses_direct_and_indirect_users_only() {
+        for offset in [
+            sync::CRIT_SECTION_LOCK_RVA, sync::CRIT_SECTION_LOCK_FAST_RVA, sync::RWLOCK_ACQ_READ_RVA,
+            sync::RWLOCK_ACQ_WRITE_RVA, sync::RWLOCK_REL_READ_RVA, sync::WAIT_GFX_FLUSH_RVA,
+            alloc::ALLOC_LCM_BUMP_RVA, alloc::SET_TLS_ALLOCATOR_RVA, alloc::PUSH_SCOPED_TLS_ALLOC_RVA,
+            alloc::ALLOC_ENGINE_ALIGNED_RVA, alloc::FREE_ENGINE_BLOCK_DIRECT_RVA,
+            alloc::PUSH_SCOPED_MEM_TYPE_HEAP_RVA, alloc::PUSH_DEFAULT_HEAP_TLS_SCOPE_RVA,
+            alloc::POP_DEFAULT_HEAP_TLS_SCOPE_RVA, core_rt::SET_TLS_BITSET_PLANE_FLAGS_RVA,
+            core_rt::PUSH_AND_COPY_FIVE_PLANE_BITSET_RVA, core_rt::CLEAR_FIVE_PLANE_BITSET_ARRAY_RVA,
+            core_rt::SET_TLS_SECONDARY_BITSET_FLAGS_RVA, core_rt::UNLINK_POOL_LIST_NODE_RVA,
+            core_rt::ADD_WEAK_REF_NODE_TO_OBJECT_RVA, lod::COMPUTE_LOD_SCALE_RVA, lod::GET_LOD_MULTIPLIERS_RVA,
+            lookup::MURMUR3_LOCKED_LOOKUP_PTR_RVA, render::BIND_DRAW_VERTEX_STREAMS_RVA,
+            stream_gc::STREAM_FIND_OR_CREATE_SLOT_RVA, stream_gc::SCR_RELEASE_GC_HANDLE_RVA,
+            stream_gc::SCR_FLUSH_DEFERRED_GC_HANDLES_RVA,
+            usize::MAX, // New targets need an explicit classification.
+        ] {
+            assert!(!target_tls_ready(offset, None), "offset {offset:#x}");
+            assert!(target_tls_ready(offset, Some(7)));
+        }
+        for offset in [
+            alloc::ALIGN_UP_REL_RVA, core_rt::COPY_CSTRING_BOUNDED_RVA, jobs::ENQUEUE_LOCK_FREE_NODE16_RVA,
+            lookup::OPEN_HASH_LOOKUP_U32_RVA, mem::ALLOC_HEAP0OR2_RVA, render::CLEAR_BOUND_SLOTS_RVA,
+            ring::RING_INC_USERS_RVA, spatial::SPATIAL_RADIUS_CULL_RVA, sync::MPMC_PRIORITY_POP_RVA,
+            tables::GFX_TABLE_FILL_RVA,
+        ] {
+            assert!(target_tls_ready(offset, None), "offset {offset:#x}");
+        }
+    }
+
+    #[test]
     fn config_parsing() {
         assert_eq!(
             Config::parse(None, None, None, None, None, None, None, None, None, None, None, None, None, None),
@@ -983,6 +1071,40 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn lock_and_heap_need_title_tls_and_unclaimed_entries() {
+        let mut image = vec![0u8; alloc::ALLOC_LCM_BUMP_RVA + 64];
+        let base = image.as_mut_ptr() as usize;
+        let mut pool = DetourPool::new(base).unwrap();
+        assert_eq!(pool.title_tls_index, None);
+        for (offset, prologue, replacement) in [
+            (sync::CRIT_SECTION_LOCK_RVA, sync::CRIT_SECTION_LOCK_PROLOGUE,
+                sync::recomp_critical_section_lock as *const () as usize),
+            (alloc::ALLOC_LCM_BUMP_RVA, alloc::ALLOC_LCM_BUMP_PROLOGUE,
+                alloc::recomp_alloc_lcm_bump as *const () as usize),
+        ] {
+            let target = FunctionTarget { name: "host", offset, prologue, replacement };
+            image[offset..offset + prologue.len()].copy_from_slice(prologue);
+            // SAFETY: both prologues fit in this idle synthetic image. The
+            // simulated title slot is for installation only. Never run this code.
+            unsafe {
+                pool.title_tls_index = None;
+                assert_eq!(
+                    install_detour(base, image.len(), &mut pool, &target),
+                    RecompStatus::Failed("title TLS index unavailable")
+                );
+                assert_eq!(&image[offset..offset + prologue.len()], prologue);
+                pool.title_tls_index = Some(7);
+                image[offset..offset + 5].copy_from_slice(&[0xe9, 0, 0, 0, 0]);
+                assert_eq!(install_detour(base, image.len(), &mut pool, &target), RecompStatus::Differs);
+                image[offset..offset + prologue.len()].copy_from_slice(prologue);
+                assert_eq!(install_detour(base, image.len(), &mut pool, &target), RecompStatus::Done);
+                assert_eq!(image[offset], 0xe9);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn detour_transfers_control_with_full_win64_abi() {
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc, VirtualFree};
 
@@ -994,7 +1116,7 @@ mod tests {
         unsafe {
             let mem = VirtualAlloc(std::ptr::null(), 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8;
             assert!(!mem.is_null());
-            let off = 0x1000usize;
+            let off = ring::SET_BOUND_SRV_DIR_RVA; // TLS-independent test site
             std::ptr::copy_nonoverlapping(ORIG.as_ptr(), mem.add(off), ORIG.len());
 
             let mut pool = DetourPool::new(mem as usize).expect("detour pool");
@@ -1111,17 +1233,17 @@ mod tests {
             ("vic_GetLodMultipliers", lod::GET_LOD_MULTIPLIERS_RVA, lod::GET_LOD_MULTIPLIERS_PROLOGUE),
             ("vic_SpatialRadiusCullAvx2", spatial::SPATIAL_RADIUS_CULL_RVA, spatial::SPATIAL_RADIUS_CULL_PROLOGUE),
             ("CULL_AdvanceSpatialGridIterator", spatial::ADVANCE_SPATIAL_GRID_ITER_RVA, spatial::ADVANCE_SPATIAL_GRID_ITER_PROLOGUE),
-            ("RAGE_SetTlsBitsetPlaneFlags", core_rt::SET_TLS_BITSET_PLANE_FLAGS_RVA, core_rt::SET_TLS_BITSET_PLANE_FLAGS_PROLOGUE),
-            ("RAGE_PushAndCopyFivePlaneBitset", core_rt::PUSH_AND_COPY_FIVE_PLANE_BITSET_RVA, core_rt::PUSH_AND_COPY_FIVE_PLANE_BITSET_PROLOGUE),
-            ("RAGE_ClearFivePlaneBitsetArray", core_rt::CLEAR_FIVE_PLANE_BITSET_ARRAY_RVA, core_rt::CLEAR_FIVE_PLANE_BITSET_ARRAY_PROLOGUE),
-            ("RAGE_SetTlsSecondaryBitsetFlags", core_rt::SET_TLS_SECONDARY_BITSET_FLAGS_RVA, core_rt::SET_TLS_SECONDARY_BITSET_FLAGS_PROLOGUE),
-            ("RAGE_CopyCStringBounded", core_rt::COPY_CSTRING_BOUNDED_RVA, core_rt::COPY_CSTRING_BOUNDED_PROLOGUE),
+            ("Title_SetTlsBitsetPlaneFlags", core_rt::SET_TLS_BITSET_PLANE_FLAGS_RVA, core_rt::SET_TLS_BITSET_PLANE_FLAGS_PROLOGUE),
+            ("Title_PushAndCopyFivePlaneBitset", core_rt::PUSH_AND_COPY_FIVE_PLANE_BITSET_RVA, core_rt::PUSH_AND_COPY_FIVE_PLANE_BITSET_PROLOGUE),
+            ("Title_ClearFivePlaneBitsetArray", core_rt::CLEAR_FIVE_PLANE_BITSET_ARRAY_RVA, core_rt::CLEAR_FIVE_PLANE_BITSET_ARRAY_PROLOGUE),
+            ("Title_SetTlsSecondaryBitsetFlags", core_rt::SET_TLS_SECONDARY_BITSET_FLAGS_RVA, core_rt::SET_TLS_SECONDARY_BITSET_FLAGS_PROLOGUE),
+            ("Title_CopyCStringBounded", core_rt::COPY_CSTRING_BOUNDED_RVA, core_rt::COPY_CSTRING_BOUNDED_PROLOGUE),
             ("PED_FindActiveTaskInTree", core_rt::PED_FIND_ACTIVE_TASK_IN_TREE_RVA, core_rt::PED_FIND_ACTIVE_TASK_IN_TREE_PROLOGUE),
             ("AI_SearchTaskTreeDfsByType", core_rt::AI_SEARCH_TASK_TREE_DFS_RVA, core_rt::AI_SEARCH_TASK_TREE_DFS_PROLOGUE),
             ("ANIM_CheckClipStateActiveDispatch", core_rt::ANIM_CHECK_CLIP_ACTIVE_DISPATCH_RVA, core_rt::ANIM_CHECK_CLIP_ACTIVE_DISPATCH_PROLOGUE),
             ("ANIM_CheckClipStateActiveBase", core_rt::ANIM_CHECK_CLIP_ACTIVE_BASE_RVA, core_rt::ANIM_CHECK_CLIP_ACTIVE_BASE_PROLOGUE),
-            ("RAGE_UnlinkPoolListNode", core_rt::UNLINK_POOL_LIST_NODE_RVA, core_rt::UNLINK_POOL_LIST_NODE_PROLOGUE),
-            ("RAGE_AddWeakRefNodeToObject", core_rt::ADD_WEAK_REF_NODE_TO_OBJECT_RVA, core_rt::ADD_WEAK_REF_NODE_TO_OBJECT_PROLOGUE),
+            ("Title_UnlinkPoolListNode", core_rt::UNLINK_POOL_LIST_NODE_RVA, core_rt::UNLINK_POOL_LIST_NODE_PROLOGUE),
+            ("Title_AddWeakRefNodeToObject", core_rt::ADD_WEAK_REF_NODE_TO_OBJECT_RVA, core_rt::ADD_WEAK_REF_NODE_TO_OBJECT_PROLOGUE),
             ("JOB_AllocDependencySlotRing", jobs::ALLOC_DEPENDENCY_SLOT_RING_RVA, jobs::ALLOC_DEPENDENCY_SLOT_RING_PROLOGUE),
             ("JOB_EnqueueLockFreeNode16", jobs::ENQUEUE_LOCK_FREE_NODE16_RVA, jobs::ENQUEUE_LOCK_FREE_NODE16_PROLOGUE),
             ("STREAM_FindOrCreateResourceSlot", stream_gc::STREAM_FIND_OR_CREATE_SLOT_RVA, stream_gc::STREAM_FIND_OR_CREATE_SLOT_PROLOGUE),

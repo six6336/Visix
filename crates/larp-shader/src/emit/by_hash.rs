@@ -56,6 +56,33 @@ pub(crate) const CODE: &[Code] = include!("by_hash/code.rs");
 /// of the program in [`CODE`]: see the comment of the first.
 const DEFRAG_SCAN: &[u32] = include!("by_hash/defrag_scan.rs");
 
+/// `LARP_FOG_TILE_BOUNDS` (on unless `=0`): entries of [`CODE`]'s kind that keep the padding lanes
+/// of the fog reconstruction's tile classifier out of its work lists (sky-coloured rectangles left
+/// on foreground objects while panning past a bright sky); see the file. larpcity/larp PR #2998,
+/// by way of larp-dilih 1.3 and Golden Hour 0.6.0.
+const FOG_TILE_BOUNDS: &[Code] = include!("by_hash/fog_tile_bounds.rs");
+const FOG_TILE_GUARD: &[u32] = include!("by_hash/fog_tile_guard.rs");
+
+fn fog_tile_bounds() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_FOG_TILE_BOUNDS").is_none_or(|v| v != "0"))
+}
+
+/// `LARP_SUN_TILE_PACK` (on unless `=0`): entries of [`CODE`]'s kind for the sun shadow's tile
+/// pass (2f03a2df10503cef), black squares in sunlight. @frizzynero (nerofrizzy/Whiskey v0.1.1,
+/// GPL-3.0), by way of Vodka 0.8; what they change: with the entries.
+const SUN_TILE_PACK: &[Code] = include!("by_hash/sun_tile_pack.rs");
+
+/// Whether the switch `name` is on: unless it is set to 0.
+fn on_unless_zero(name: &str) -> bool {
+    std::env::var(name).ok().as_deref().map(str::trim) != Some("0")
+}
+
+fn sun_tile_pack() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| on_unless_zero("LARP_SUN_TILE_PACK"))
+}
+
 const S_NOP: u32 = 0xBF80_0000;
 
 /// The rules of [`CODE`] for a program's GFX10 code as stored, on this host, in the table's
@@ -63,6 +90,8 @@ const S_NOP: u32 = 0xBF80_0000;
 fn code_rules(code: &[u8]) -> impl Iterator<Item = &'static Code> {
     let (len, fnv) = (code.len(), code_key(code));
     CODE.iter()
+        .chain(fog_tile_bounds().then_some(FOG_TILE_BOUNDS).into_iter().flatten())
+        .chain(sun_tile_pack().then_some(SUN_TILE_PACK).into_iter().flatten())
         .filter(|r| r.every_host || super::host_uses_wave32())
         .filter(move |r| r.len == len && r.fnv == fnv)
 }
@@ -351,6 +380,27 @@ const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs
 /// bounds and D3D12 gives zero past it, as the console's range check does.
 const BOUNDED_SCALAR_READS: &[u64] = include!("by_hash/bounded_scalar_reads.rs");
 
+/// Programs whose samples of the console's 2D array dimension read a cube array
+/// (`LARP_CUBE_ARRAYS`, on unless `=0`): the code works out a face (`v_cubeid`) and adds 8 times
+/// the slice, and the title binds a cube array view (`lower`, `array_kind`). The byte offset of
+/// the sample. What each reads: with the entries.
+const CUBE_ARRAYS: &[(u64, usize)] = include!("by_hash/cube_arrays.rs");
+
+fn cube_arrays_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| on_unless_zero("LARP_CUBE_ARRAYS"))
+}
+
+/// Programs of [`Rule::WaveWide`] with a byte range `[from, to)` in which each host wave may take
+/// its own lanes' answers (`LARP_LOCAL_WAVE_BODY`, on unless `=0`), with no exchange through group
+/// memory. What makes that enough there: with the entries.
+const LOCAL_WAVE_BODY: &[(u64, usize, usize)] = include!("by_hash/local_wave_body.rs");
+
+fn local_wave_body_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| on_unless_zero("LARP_LOCAL_WAVE_BODY"))
+}
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -374,6 +424,10 @@ pub(super) struct Lowering {
     pub rounded_points: bool,
     /// [`BOUNDED_SCALAR_READS`].
     pub bounded_scalar_reads: bool,
+    /// [`CUBE_ARRAYS`].
+    pub cube_array_sample: Option<usize>,
+    /// [`LOCAL_WAVE_BODY`]: the byte range `[from, to)`.
+    pub local_wave_body: Option<(usize, usize)>,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
 }
@@ -395,6 +449,11 @@ fn lowering_of(h: u64) -> Lowering {
         exchanged_adds: EXCHANGED_ADDS.contains(&h),
         rounded_points: ROUNDED_POINT_SAMPLES.contains(&h),
         bounded_scalar_reads: BOUNDED_SCALAR_READS.contains(&h),
+        cube_array_sample: CUBE_ARRAYS.iter().find(|e| e.0 == h && cube_arrays_on()).map(|e| e.1),
+        local_wave_body: LOCAL_WAVE_BODY
+            .iter()
+            .find(|e| e.0 == h && super::host_uses_wave32() && local_wave_body_on())
+            .map(|e| (e.1, e.2)),
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
             .then_some((4, 480)),
@@ -415,6 +474,8 @@ thread_local! {
             exchanged_adds: false,
             rounded_points: false,
             bounded_scalar_reads: false,
+            cube_array_sample: None,
+            local_wave_body: None,
             uint_buffer: None,
         }) };
 }
@@ -546,13 +607,18 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
     let Ok(c) = Container::parse(container) else {
         return NO_RULES;
     };
-    let h = hash(&c);
+    let program = super::translated_program(&c).ok();
+    rules_for_program(&c, program.as_ref())
+}
+
+/// [`rules_for`] of the parsed `c`, whose program `translate` builds is `program`.
+pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::NativeProgram>) -> [u8; 32] {
+    let h = hash(c);
     let mut f = Feed(blake3::Hasher::new());
     let mut any = false;
     // [`CODE`], by the code of the program `translate` builds from
     // (`NativeProgram::patched_code`), on this host
-    let program = super::translated_program(&c).ok();
-    for rule in program.iter().flat_map(|p| code_rules(&p.code)) {
+    for rule in program.into_iter().flat_map(|p| code_rules(&p.code)) {
         let Code { len, fnv, from, to, words, every_host } = rule;
         f.u64(1);
         f.usize(*len);
@@ -564,7 +630,7 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         any = true;
     }
     // [`TABLE`], by the code's key
-    let r = rules(&c);
+    let r = rules(c);
     if r != Rules::default() {
         let Rules { swizzle_exec, unread } = r;
         f.u64(2);
@@ -603,6 +669,8 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
             exchanged_adds,
             rounded_points,
             bounded_scalar_reads,
+            cube_array_sample,
+            local_wave_body,
             uint_buffer,
         } = l;
         f.u64(4);
@@ -629,6 +697,15 @@ pub fn rules_for(container: &[u8]) -> [u8; 32] {
         }
         if bounded_scalar_reads {
             f.u64(10);
+        }
+        if let Some(offset) = cube_array_sample {
+            f.u64(15);
+            f.usize(offset);
+        }
+        if let Some((from, to)) = local_wave_body {
+            f.u64(16);
+            f.usize(from);
+            f.usize(to);
         }
         any = true;
     }
@@ -726,8 +803,31 @@ mod tests {
     }
 
     #[test]
+    fn cube_array_programs_reach_the_lowering() {
+        assert_eq!(CUBE_ARRAYS.len(), 6);
+        for &(h, offset) in CUBE_ARRAYS {
+            assert_eq!(lowering_of(h).cube_array_sample, cube_arrays_on().then_some(offset));
+        }
+        assert_eq!(lowering_of(0).cube_array_sample, None);
+    }
+
+    #[test]
+    fn local_wave_bodies_are_of_wave_wide_programs() {
+        assert_eq!(LOCAL_WAVE_BODY.len(), 3);
+        for &(h, from, to) in LOCAL_WAVE_BODY {
+            assert_eq!(rule_of(h), Some(Rule::WaveWide));
+            assert!(from < to);
+            let on = super::super::host_uses_wave32() && local_wave_body_on();
+            assert_eq!(lowering_of(h).local_wave_body, on.then_some((from, to)));
+        }
+        assert_eq!(lowering_of(0).local_wave_body, None);
+    }
+
+    #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 14] = [
+        let tables: [(&str, Vec<u64>); 16] = [
+            ("CUBE_ARRAYS", CUBE_ARRAYS.iter().map(|e| e.0).collect()),
+            ("LOCAL_WAVE_BODY", LOCAL_WAVE_BODY.iter().map(|e| e.0).collect()),
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),
             ("WHOLE", WHOLE.iter().map(|e| e.0).collect()),
             ("OWN_BARRIERS", OWN_BARRIERS.iter().map(|e| e.0).collect()),

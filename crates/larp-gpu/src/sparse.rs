@@ -78,6 +78,22 @@ const TILE: u64 = D3D12_TILED_RESOURCE_TILE_SIZE_IN_BYTES as u64;
 
 /// How long a mapped chunk stands with no user before it is unmapped, in microseconds.
 const IDLE_US: u64 = 2_000_000;
+/// The same while the card's use is at or past the layer's target (after VCRR 0.4.0, which does
+/// so past the budget): what stands idle goes back to textures sooner.
+const PRESSURE_IDLE_US: u64 = 500_000;
+
+/// [`IDLE_US`], or [`PRESSURE_IDLE_US`] with no `room` on the card under the target.
+/// `LARP_IDLE_UNMAP_FAST=0` keeps the first.
+fn idle_us(room: Option<u64>) -> u64 {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("LARP_IDLE_UNMAP_FAST").map_or(true, |v| v.trim() != "0"));
+    if room == Some(0) && *ON { PRESSURE_IDLE_US } else { IDLE_US }
+}
+
+/// The bytes of chunks streamed geometry's buffers hold, for `crate::hostmem`'s line.
+pub(crate) fn geometry_held() -> u64 {
+    HELD[Class::Geometry as usize].load(Ordering::Relaxed)
+}
 
 /// What a buffer is for, for the counts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -386,7 +402,15 @@ impl Sparse {
                 k.idle_at = None;
                 continue;
             }
-            match crate::heaps::tiles(&host.device, crate::heaps::Kind::Card, self.class.pool(), self.chunk) {
+            let take = |kind| crate::heaps::tiles(&host.device, kind, self.class.pool(), self.chunk);
+            // Geometry's chunks from heaps of their own where asked; from the shared ones where
+            // such a heap cannot be made.
+            let own = if self.class == Class::Geometry && crate::heaps::geometry_heaps() {
+                take(crate::heaps::Kind::Geometry)
+            } else {
+                None
+            };
+            match own.or_else(|| take(crate::heaps::Kind::Card)) {
                 Some(tiles) => {
                     entry.chunks.insert(c, Chunk { users: 1, tiles, mapped: false, idle_at: None });
                     to_map.insert((self.id, c));
@@ -507,6 +531,7 @@ pub(crate) fn send(host: &crate::host::Host) {
     let (mut geometry_mapped, mut geometry_unmapped) = (false, false);
     let mut back: Vec<crate::heaps::Tiles> = Vec::new();
     let mut ended: Vec<ID3D12Resource> = Vec::new();
+    let idle_for = idle_us(crate::cardmem::room().1);
     {
         let mut r = registry();
         let Registry { buffers, to_map, idle, dead, .. } = &mut *r;
@@ -529,7 +554,7 @@ pub(crate) fn send(host: &crate::host::Host) {
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
         }
         while let Some(&(at, id, c)) = idle.front() {
-            if at + IDLE_US > now {
+            if at + idle_for > now {
                 break;
             }
             idle.pop_front();
@@ -657,6 +682,13 @@ pub(crate) fn counts(class: Class) -> Counts {
 
 #[cfg(test)]
 mod span_tests {
+    #[test]
+    fn idle_chunks_go_sooner_only_with_no_room_on_the_card() {
+        assert_eq!(super::idle_us(None), super::IDLE_US);
+        assert_eq!(super::idle_us(Some(1)), super::IDLE_US);
+        assert_eq!(super::idle_us(Some(0)), super::PRESSURE_IDLE_US);
+    }
+
     use super::{round_up_to_chunk, span_chunks};
 
     #[test]

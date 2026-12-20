@@ -117,7 +117,8 @@
 //! **Reads in flight.** The title's pager counts a block's users: a storage
 //! read into a block holds it from its enqueue to its batch's poll, so a
 //! block released meanwhile is not handed out again until the read is done.
-//! Here a block or an emptied small page that a read the layer serves still
+//! Here a block or an emptied small page (and, on a small page that stays, the
+//! slots given back: from Vodka, v8816's #4232) that a read the layer serves still
 //! writes ([`install`]'s question, answered by the storage queue) rests
 //! until it does not, and is looked at again before the next block is taken.
 //! The title's count leaves at the release, as the title's does.
@@ -200,6 +201,57 @@ static CEILING: AtomicU64 = AtomicU64::new(0);
 /// The count of looks at the card ([`crate::cardmem::room`]) that
 /// [`CEILING`] was last set at.
 static CEILING_LOOK: AtomicU64 = AtomicU64::new(0);
+/// The title's own pool budget where it stands and grows with the card's
+/// room ([`Locked::grow`]); 0: no growth. The most it grows to.
+static GROW_FROM: AtomicU64 = AtomicU64::new(0);
+static GROW_TO: AtomicU64 = AtomicU64::new(0);
+/// The highest grown budget said.
+static GROWN_SAID: AtomicU64 = AtomicU64::new(0);
+/// The empty texture heaps' bytes, asked once a frame (`crate::texheap::empty_bytes`).
+fn spare_heaps() -> u64 {
+    static AT: AtomicU64 = AtomicU64::new(u64::MAX);
+    static BYTES: AtomicU64 = AtomicU64::new(0);
+    let frame = crate::frame::current();
+    if AT.swap(frame, Relaxed) != frame {
+        BYTES.store(crate::texheap::empty_bytes(), Relaxed);
+    }
+    BYTES.load(Relaxed)
+}
+
+/// Room on the card left past what the grown budget may take.
+const GROW_MARGIN: u64 = 128 << 20;
+
+/// Where the title's own budget `own` stands and the launch asked for more
+/// (`asked`: on a Series S the pool is 3977 MB, and driving fast into the city
+/// fills it, so streamed textures and roads come late): the budget may grow
+/// up to `asked`, as long as the card has room for what the pool holds
+/// ([`grown_budget`]). Off with `LARP_STREAM_GROW=0`.
+fn allow_growth(own: u64, asked: u64) {
+    let off = std::env::var("LARP_STREAM_GROW").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false" | "no"));
+    let arena = ARENA[1].load(Relaxed) as u64;
+    let most = asked.min(arena.saturating_sub(64 << 20)) & !0xFFFF;
+    if off || own == 0 || most <= own {
+        return;
+    }
+    GROW_FROM.store(own, Relaxed);
+    GROW_TO.store(most, Relaxed);
+    tracing::info!(
+        own_mb = own >> 20,
+        most_mb = most >> 20,
+        "streamed memory: the title's pool budget grows with the card's room, up to what was asked for (LARP_STREAM_GROW)"
+    );
+}
+
+/// The pool budget for a use of `used` with `room` on the card under its
+/// target: the use plus the room less [`GROW_MARGIN`], held between the
+/// title's `own` and `most`, never under the use; the title's own without
+/// figures of the card. In 64 KiB, as the title counts.
+fn grown_budget(own: u64, most: u64, used: u64, room: Option<u64>) -> u64 {
+    let fit = room.map_or(own, |room| used.saturating_add(room.saturating_sub(GROW_MARGIN)));
+    let budget = fit.min(most).max(own) & !0xFFFF;
+    budget.max(used.saturating_add(0xFFFF) & !0xFFFF)
+}
+
 /// Loans made since the start ([`Locked::lend`]).
 static LOANS: AtomicU64 = AtomicU64::new(0);
 /// What was said in the streaming pause held now ([`SAID_LENT`],
@@ -328,6 +380,7 @@ fn lower_budget() {
             "streamed memory: the budget asked for ({}) is not below the title's, which stays",
             source
         );
+        allow_growth(own, asked);
         return;
     }
     let mut categories = [[0u64; 2]; CATEGORIES];
@@ -542,6 +595,36 @@ impl Locked {
         ceiling
     }
 
+    /// Where the title's own budget stands and may grow ([`allow_growth`]):
+    /// the budget follows the card's room, at least the title's own, at most
+    /// what was asked for, never under the use.
+    fn grow(&self) {
+        let own = GROW_FROM.load(Relaxed);
+        if own == 0 {
+            return;
+        }
+        // The card's room, and the empty texture heaps the layer keeps for
+        // the next textures past the least it keeps (given back as the pool's
+        // loads come, `crate::texheap` `trim_reserve`).
+        let room = crate::cardmem::room().1.map(|r| r + spare_heaps().saturating_sub(crate::cardmem::SPARE_LEAST));
+        let to = grown_budget(own, GROW_TO.load(Relaxed), self.used(), room);
+        if to == self.budget() {
+            return;
+        }
+        self.set_budget(to);
+        let said = GROWN_SAID.load(Relaxed);
+        if to > own && to >= said + (128 << 20) {
+            GROWN_SAID.store(to, Relaxed);
+            tracing::info!(
+                own_mb = own >> 20,
+                in_use_mb = self.used() >> 20,
+                card_room_mb = room.unwrap_or(0) >> 20,
+                "streamed memory: the title's pool budget grows to {} MB with the card's room (LARP_STREAM_GROW)",
+                to >> 20
+            );
+        }
+    }
+
     /// The budget and the count of loans now, for [`Locked::unlend`].
     fn loans(&self) -> (u64, u64) {
         (self.budget(), LOANS.load(Relaxed))
@@ -580,6 +663,7 @@ impl Locked {
     fn settle(&self) -> Pause {
         let lowered = LOWERED.load(Relaxed);
         if lowered == 0 {
+            self.grow();
             return Pause::Off;
         }
         let budget = self.budget();
@@ -708,6 +792,15 @@ struct Block {
 struct Small {
     gpu: bool,
     used: u16,
+    /// Slots given back that a storage read still writes: in no hand-out, and
+    /// in none again until it does not ([`State::settle_slots`]).
+    resting: u16,
+}
+
+impl Small {
+    fn occupied(self) -> u16 {
+        self.used | self.resting
+    }
 }
 
 /// The longest run of free slots in a small page's bitmap: its start and
@@ -734,6 +827,22 @@ fn longest_free(used: u16) -> (u32, u32) {
 fn first_fit(used: u16, n: u32) -> Option<u32> {
     let mask = ((1u32 << n) - 1) as u16;
     (0..=16 - n).find(|&slot| used & (mask << slot) == 0)
+}
+
+/// The slots of `mask` that `written` (asked of slots `from..to`) says are
+/// still written: the whole range first, then each slot.
+fn written_slots_at(mask: u16, mut written: impl FnMut(u32, u32) -> bool) -> u16 {
+    if mask == 0 {
+        return 0;
+    }
+    let (first, end) = (mask.trailing_zeros(), 16 - mask.leading_zeros());
+    if !written(first, end) {
+        return 0;
+    }
+    if end == first + 1 {
+        return mask;
+    }
+    (first..end).filter(|&i| mask >> i & 1 != 0 && written(i, i + 1)).fold(0, |m, i| m | 1 << i)
 }
 
 /// The buddy allocator over the arena's pages: free blocks by order, each
@@ -807,6 +916,11 @@ struct State {
     /// page, order and committed pages): free again once it does not
     /// ([`State::settle`]).
     resting: Vec<(u32, usize, u32)>,
+    /// Small pages with at least one resting slot, once per page.
+    resting_small: Vec<u32>,
+    /// Per class, whether this map's hand-out already asked for the resting
+    /// slots' reads ([`State::slots`]).
+    checked_slots: [bool; 2],
     /// What is handed out, by the allocator's own count: blocks of chunks
     /// (their chunks' bytes rounded to 64 KiB), small pages (64 KiB each).
     counted: u64,
@@ -877,6 +991,8 @@ impl State {
             small: BTreeMap::new(),
             runs: std::array::from_fn(|_| std::array::from_fn(|_| BTreeSet::new())),
             resting: Vec::new(),
+            resting_small: Vec::new(),
+            checked_slots: [false; 2],
             counted: 0,
             kept_bits: vec![0; (pages as usize).div_ceil(64)],
             kept: 0,
@@ -973,9 +1089,13 @@ impl State {
     }
 
     fn written_at(base: usize, page: u32, order: usize) -> bool {
+        Self::written_range(base + page as usize * PAGE, PAGE << order)
+    }
+
+    fn written_range(at: usize, len: usize) -> bool {
         let Some(f) = IN_FLIGHT.get() else { return false };
         let started = std::time::Instant::now();
-        let written = f(base + page as usize * PAGE, PAGE << order);
+        let written = f(at, len);
         add(IN_FLIGHT_ASKS, 1);
         add(IN_FLIGHT_NS, started.elapsed().as_nanos() as u64);
         written
@@ -1114,7 +1234,8 @@ impl State {
     }
 
     fn index(&mut self, page: u32, s: Small, on: bool) {
-        let run = if s.used == u16::MAX { 0 } else { longest_free(s.used).1 } as usize;
+        let occupied = s.occupied();
+        let run = if occupied == u16::MAX { 0 } else { longest_free(occupied).1 } as usize;
         if run == 0 {
             return;
         }
@@ -1133,17 +1254,54 @@ impl State {
         self.index(page, s, true);
     }
 
+    /// The slots of `mask` a storage read still writes. Only a range that
+    /// overlaps a read is asked slot by slot, so the others stay reusable.
+    fn written_slots(&self, page: u32, mask: u16) -> u16 {
+        let base = self.address(page);
+        written_slots_at(mask, |from, to| {
+            Self::written_range(base + from as usize * SLOT, (to - from) as usize * SLOT)
+        })
+    }
+
+    /// Frees the class's resting slots that no read writes any more.
+    fn settle_slots(&mut self, gpu: bool) {
+        let mut pages = std::mem::take(&mut self.resting_small);
+        pages.retain(|&page| {
+            let mut s = self.small[&page];
+            if s.gpu == gpu {
+                let still = self.written_slots(page, s.resting);
+                if still != s.resting {
+                    s.resting = still;
+                    self.set_small(page, s);
+                }
+            }
+            s.resting != 0
+        });
+        self.resting_small = pages;
+    }
+
+    /// The lowest small page of the class with `n` free slots in a row.
+    fn page_with_run(&self, n: u32, gpu: bool) -> Option<u32> {
+        (n as usize..=16).filter_map(|run| self.runs[usize::from(gpu)][run].first().copied()).min()
+    }
+
     /// `n` slots (1 to 16) in a small page of the class, from an existing
     /// page if one has them; a new page adds 64 KiB to the title's count,
     /// unless it stands at the budget.
     fn slots(&mut self, t: &Locked, n: u32, gpu: bool) -> Option<usize> {
         if n <= 15 {
-            let found = (n as usize..=16)
-                .filter_map(|run| self.runs[usize::from(gpu)][run].first().copied())
-                .min();
+            let class = usize::from(gpu);
+            let mut found = self.page_with_run(n, gpu);
+            // Each ask takes the storage scheduler's lock under both of ours:
+            // only when the class would need another page, once per map.
+            if found.is_none() && !self.resting_small.is_empty() && !self.checked_slots[class] {
+                self.checked_slots[class] = true;
+                self.settle_slots(gpu);
+                found = self.page_with_run(n, gpu);
+            }
             if let Some(page) = found {
                 let mut s = self.small[&page];
-                let slot = first_fit(s.used, n).expect("a page indexed by its longest free run has it");
+                let slot = first_fit(s.occupied(), n).expect("a page indexed by its longest free run has it");
                 s.used |= (((1u32 << n) - 1) as u16) << slot;
                 self.set_small(page, s);
                 return Some(self.address(page) + slot as usize * SLOT);
@@ -1169,7 +1327,7 @@ impl State {
         }
         t.set_used(t.used() + PAGE as u64);
         self.counted += PAGE as u64;
-        self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16 });
+        self.set_small(page, Small { gpu, used: ((1u32 << n) - 1) as u16, resting: 0 });
         add(SMALL_PAGES, 1);
         Some(self.address(page))
     }
@@ -1178,8 +1336,9 @@ impl State {
     /// `xmem_pager_free_small`): a page handed out as a one-page block
     /// becomes a small page first, all of its slots handed out; a small page
     /// emptied goes back, and takes 64 KiB from the title's count. Returns the
-    /// longest run of slots now free in a page that stays.
-    fn unslot(&mut self, t: &Locked, address: usize, n: u32, what: &str) -> FreedSlots {
+    /// longest run of slots now free in a page that stays. A refused map's
+    /// slots were never `published` to the title: no read was aimed at them.
+    fn unslot(&mut self, t: &Locked, address: usize, n: u32, what: &str, published: bool) -> FreedSlots {
         let Some(page) = self.page_of(address) else {
             breach(format_args!("{what}: {address:#x} is outside the arena; nothing is given back"));
             return FreedSlots::default();
@@ -1197,7 +1356,7 @@ impl State {
                     let gpu = b.kind == Kind::Gpu;
                     self.blocks.remove(&page);
                     // Its 64 KiB stay counted, as the small page's.
-                    self.set_small(page, Small { gpu, used: u16::MAX });
+                    self.set_small(page, Small { gpu, used: u16::MAX, resting: 0 });
                     add(MADE_SMALL, 1);
                 }
                 _ => {
@@ -1224,8 +1383,24 @@ impl State {
         crate::pieces::released(address, (n as usize) << 12);
         crate::rt::released(address, (n as usize) << 12);
         if s.used != 0 {
+            let written = if published { self.written_slots(page, mask) } else { 0 };
+            if written != 0 {
+                if s.resting == 0 {
+                    self.resting_small.push(page);
+                }
+                s.resting |= written;
+                add(RESTED_SLOTS, u64::from(written.count_ones()));
+                static SAID: std::sync::Once = std::sync::Once::new();
+                SAID.call_once(|| {
+                    tracing::info!("streamed memory: slots given back while a storage read still wrote them rest until it is done");
+                });
+            }
             self.set_small(page, s);
-            return FreedSlots::single(s.gpu, longest_free(s.used).1);
+            return FreedSlots::single(s.gpu, longest_free(s.occupied()).1);
+        }
+        // (The whole page now goes through `give`'s own ask.)
+        if s.resting != 0 {
+            self.resting_small.retain(|&p| p != page);
         }
         self.index(page, self.small[&page], false);
         self.small.remove(&page);
@@ -1627,6 +1802,7 @@ unsafe fn alloc_map_locked(t: &Locked, map: *mut u8) -> Option<RefusalKind> {
         breach(format_args!("a resource map's hand-out before the arena was opened; it is refused"));
         return Some(RefusalKind::Budget);
     };
+    st.checked_slots = [false; 2];
     let mut done = 0;
     for i in 0..count {
         #[cfg(test)]
@@ -1651,7 +1827,7 @@ unsafe fn alloc_map_locked(t: &Locked, map: *mut u8) -> Option<RefusalKind> {
             // SAFETY: as above.
             let at = unsafe { chunk(map, i).add(1).read_unaligned() } as usize;
             if s < BIG {
-                let _ = st.unslot(t, at, slots_for(s), "a refused map's hand-out back");
+                let _ = st.unslot(t, at, slots_for(s), "a refused map's hand-out back", false);
             } else {
                 let kind = if i >= virtuals { Kind::Gpu } else { Kind::Cpu };
                 let _ = st.unblock(at, round64k(s), kind, "a refused map's hand-out back");
@@ -1786,7 +1962,7 @@ pub unsafe fn free_map(map: *mut u8) {
         let (at, size) = (field(i, 1) as usize, field(i, 2));
         let gpu = i >= first_physical;
         if size < BIG {
-            freed.merge(st.unslot(&t, at, slots_for(size), "a map's small chunk"));
+            freed.merge(st.unslot(&t, at, slots_for(size), "a map's small chunk", true));
             add(if gpu { FREED_SLOTS_GPU } else { FREED_SLOTS_CPU }, 1);
             continue;
         }
@@ -1837,7 +2013,7 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlo
             return FreedSlots::default();
         }
         if kept & 0xF != 0 {
-            return st.unslot(t, at + (usize::from(kept) << 12), 16 - u32::from(kept & 0xF), "a trim");
+            return st.unslot(t, at + (usize::from(kept) << 12), 16 - u32::from(kept & 0xF), "a trim", true);
         }
         return FreedSlots::default();
     }
@@ -1853,7 +2029,7 @@ fn trim(st: &mut State, t: &Locked, at: usize, size: u64, kept: u16) -> FreedSlo
     }
     let n = slots_for(size);
     if u32::from(kept) < n {
-        return st.unslot(t, at + (usize::from(kept) << 12), n - u32::from(kept), "a trim of a small chunk");
+        return st.unslot(t, at + (usize::from(kept) << 12), n - u32::from(kept), "a trim of a small chunk", true);
     }
     FreedSlots::default()
 }
@@ -1886,6 +2062,8 @@ const TRIMS: usize = 13;
 const REFUSED_BUDGET: usize = 14;
 const REFUSED_MAPS: usize = 15;
 const REFUSED_ROOM: usize = 16;
+/// Slots given back while a storage read wrote them, on a page that stays.
+const RESTED_SLOTS: usize = 20;
 const RESTED: usize = 21;
 const COMMITS: usize = 22;
 const DECOMMITS: usize = 23;
@@ -2116,7 +2294,8 @@ pub(crate) fn line(frames: f64) {
     // The registry walk and allocator lock below are only for the debug
     // line. Do not stop a title present or streaming worker for a hidden line.
     if !tracing::enabled!(tracing::Level::DEBUG) { return; }
-    let (counted, resting) = state().as_ref().map_or((0, 0), |s| (s.counted, s.resting.len()));
+    let (counted, resting, resting_small) =
+        state().as_ref().map_or((0, 0, 0), |s| (s.counted, s.resting.len(), s.resting_small.len()));
     let (used, budget) = title_use();
     let (textures, texture_bytes, texture_pages) =
         crate::texevents::placed_in(ARENA[0].load(Relaxed) as u64, ARENA[1].load(Relaxed) as u64);
@@ -2125,7 +2304,7 @@ pub(crate) fn line(frames: f64) {
          slot runs, {:.1} GPU slot runs ({:.1} new small pages); given back {:.1} CPU blocks, {:.1} GPU blocks, \
          {:.1} CPU slot runs, {:.1} GPU slot runs ({:.1} small pages emptied, {:.2} trims, {:.2} blocks made small \
          pages); refused {:.2} for the budget, {:.2} maps undone, {:.2} for room in the arena; blocks given back \
-         under a read {:.2} (resting now {}); now in use {:.1} MB by its count, {:.1} MB by the title's \
+         under a read {:.2} (resting now {}), slots of pages that stay {:.2} (pages with some now {}); now in use {:.1} MB by its count, {:.1} MB by the title's \
          (g_mem_stream_pool_used, budget {:.1} MB), arena committed {:.1} MB ({:.1} commits and {:.1} decommits a \
          frame, {:.3} ms in them); {:.1} asks whether a storage read writes a block, {:.3} ms in them; \
          textures placed in it now {} of \
@@ -2148,6 +2327,8 @@ pub(crate) fn line(frames: f64) {
         c[REFUSED_ROOM],
         c[RESTED],
         resting,
+        c[RESTED_SLOTS],
+        resting_small,
         mb(counted),
         mb(used),
         mb(budget),
@@ -2163,6 +2344,61 @@ pub(crate) fn line(frames: f64) {
         mb(crate::mips::given_up_bytes()),
         BREACHES.load(Relaxed),
     );
+}
+
+#[cfg(test)]
+mod resting_slot_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_slots_a_read_writes_rest() {
+        // A read over slots 3 and 4; slots 2 to 5 given back.
+        let read = 3..5;
+        let over = |from: u32, to: u32| from < read.end && read.start < to;
+        assert_eq!(written_slots_at(0b11_1100, over), 0b01_1000);
+        assert_eq!(written_slots_at(0b1000, over), 0b1000);
+        assert_eq!(written_slots_at(0b11, over), 0);
+        assert_eq!(written_slots_at(0, over), 0);
+        // Given back in two pieces around the read: neither rests.
+        assert_eq!(written_slots_at(0b10_0100, over), 0);
+    }
+
+    #[test]
+    fn resting_slots_are_not_handed_out() {
+        let mut st = State::new(0x10_0000, 4);
+        st.set_small(0, Small { gpu: true, used: 0xFF00, resting: 0x0003 });
+        assert_eq!(st.page_with_run(7, true), None);
+        assert_eq!(st.page_with_run(6, true), Some(0));
+        assert_eq!(first_fit(st.small[&0].occupied(), 6), Some(2));
+        // Nobody writes them any more (no question installed, or none in flight there).
+        st.resting_small.push(0);
+        st.settle_slots(false);
+        assert_eq!(st.small[&0].resting, 3);
+        st.settle_slots(true);
+        assert_eq!(st.small[&0].resting, 0);
+        assert!(st.resting_small.is_empty());
+        assert_eq!(st.page_with_run(8, true), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod grow_tests {
+    use super::*;
+    const MB: u64 = 1 << 20;
+
+    #[test]
+    fn the_pool_grows_with_the_card_room_between_its_own_and_the_most() {
+        let (own, most) = (3977 * MB & !0xFFFF, 4500 * MB);
+        // Plenty of room: up to the most asked for.
+        assert_eq!(grown_budget(own, most, 3900 * MB, Some(2000 * MB)), most);
+        // Some room: the use and the room less the margin.
+        assert_eq!(grown_budget(own, most, 3900 * MB, Some(328 * MB)), 4100 * MB);
+        // None: the title's own, never under it.
+        assert_eq!(grown_budget(own, most, 3000 * MB, Some(0)), own);
+        assert_eq!(grown_budget(own, most, 3000 * MB, None), own);
+        // Never under the use where it had grown.
+        assert_eq!(grown_budget(own, most, 4200 * MB, Some(0)), 4200 * MB);
+    }
 }
 
 #[cfg(test)]

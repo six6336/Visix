@@ -11,6 +11,8 @@ connection with the maker of the game, Microsoft, NVIDIA or AMD, and the project
 
 Türkçe kılavuz: [launcher/package/OKU-BENI.txt](launcher/package/OKU-BENI.txt)
 
+<p align="right"><sub>made by six#0189 on Fluxer</sub></p>
+
 ## What is in it
 
 - **A launcher** (`Visix.exe`) in ten languages: choose the game folder, let it check the computer, download the

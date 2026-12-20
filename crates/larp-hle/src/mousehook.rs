@@ -256,6 +256,8 @@ impl AtomicPair {
     }
 }
 
+/// The last `take_motion` took the gathered counts now (false: a second camera got the first's).
+static LOOK_FRESH: AtomicBool = AtomicBool::new(true);
 /// Mouse counts not yet given to the camera (indivisible `(dx, dy)` pair).
 static CAM_DELTA: AtomicPair = AtomicPair::new();
 /// Total raw packets received since last diagnostic log.
@@ -473,8 +475,10 @@ fn take_motion(block: usize, engine_ms: u32) -> (f32, f32, f32) {
     let elapsed_us = now.saturating_sub(latch.last_us);
     if same_tick_blend(block, latch.last_block, engine_ms, latch.last_engine_ms, elapsed_us) {
         record_diag(now, elapsed_us, 0, true);
+        LOOK_FRESH.store(false, Ordering::Relaxed);
         return (latch.last_ex, latch.last_ey, latch.last_hold);
     }
+    LOOK_FRESH.store(true, Ordering::Relaxed);
     let (dx, dy) = CAM_DELTA.take();
     let stale = last == 0 || now.saturating_sub(last) >= LIVE_US;
     let (raw_dx, raw_dy) = if stale {
@@ -526,7 +530,12 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
     // SAFETY: `base + ENGINE_TIME_MS` lies inside the known build's mapped `.data`.
     let now_ms = unsafe { ((base + ENGINE_TIME_MS) as *const u32).read_unaligned() };
     let (dx, dy, hold) = take_motion(block as usize, now_ms);
+    // `LARP_FRAME_WARP` (any mode): this tick's look in the ledger, a still one too (one cached load unset).
+    let ledger = LOOK_FRESH.load(Ordering::Relaxed) && larp_gpu::framewarp::on();
     if dx == 0.0 && dy == 0.0 && hold <= 0.0 {
+        if ledger {
+            ledger_add(0.0, 0.0, None);
+        }
         return;
     }
     let _ = std::panic::catch_unwind(|| {
@@ -550,6 +559,13 @@ unsafe extern "C" fn look_returned(_rax: u64, slot: *mut u64) {
                 let cur_p = pitch_ptr.read_unaligned();
                 heading_ptr.write_unaligned(if cur_h.is_finite() { cur_h + dh } else { dh });
                 pitch_ptr.write_unaligned(if cur_p.is_finite() { cur_p + dp } else { dp });
+                if ledger {
+                    ledger_add(dh, dp, Some((sx, sy)));
+                    larp_gpu::framewarp::record_look(dh, dp);
+                    larp_gpu::framewarp::set_vehicle(in_vehicle());
+                }
+            } else if ledger {
+                ledger_add(0.0, 0.0, None);
             }
             // Keep the block's "looked lately" fields smoothly populated across slow
             // mouse pans (decaying over 150 ms) so controller follow springs don't snap.
@@ -759,5 +775,220 @@ mod tests {
         assert!(!same_tick_blend(0x1000, 0x1000, 5000, 5000, 500));
         assert!(!same_tick_blend(0x2000, 0x1000, 5025, 5000, 12_000));
         assert!(!same_tick_blend(0x2000, 0x1000, 5000, 5000, 60_000));
+    }
+}
+
+// ---- `LARP_FRAME_WARP`: the mouse ledger (Reflex 2 Frame Warp) ----
+//
+// Ported from the 14 Dec larp fork (`crates/larp-hle/src/mouselook.rs`,
+// GPL-3.0-or-later), fitted to this hook's smoothed look. Each game tick's
+// look (keyed by the Reflex tick number, `larp_gpu::reflex::tick`) and the
+// turn it added to the title's look block, in radians as the look adds them.
+// At the present of frame F (the tick that built it), the turn a warp would
+// apply is what the looks of the ticks after F took plus the counts still
+// gathered and not taken ([`ledger_turn`]). Written only while the switch is
+// set; unset nothing here runs (one cached load per look).
+
+/// Ticks kept: the simulation runs about one frame ahead of the present.
+const LEDGER: usize = 16;
+
+#[derive(Clone, Copy, Default)]
+struct LedgerEntry {
+    /// The Reflex tick the look ran in (0: outside a tick, never matched).
+    tick: u64,
+    /// Radians the tick's looks added (heading counterclockwise seen from
+    /// above, pitch up), and when its last look ran (µs, `now_us`).
+    heading: f32,
+    pitch: f32,
+    at_us: u64,
+}
+
+/// The ring (newest at `.1 - 1`), and the zoom scales of the last look
+/// that turned (for the counts still pending).
+static LEDGER_RING: Mutex<([LedgerEntry; LEDGER], usize, (f32, f32))> =
+    Mutex::new(([LedgerEntry { tick: 0, heading: 0.0, pitch: 0.0, at_us: 0 }; LEDGER], 0, (1.0, 1.0)));
+static LEDGER_SOURCE: std::sync::Once = std::sync::Once::new();
+
+/// A look took `heading`/`pitch` radians (`scales`: the block's zoom scales
+/// when it turned): added to this tick's entry, or a new one.
+fn ledger_add(heading: f32, pitch: f32, scales: Option<(f32, f32)>) {
+    LEDGER_SOURCE.call_once(|| larp_gpu::framewarp::set_mouse_source(ledger_turn));
+    let tick = larp_gpu::reflex::tick();
+    let at_us = now_us();
+    let mut ring = LEDGER_RING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = scales {
+        ring.2 = s;
+    }
+    let newest = (ring.1 + LEDGER - 1) % LEDGER;
+    if tick != 0 && ring.0[newest].tick == tick {
+        let e = &mut ring.0[newest];
+        e.heading += heading;
+        e.pitch += pitch;
+        e.at_us = at_us;
+        return;
+    }
+    let at = ring.1 % LEDGER;
+    ring.0[at] = LedgerEntry { tick, heading, pitch, at_us };
+    ring.1 = (at + 1) % LEDGER;
+}
+
+/// For `larp_gpu::framewarp` at the present of frame `frame` (the Reflex
+/// tick that built it; 0: none): the turn since that tick's look.
+fn ledger_turn(frame: u64) -> larp_gpu::framewarp::Sample {
+    use larp_gpu::framewarp::Sample;
+    if BASE.load(Ordering::Relaxed) == 0 {
+        return Sample { idle: Some("no_look_hook"), ..Sample::default() };
+    }
+    if !mouse::mouse_captured() {
+        return Sample { idle: Some("not_captured"), ..Sample::default() };
+    }
+    if cached_radial_wheel_active() || mouse::right_stick_mouse_active() {
+        return Sample { idle: Some("weapon_wheel"), ..Sample::default() };
+    }
+    if !camera_live() {
+        return Sample { idle: Some("no_camera"), ..Sample::default() };
+    }
+    let sens = *CAMERA_SENS * mouse::camera_look_sensitivity();
+    let invert_y = mouse::look_invert_y();
+    let (rx, ry) = AtomicPair::unpack(CAM_DELTA.0.load(Ordering::Acquire));
+    let ring = LEDGER_RING.lock().unwrap_or_else(|e| e.into_inner());
+    let (sx, sy) = ring.2;
+    // The counts gathered and not yet taken by a look, as the look would add them.
+    let mut heading = -(rx as f32) * sens * sx;
+    let mut pitch = if invert_y { ry as f32 } else { -(ry as f32) } * sens * sy;
+    let mut sample = Sample { vehicle: in_vehicle(), ..Sample::default() };
+    if frame == 0 {
+        sample.heading = heading;
+        sample.pitch = pitch;
+        return sample;
+    }
+    let mut oldest = u64::MAX;
+    for e in ring.0.iter().filter(|e| e.tick != 0) {
+        oldest = oldest.min(e.tick);
+        if e.tick == frame {
+            sample.keyed = true;
+            sample.own_heading = e.heading;
+            sample.own_pitch = e.pitch;
+            sample.age_us = now_us().saturating_sub(e.at_us);
+        } else if e.tick > frame {
+            heading += e.heading;
+            pitch += e.pitch;
+            sample.ahead += 1;
+        }
+    }
+    // Ticks between the frame's and the oldest kept would be missing: unkeyed.
+    if oldest > frame {
+        sample.keyed = false;
+    }
+    sample.heading = heading;
+    sample.pitch = pitch;
+    sample
+}
+
+// ---- `LARP_FRAME_WARP`: is the local player in a vehicle ----
+//
+// PORTED, GPL: from larp frontier RC12-Hotfix.2.0 (4f9ca4c)
+// `crates/larp-hle/src/vehicle.rs` (GPL-3.0-or-later; the file credits
+// Darner, GPL-3.0): constants :125-140, `ptr_ok_u16` :241-243, the seat's
+// player read :412-417, `ecs_slot_ptr` :493-524, `ped_comp` :528-545,
+// `vehicle_ped_is_in` :585-611, for the same build (b99f876b). Only read
+// while `LARP_FRAME_WARP` is set (the warp's vehicle scale, default 0: no
+// warp in a vehicle). Flag before anything is shared.
+
+const ENTITY_TYPE_VEHICLE: u8 = 2;
+const ENTITY_TYPE_PED: u8 = 3;
+const INVALID_HANDLE_IDX: u32 = 0x0001_ffff;
+const PED_COMP_STRIDE: usize = 0x0abb_eecc;
+const PED_COMP_MAP: usize = 0x0abb_eed8;
+const PED_COMP_POOLS: usize = 0x0abb_eee8;
+const PED_COMP_VEH_ALT: usize = 0x46;
+const PED_COMP_VEHICLE: usize = 0x47;
+const PED_IN_VEHICLE_BIT: u32 = 0x20;
+
+fn ptr_ok_u16(at: u64) -> bool {
+    at >= 0x1_0000 && (at >> 47) == 0 && (at & 1) == 0
+}
+
+/// The local player sits in a vehicle (any seat): false without the look
+/// hook, without a player, or when any table read does not check out.
+pub fn in_vehicle() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    if base == 0 {
+        return false;
+    }
+    // SAFETY: the image of [`BUILD`] (the hook went in only for it); its
+    // local player and entity tables, each pointer checked before it is
+    // read through.
+    unsafe {
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_unaligned();
+        if !ptr_ok(player) {
+            return false;
+        }
+        let handle = ((player + 0x9c) as *const u32).read_unaligned();
+        vehicle_ped_is_in(base, player, handle).is_some()
+    }
+}
+
+/// # Safety
+/// `map` and `pools` may be any values.
+unsafe fn ecs_slot_ptr(ent_idx: usize, stride: usize, map: u64, pools: u64, comp_id: usize) -> Option<u64> {
+    if ent_idx == INVALID_HANDLE_IDX as usize || !(1..=512).contains(&stride) || comp_id >= stride || !ptr_ok_u16(map) || !ptr_ok(pools) {
+        return None;
+    }
+    // SAFETY: pointer-shaped tables, the component below the stride.
+    unsafe {
+        let slot = (map as *const u16).add(ent_idx * stride + comp_id).read_unaligned();
+        if slot == 0xffff {
+            return None;
+        }
+        let pool_base = ((pools + (comp_id * 16) as u64) as *const u64).read_unaligned();
+        let elem_size = ((pools + (comp_id * 16 + 8) as u64) as *const u64).read_unaligned();
+        if !ptr_ok(pool_base) || !(1..=0x4_0000).contains(&elem_size) {
+            return None;
+        }
+        let comp = pool_base.checked_add(u64::from(slot).checked_mul(elem_size)?)?;
+        ptr_ok(comp).then_some(comp)
+    }
+}
+
+/// # Safety
+/// `base` is the image of [`BUILD`].
+unsafe fn ped_comp(base: usize, ped_handle: u32, comp_id: usize) -> Option<u64> {
+    if (ped_handle & 0x003e_0000) != 0x0006_0000 {
+        return None;
+    }
+    // SAFETY: `.data` globals of the image.
+    unsafe {
+        let stride = ((base + PED_COMP_STRIDE) as *const u32).read_unaligned() as usize;
+        let map = ((base + PED_COMP_MAP) as *const u64).read_unaligned();
+        let pools = ((base + PED_COMP_POOLS) as *const u64).read_unaligned();
+        ecs_slot_ptr((ped_handle & INVALID_HANDLE_IDX) as usize, stride, map, pools, comp_id)
+    }
+}
+
+/// # Safety
+/// `base` is the image of [`BUILD`]; `player` a checked pointer.
+unsafe fn vehicle_ped_is_in(base: usize, player: u64, ped_handle: u32) -> Option<u64> {
+    // SAFETY: the player checked a ped, then its vehicle components.
+    unsafe {
+        if ((player + 0x30) as *const u8).read() != ENTITY_TYPE_PED {
+            return None;
+        }
+        if let Some(comp) = ped_comp(base, ped_handle, PED_COMP_VEHICLE) {
+            let flags = ((comp + 0x10) as *const u32).read_unaligned();
+            let veh = ((comp + 0x898) as *const u64).read_unaligned();
+            if flags & PED_IN_VEHICLE_BIT != 0 && ptr_ok(veh) && ((veh + 0x30) as *const u8).read() == ENTITY_TYPE_VEHICLE {
+                return Some(veh);
+            }
+        }
+        if let Some(comp) = ped_comp(base, ped_handle, PED_COMP_VEH_ALT)
+            && ((comp + 0xdb2) as *const u8).read() & 1 != 0
+        {
+            let veh = ((comp + 0xda0) as *const u64).read_unaligned();
+            if ptr_ok(veh) && ((veh + 0x30) as *const u8).read() == ENTITY_TYPE_VEHICLE {
+                return Some(veh);
+            }
+        }
+        None
     }
 }

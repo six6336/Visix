@@ -1,5 +1,5 @@
-//! Clean-room Rust surgical recompilation of RAGE's hot job-dependency ring
-//! allocator and lock-free node enqueue (`game_scarlett_master.exe` 1.0.2.1):
+//! Clean-room Rust surgical recompilation of the guest engine's hot job-dependency ring
+//! allocator and lock-free node enqueue (target title 1.0.2.1):
 //!
 //! - `JOB_AllocDependencySlotRing` (`+0x55ae4b0`): eliminates 32-bit hardware
 //!   `DIV` inside the ring cursor `LOCK CMPXCHG` retry loop via branchless wrap

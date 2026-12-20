@@ -199,6 +199,32 @@ pub fn first_person_fov() -> Option<f32> {
     (degrees != 0).then_some(f32::from(degrees))
 }
 
+/// The `rain_fix` option: 0 not said, 1 off, 2 on.
+static RAIN_FIX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Whether the rain fix's hook stands on this build (`apps/larp` `rain`).
+static RAIN_HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The `weather_fix` option, read once before the title runs.
+static WEATHER_FIX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the rain fix is asked for; `None`: left at default.
+pub fn rain_fix() -> Option<bool> {
+    match RAIN_FIX.load(Ordering::Relaxed) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}
+
+/// The rain fix can act: its hook is placed.
+pub fn set_rain_hook_available() {
+    RAIN_HOOK.store(true, Ordering::Relaxed);
+}
+
+/// Whether the weather fix is asked for (`apps/larp` `weather`).
+pub fn weather_fix() -> bool {
+    WEATHER_FIX.load(Ordering::Relaxed)
+}
+
 /// The choice of `s` whose text is `value` (any case) or whose number it
 /// is; `Some(None)` for `default`, `None` if it is neither.
 fn parse(s: &Setting, value: &str) -> Option<Pick> {
@@ -311,7 +337,21 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             _ => None,
         },
         Target::FirstPersonFov => s.choices.iter().find(|c| c.text == text.trim()).map(|c| c.value),
-        Target::TextureDetail | Target::FirstPerson => match text.trim() {
+        // `off`, `16x`, or the level as a number.
+        Target::TextureFiltering => match text.trim() {
+            "0" => Some(0.0),
+            t => s
+                .choices
+                .iter()
+                .find(|c| c.text.eq_ignore_ascii_case(t))
+                .map(|c| c.value)
+                .or_else(|| t.parse::<f64>().ok().filter(|v| [2.0, 4.0, 8.0, 16.0].contains(v))),
+        },
+        Target::ReflectionClarity => match text.trim() {
+            t @ ("0" | "1" | "2" | "3") => t.parse::<f64>().ok(),
+            t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
+        },
+        Target::TextureDetail | Target::FirstPerson | Target::RainFix | Target::WeatherFix | Target::ScreenEffect(_) | Target::PresentQueue => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -352,7 +392,11 @@ fn ours(target: Target, value: Option<f64>) {
             Some(2.0) => Mode::Boost,
             _ => Mode::On,
         }),
-        Target::Reflex2 => larp_gpu::skodar::set_reflex2(value.is_some_and(|v| v >= 0.5)),
+        Target::Reflex2 => {
+            let on = value.is_some_and(|v| v >= 0.5);
+            larp_gpu::framewarp::ask(on);
+            larp_gpu::skodar::set_reflex2(on);
+        }
         Target::FrameGeneration => {
             larp_gpu::dlssfg::ask(value.unwrap_or(0.0) as u32);
         }
@@ -366,7 +410,27 @@ fn ours(target: Target, value: Option<f64>) {
         Target::TextureDetail => larp_gpu::cardmem::ask_texture_drop_setting(value.map(|v| v as u32)),
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
+        Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v != 0.0 { 2 } else { 1 }), Ordering::Relaxed),
+        Target::WeatherFix => WEATHER_FIX.store(value == Some(1.0), Ordering::Relaxed),
+        Target::TextureFiltering => larp_gpu::aniso::ask(value.map(|v| v as u32)),
+        Target::PresentQueue => larp_gpu::ask_present_queue(value.map(|v| v != 0.0)),
+        Target::ScreenEffect(larp_game::settings::ScreenEffect::Edges) => {
+            crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0));
+        }
+        Target::ScreenEffect(effect) => {
+            use larp_game::settings::ScreenEffect;
+            use larp_gpu::postfx::{Effect, ask};
+            ask(
+                match effect {
+                    ScreenEffect::DepthOfField => Effect::DepthOfField,
+                    ScreenEffect::Vignette => Effect::Vignette,
+                    ScreenEffect::HeatHaze | ScreenEffect::Edges => Effect::HeatHaze,
+                },
+                value != Some(0.0),
+            );
+        }
         Target::RayReconstruction => larp_gpu::rr::ask(value.map(|v| v != 0.0)),
+        Target::ReflectionClarity => crate::rt_clarity::set(value.unwrap_or(0.0) as u8),
         Target::FirstPersonFov => FIRST_PERSON_FOV.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
         Target::Language => {
             const LANG_TAGS: [&str; 10] =
@@ -418,11 +482,16 @@ fn ours_status(target: Target) -> String {
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening => larp_gpu::sharpen::status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
+        Target::ReflectionClarity => crate::rt_clarity::status(),
         Target::Exposure => larp_gpu::planes::exposure_status(),
         Target::HudPlacement | Target::HudScale => String::new(),
         Target::FrameGenerator => larp_gpu::dlssfg::status(),
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
+        Target::RainFix if rain_fix() == Some(true) && !RAIN_HOOK.load(Ordering::Relaxed) => "not in effect on this build".into(),
+        Target::RainFix | Target::WeatherFix | Target::ScreenEffect(_) => String::new(),
+        Target::TextureFiltering => larp_gpu::aniso::status(),
+        Target::PresentQueue => larp_gpu::present_queue_status(),
         Target::Language | Target::FirstPerson | Target::FirstPersonFov | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
     }
 }
@@ -846,7 +915,13 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::NvapiCvv
             | Target::FirstPerson
             | Target::FirstPersonFov
+            | Target::RainFix
+            | Target::WeatherFix
+            | Target::ScreenEffect(_)
+            | Target::TextureFiltering
+            | Target::PresentQueue
             | Target::RayReconstruction
+            | Target::ReflectionClarity
             | Target::Language => None,
         }
     }
@@ -895,7 +970,13 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::NvapiCvv
             | Target::FirstPerson
             | Target::FirstPersonFov
+            | Target::RainFix
+            | Target::WeatherFix
+            | Target::ScreenEffect(_)
+            | Target::TextureFiltering
+            | Target::PresentQueue
             | Target::RayReconstruction
+            | Target::ReflectionClarity
             | Target::Language => {}
         }
     }

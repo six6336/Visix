@@ -12,6 +12,7 @@
 // count (groups 5+ empty, group 4 partial), an all-invalid count (nothing written), 1500 groups (27k dwords).
 // Card time: 15 groups 169 -> 4.1 us; 1500 groups 2018 -> 34.8 us.
 #include "view_heap_layout.hlsli"
+#include "high_product.hlsli"
 static bool _3702;
 static uint _3720;
 
@@ -58,7 +59,7 @@ void comp_main()
     precise float _121 = 1.0f / float(_118);
     precise float _123 = 4294966784.0f * _121;
     uint _129 = WaveReadLaneFirst(uint(_123));
-    uint _143 = uint((uint64_t(_74) * uint64_t(_129 + uint((uint64_t(_129) * uint64_t((-_118) * _129)) >> 32ull))) >> 32ull);
+    uint _143 = high_product(_74, _129 + high_product(_129, (-_118) * _129));
     uint _145 = _74 - (_143 * _118);
     bool _146 = _118 <= _145;
     uint _148 = _146 ? (_145 - _118) : _145;
