@@ -178,7 +178,9 @@ fn localize_start_reason(why: &str) -> &str {
 /// default, which leaves the title's own values.
 pub(super) fn default_text() -> String {
     let mut out = String::from(
-        "; The compatibility layer's settings for this title: the title's graphics settings, which the
+        "; Visix, made by six#0189 on Fluxer.
+;
+; The compatibility layer's settings for this title: the title's graphics settings, which the
 ; console build has no menu for, and the layer's own options.
 ;
 ; `default` leaves the title's own value (the layer's, for one of the layer's options): with every key at

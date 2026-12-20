@@ -1062,6 +1062,18 @@ pub fn prepare() -> Result<String, String> {
     let available = map.get_i32(c"SuperSampling.Available");
     let old_driver = map.get_i32(c"SuperSampling.NeedsUpdatedDriver");
     let init_result = map.get_i32(c"SuperSampling.FeatureInitResult");
+    // `LARP_FRAME_WARP=ngx-verify|ngx` (Reflex 2 Frame Warp, from the 14 Dec larp fork): what NGX says of its
+    // late warp (feature 15) here, said once. Unset: nothing read.
+    if crate::framewarp::ngx_asked() {
+        tracing::info!(
+            available = ?map.get_i32(c"Latewarp.Available"),
+            needs_updated_driver = ?map.get_i32(c"Latewarp.NeedsUpdatedDriver"),
+            min_driver_major = ?map.get_u32(c"Latewarp.MinDriverVersionMajor"),
+            min_driver_minor = ?map.get_u32(c"Latewarp.MinDriverVersionMinor"),
+            init_result = ?map.get_i32(c"Latewarp.FeatureInitResult"),
+            "LARP_FRAME_WARP: NGX capability of the late warp (feature 15) in this run"
+        );
+    }
     let rr_available =
         map.get_i32(c"SuperSamplingDenoising.Available") == Some(1) && rr_runtime_present(model.as_deref());
     // SAFETY: a map from `get_capability`, which the caller destroys.

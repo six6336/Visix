@@ -1,5 +1,5 @@
 //! Clean-room Rust surgical recompilation of the title's descriptor-table
-//! builders (`game_scarlett_master.exe` 1.0.2.1):
+//! builders (target title 1.0.2.1):
 //!
 //! - `vic_FillGraphicsDescriptorTable` (`+0x4d9efd0`, 544 B)
 //! - `vic_FillComputeDescriptorTable` (`+0x4eec8e0`, 565 B)
@@ -9,16 +9,16 @@
 //!
 //! Replaces all six per-record assembly trampolines (`descriptor_sites`),
 //! hoists `port_descriptors::MARKS` bounds checks once per table, tracks
-//! persistent-table descriptor copies that port #2 missed, and optionally
+//! persistent-table descriptor copies, and optionally
 //! elides unchanged 32-byte stores + dirty marks via a 1-bit-per-slot seen
-//! bitmap (`VICTORY_RECOMP_SKIP_SAME`).
+//! bitmap (`LARP_RECOMP_SKIP_SAME`).
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU64, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
 use super::{FunctionTarget, RecompStatus};
 
-/// Matches `victory_gpu::port_descriptors::Marks` (`#[repr(C)]`, 32 bytes).
+/// Matches the GPU layer's descriptor marks (`#[repr(C)]`, 32 bytes).
 #[repr(C)]
 pub struct Marks {
     pub start: AtomicU64,
@@ -33,7 +33,7 @@ const _: () = assert!(std::mem::size_of::<Marks>() == 32);
 const CHUNK: usize = 128;
 
 // ---------------------------------------------------------------------------
-// Image offsets & verified prologue signatures (game_scarlett_master.exe 1.0.2.1).
+// Image offsets & verified prologue signatures (target title 1.0.2.1).
 
 pub const GFX_TABLE_FILL_RVA: usize = 0x4d9_efd0;
 pub const CMP_TABLE_FILL_RVA: usize = 0x4ee_c8e0;
@@ -264,9 +264,9 @@ pub(crate) fn table_stats() -> (u64, u64, u64, u64, u64, u64) {
     (gfx, cmp, persistent, written, skipped, cbv_elided)
 }
 
-/// `victory_gpu::descriptor::VIEW_TAG` (`b"vVIE"` in little-endian dword 0).
+/// The GPU layer's view tag (`b"vVIE"` in little-endian dword 0).
 const VIEW_TAG_U32: u32 = u32::from_le_bytes(*b"vVIE");
-/// `victory_gpu::descriptor::CONSTANT` (`1` in bits 30..32 of dword 2).
+/// The GPU layer's constant kind (`1` in bits 30..32 of dword 2).
 const CONSTANT_KIND: u32 = 1;
 
 #[inline(always)]
@@ -426,7 +426,7 @@ unsafe fn fill_descriptor_table(
     tl: TableLayout,
     is_gfx: bool,
 ) {
-    // SAFETY: all pointer offsets are verified against `game_scarlett_master.exe` 1.0.2.1.
+    // SAFETY: all pointer offsets are verified against target title 1.0.2.1.
     unsafe {
         let srv_count = *layout.add(0x0b) as usize;
         let uav_count = *layout.add(0x0d) as usize;
@@ -585,23 +585,19 @@ unsafe extern "win64" fn recomp_cmp_table_fill(ctx: *mut u8, layout: *const u8, 
 
 type CopyDescriptorsSimpleFn = unsafe extern "win64" fn(*mut u8, u32, *mut u8, *const u8, u32);
 
-/// Shared gated copy: direct 32-byte store + `MARKS` update when `dev[0x18] == 0`,
-/// otherwise delegates to `ID3D12Device::CopyDescriptorsSimple` (vtable `+0xC0`).
+/// Shared gated copy for persistent descriptor tables: always delegates to
+/// `ID3D12Device::CopyDescriptorsSimple` (vtable `+0xC0`) so every persistent
+/// slot write acquires its `descriptor::writing(dst)` stripe guard and updates
+/// `tablefill::written` coherently (preventing torn two-half snapshots).
 #[inline(always)]
 unsafe fn copy_gated_record(dst: *mut u8, src: *const u8, base: usize) {
     // SAFETY: verified against `+0x4fd2b50`, `+0x4fd2bf0`, `+0x4fd2c60`.
     unsafe {
         let dev = *((base + DEVICE_PTR_RVA) as *const *mut u8);
-        if *dev.add(0x18) == 0 {
-            let heap = load_heap_view(SKIP_SAME.load(Relaxed));
-            let did_write = write_32_checked(dst, src, heap);
-            record_local(0, 0, 1, u64::from(did_write), u64::from(!did_write), 0);
-        } else {
-            let vtable = *(dev as *const *const usize);
-            let copy_simple: CopyDescriptorsSimpleFn = std::mem::transmute(*vtable.add(0xc0 / 8));
-            copy_simple(dev, 1, dst, src, 0);
-            record_local(0, 0, 1, 1, 0, 0);
-        }
+        let vtable = *(dev as *const *const usize);
+        let copy_simple: CopyDescriptorsSimpleFn = std::mem::transmute(*vtable.add(0xc0 / 8));
+        copy_simple(dev, 1, dst, src, 0);
+        record_local(0, 0, 1, 1, 0, 0);
     }
 }
 
@@ -1099,24 +1095,23 @@ mod tests {
             let e_uav = 3u32 << 16; // slot 3
             let e_cbv = 4u32 << 16; // slot 4
 
+            let _ = (&marks, &slots, &chunks);
             recomp_copy_srv_gated(table.as_mut_ptr().cast(), &e_srv, std::ptr::null());
+            assert_eq!(LAST_DST.load(Relaxed), heap_mem.as_ptr().add(2 * 32) as usize);
+            assert_eq!(LAST_SRC.load(Relaxed), null_srv.as_ptr() as usize);
             recomp_copy_uav_gated(table.as_mut_ptr().cast(), &e_uav, std::ptr::null());
+            assert_eq!(LAST_DST.load(Relaxed), heap_mem.as_ptr().add(3 * 32) as usize);
+            assert_eq!(LAST_SRC.load(Relaxed), null_uav.as_ptr() as usize);
             recomp_copy_cbv_gated(heap_mem.as_mut_ptr(), e_cbv, std::ptr::null());
+            assert_eq!(LAST_DST.load(Relaxed), heap_mem.as_ptr().add(4 * 32) as usize);
+            assert_eq!(LAST_SRC.load(Relaxed), null_cbv.as_ptr() as usize);
+            assert_eq!(COPY_SIMPLE_CALLS.load(Relaxed), 3);
 
-            assert_eq!(&heap_mem[2 * 32..3 * 32], &null_srv);
-            assert_eq!(&heap_mem[3 * 32..4 * 32], &null_uav);
-            assert_eq!(&heap_mem[4 * 32..5 * 32], &null_cbv);
-            assert_eq!(slots[2].load(Relaxed), 1);
-            assert_eq!(slots[3].load(Relaxed), 1);
-            assert_eq!(slots[4].load(Relaxed), 1);
-            assert_eq!(chunks[0].load(Relaxed), 1);
-            assert_eq!(COPY_SIMPLE_CALLS.load(Relaxed), 0);
-
-            // Now flip dev[0x18] = 1 -> must dispatch to CopyDescriptorsSimple vtable +0xC0.
+            // Flip dev[0x18] = 1 -> still dispatches coherently through CopyDescriptorsSimple vtable +0xC0.
             std::ptr::write_volatile(&mut dev[0x18], 1);
             let e_cbv_5 = 5u32 << 16;
             recomp_copy_cbv_gated(heap_mem.as_mut_ptr(), e_cbv_5, std::ptr::null());
-            assert_eq!(COPY_SIMPLE_CALLS.load(Relaxed), 1);
+            assert_eq!(COPY_SIMPLE_CALLS.load(Relaxed), 4);
             assert_eq!(LAST_DST.load(Relaxed), heap_mem.as_ptr().add(5 * 32) as usize);
             assert_eq!(LAST_SRC.load(Relaxed), null_cbv.as_ptr() as usize);
 

@@ -22,6 +22,17 @@ pub enum Kind {
     F32,
 }
 
+/// The title's screen effects the layer can leave out (`larp_gpu::postfx`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenEffect {
+    DepthOfField,
+    Vignette,
+    HeatHaze,
+    /// The dark screen edges, the vignette and the vignettes asked for, through the title's own
+    /// post-processing values (`larp_hle::screenfx`): no program changes.
+    Edges,
+}
+
 /// What an option sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -64,8 +75,21 @@ pub enum Target {
     /// The first-person view's horizontal field of view in degrees at 16:9
     /// (`apps/larp` `first_person_fov`); default leaves the camera alone.
     FirstPersonFov,
+    /// Rain that falls from the title's rain clouds (`apps/larp` `rain`): 0 off, 1 on.
+    RainFix,
+    /// The title's stuck season and weather locks (`apps/larp` `weather`): 0 off, 1 on.
+    WeatherFix,
+    /// One of the title's screen effects (`larp_gpu::postfx`): 0 left out, 1 kept.
+    ScreenEffect(ScreenEffect),
+    /// The anisotropic level of the title's surface texture samplers (`larp_gpu::aniso`): 0 the
+    /// title's own, else 2 to 16.
+    TextureFiltering,
+    /// Whether the swap chain presents from a queue of its own (`larp_gpu::host::present_queue_wanted`).
+    PresentQueue,
     /// DLSS Ray Reconstruction in place of DLSS (`larp-gpu` `rr`).
     RayReconstruction,
+    /// The title's reflection denoiser (`larp-hle` `rt_clarity`): 0 off, 1 crisp, 2 raw, 3 auto.
+    ReflectionClarity,
     /// Display language for the layer's menu, overlay and advisor
     /// (`larp_core::i18n`): index into `LANGUAGE_TAGS`, or `None` for auto.
     Language,
@@ -97,7 +121,13 @@ impl Target {
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
+            Target::RainFix => Some("off"),
+            Target::WeatherFix => Some("off"),
+            Target::ScreenEffect(_) => Some("on"),
+            Target::TextureFiltering => Some("off"),
+            Target::PresentQueue => Some("on"),
             Target::RayReconstruction => Some("off"),
+            Target::ReflectionClarity => Some("off"),
         }
     }
 
@@ -120,7 +150,13 @@ impl Target {
             | Target::NvapiCvv
             | Target::FirstPerson
             | Target::FirstPersonFov
+            | Target::RainFix
+            | Target::WeatherFix
+            | Target::ScreenEffect(_)
+            | Target::TextureFiltering
+            | Target::PresentQueue
             | Target::RayReconstruction
+            | Target::ReflectionClarity
             | Target::Language => false,
         }
     }
@@ -286,6 +322,7 @@ pub const SETTINGS: &[Setting] = &[
         // every apply.
         target: field(0x660, Kind::U32),
         choices: &[
+            c("25", 25.0),
             c("30", 30.0),
             c("40", 40.0),
             c("60", 60.0),
@@ -423,10 +460,10 @@ pub const SETTINGS: &[Setting] = &[
         key: "reflex2",
         page: Page::Picture,
         label: "Reflex 2 Frame Warp",
-        about: "NVIDIA's Frame Warp: the driver, at the last moment before the screen, nudges the ready picture by how far the camera turned since you moved, cutting the wait the pad's turn has to show. Needs Skodar as the frame generator and sl.latewarp.dll in the reflex2 folder beside larp.exe (Streamline 2.12); off, or without them, Reflex stays as the row above. A change takes effect at the next frame.",
+        about: "NVIDIA Reflex 2 Frame Warp: just before the screen, the finished picture is turned to your newest mouse movement, so the camera answers the mouse sooner. Mouse only; NVIDIA Reflex must be on; off while frame generation is on. Uses NVIDIA's nvngx_latewarp.dll (310.7 or newer) in the dlss folder; without it, Visix's own warp. Takes effect at the next start.",
         target: Target::Reflex2,
         choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Now,
+        when: When::Start("Frame Warp is set up once, when the game starts"),
         env: Some("LARP_REFLEX2"),
     },
     Setting {
@@ -460,6 +497,86 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_FIRST_PERSON"),
     },
     Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Rain fix",
+        about: "Rain that falls: most of the game's rain weathers bring the clouds and no drops, and this gives them the game's own rain of their kind. Story missions keep the game's weather. Rain takes some of the card's time while it falls. Game build 1.0.2.1 only.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_RAIN_FIX"),
+    },
+    Setting {
+        key: "weather_fix",
+        page: Page::Picture,
+        label: "Weather fix",
+        about: "Lets go of weather a mission left locked and moves the season on with the story (it can stay on the first chapter's winter). The season is kept in your saves, also with this off again. Game build 1.0.2.1 only.",
+        target: Target::WeatherFix,
+        choices: SWITCH,
+        when: When::Start("the weather hooks are placed once, before the game starts"),
+        env: Some("LARP_WEATHER_FIX"),
+    },
+    Setting {
+        key: "depth_of_field",
+        page: Page::Picture,
+        label: "Depth of field",
+        about: "Off: no depth-of-field blur, so the far background and everything near stay sharp. Cutscenes lose their blurred backgrounds too. Takes effect at the next start.",
+        target: Target::ScreenEffect(ScreenEffect::DepthOfField),
+        choices: SWITCH,
+        when: When::Start("the title's programs are translated with it once, at start"),
+        env: Some("LARP_DEPTH_OF_FIELD"),
+    },
+    Setting {
+        key: "vignette",
+        page: Page::Picture,
+        label: "Vignette",
+        about: "Off: the corners of the picture are not darkened. Takes effect at the next start.",
+        target: Target::ScreenEffect(ScreenEffect::Vignette),
+        choices: SWITCH,
+        when: When::Start("the title's programs are translated with it once, at start"),
+        env: Some("LARP_VIGNETTE"),
+    },
+    Setting {
+        key: "heat_haze",
+        page: Page::Picture,
+        label: "Heat haze",
+        about: "Off: no shimmer over hot ground; the sky and the air stay as they are. Takes effect at the next start.",
+        target: Target::ScreenEffect(ScreenEffect::HeatHaze),
+        choices: SWITCH,
+        when: When::Start("the title's programs are translated with it once, at start"),
+        env: Some("LARP_HEAT_HAZE"),
+    },
+    Setting {
+        key: "screen_edges",
+        page: Page::Picture,
+        label: "Dark screen edges",
+        about: "Off: the top, bottom and sides of the picture are not darkened, nor its edges while aiming or at speed. The game's own values are changed, not its shaders, so the sky shows no blocks. Takes effect at once.",
+        target: Target::ScreenEffect(ScreenEffect::Edges),
+        choices: SWITCH,
+        when: When::Now,
+        env: Some("LARP_SCREEN_EDGES"),
+    },
+    Setting {
+        key: "texture_filtering",
+        page: Page::Picture,
+        label: "Texture filtering",
+        about: "Anisotropic filtering of the game's surface textures: roads, walls and ground stay sharp at a slant. 16x is the sharpest; off keeps the game's own. Costs a little of the card's time. Takes effect at the next start.",
+        target: Target::TextureFiltering,
+        choices: &[c("off", 0.0), c("2x", 2.0), c("4x", 4.0), c("8x", 8.0), c("16x", 16.0)],
+        when: When::Start("textures take their filtering as the game loads them"),
+        env: Some("LARP_TEXTURE_FILTERING"),
+    },
+    Setting {
+        key: "present_queue",
+        page: Page::Picture,
+        label: "Separate present queue",
+        about: "The picture is shown from a queue of its own, so frame generation does not hold the card's main queue at each present: the next frame starts sooner. Off shows it from the main queue, as before. Takes effect at the next start.",
+        target: Target::PresentQueue,
+        choices: SWITCH,
+        when: When::Start("the swap chain is made with its queue as the game starts"),
+        env: Some("LARP_PRESENT_QUEUE"),
+    },
+    Setting {
         key: "ray_reconstruction",
         page: Page::Picture,
         label: "Ray Reconstruction",
@@ -468,6 +585,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: Some("LARP_RR"),
+    },
+    Setting {
+        key: "reflection_clarity",
+        page: Page::Picture,
+        label: "Reflection clarity",
+        about: "The game's own reflection cleaning. crisp: a shorter history and lighter blur, so reflections stay sharper in motion (for plain DLSS). raw: the game's reflection cleaning off and the noisy reflections straight to Ray Reconstruction, which cleans them (crisp without it). auto: raw with Ray Reconstruction, else crisp. Shadows, lighting and trace distance stay the game's. Game build 1.0.2.1 only.",
+        target: Target::ReflectionClarity,
+        choices: &[c("off", 0.0), c("crisp", 1.0), c("raw", 2.0), c("auto", 3.0)],
+        when: When::Now,
+        env: Some("LARP_RT_CLARITY"),
     },
     Setting {
         key: "first_person_fov",

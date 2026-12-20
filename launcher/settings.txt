@@ -3,11 +3,20 @@ tab	look.tab.display
 section	look.section.output
 menu	display_mode	look.start.display_mode.label	look.start.display_mode.about	=windowed	start	LARP_DISPLAY_MODE	windowed=look.display.windowed|borderless=look.display.borderless
 picture	resolution	setting.resolution.label	setting.resolution.about	look.default.title_name	start	LARP_RESOLUTION	3840x2160=3840x2160|5120x1440=5120x1440|3440x1440=3440x1440|2560x1440=2560x1440|1920x1080=1920x1080|1664x936=1664x936|1280x720=1280x720
-picture	frame_rate	setting.frame_rate.label	setting.frame_rate.about	look.default.title_name	now	LARP_FRAME_RATE	30=30|40=40|60=60|120=120|240=240|unlimited=unlimited
+picture	frame_rate	setting.frame_rate.label	setting.frame_rate.about	look.default.title_name	now	LARP_FRAME_RATE	25=25|30=30|40=40|60=60|120=120|240=240|unlimited=unlimited
 picture	sync_interval	setting.sync_interval.label	setting.sync_interval.about	look.default.title_name	reset		1=1|2=2|3=3|4=4
 section	look.section.image
 picture	gamma	setting.gamma.label	setting.gamma.about	look.default.title_name	now		0=0|1=1|2=2|3=3|4=4|5=5|6=6|7=7|8=8|9=9|10=10|11=11|12=12|13=13|14=14|15=15|16=16|17=17|18=18|19=19|20=20|21=21|22=22|23=23|24=24|25=25|26=26|27=27|28=28|29=29|30=30
 picture	exposure	setting.exposure.label	setting.exposure.about	look.default.layer_name	now	LARP_EXPOSURE	-2.0=-2.0|-1.5=-1.5|-1.0=-1.0|-0.75=-0.75|-0.5=-0.5|-0.25=-0.25|0.0=0.0|+0.25=+0.25|+0.5=+0.5|+0.75=+0.75|+1.0=+1.0|+1.5=+1.5|+2.0=+2.0
+picture	depth_of_field	setting.depth_of_field.label	setting.depth_of_field.about	look.default.layer_name	start	LARP_DEPTH_OF_FIELD	off=menu.choice.off|on=menu.choice.on
+picture	vignette	setting.vignette.label	setting.vignette.about	look.default.layer_name	start	LARP_VIGNETTE	off=menu.choice.off|on=menu.choice.on
+picture	heat_haze	setting.heat_haze.label	setting.heat_haze.about	look.default.layer_name	start	LARP_HEAT_HAZE	off=menu.choice.off|on=menu.choice.on
+picture	screen_edges	setting.screen_edges.label	setting.screen_edges.about	look.default.layer_name	now	LARP_SCREEN_EDGES	off=menu.choice.off|on=menu.choice.on
+picture	texture_filtering	setting.texture_filtering.label	setting.texture_filtering.about	look.default.layer_name	start	LARP_TEXTURE_FILTERING	off=menu.choice.off|2x=2x|4x=4x|8x=8x|16x=16x
+picture	present_queue	setting.present_queue.label	setting.present_queue.about	look.default.layer_name	start	LARP_PRESENT_QUEUE	off=menu.choice.off|on=menu.choice.on
+section	look.section.weather
+picture	rain_fix	setting.rain_fix.label	setting.rain_fix.about	look.default.layer_name	now	LARP_RAIN_FIX	off=menu.choice.off|on=menu.choice.on
+picture	weather_fix	setting.weather_fix.label	setting.weather_fix.about	look.default.layer_name	start	LARP_WEATHER_FIX	off=menu.choice.off|on=menu.choice.on
 section	look.section.language
 picture	language	setting.language.label	setting.language.about	look.default.layer_name	now	LARP_LANGUAGE	en=en|de=de|fr=fr|pl=pl|tr=tr|zh-CN=zh-CN|zh-TW=zh-TW|es=es|pt-BR=pt-BR|ru=ru
 section	look.section.output
@@ -16,7 +25,7 @@ section	look.section.menu
 section	look.section.other
 picture	hud_placement	setting.hud_placement.label	setting.hud_placement.about	look.default.layer_name	now	LARP_HUD_PLACEMENT	centered=centered|screen edges=screen edges
 picture	hud_scale	setting.hud_scale.label	setting.hud_scale.about	look.default.layer_name	now	LARP_HUD_SCALE	50%=50%|75%=75%|100%=100%|125%=125%|150%=150%
-picture	reflex2	setting.reflex2.label	setting.reflex2.about	look.default.layer_name	now	LARP_REFLEX2	off=menu.choice.off|on=menu.choice.on
+picture	reflex2	setting.reflex2.label	setting.reflex2.about	look.default.layer_name	start	LARP_REFLEX2	off=menu.choice.off|on=menu.choice.on
 picture	ray_reconstruction	setting.ray_reconstruction.label	setting.ray_reconstruction.about	look.default.layer_name	now	LARP_RR	off=menu.choice.off|on=menu.choice.on
 tab	look.tab.controls
 section	look.section.mouse
@@ -43,6 +52,7 @@ menu	panel_corner	look.start.panel_corner.label	look.start.panel_corner.about	=t
 menu	panel_scale	look.start.panel_scale.label	look.start.panel_scale.about	=100	start	LARP_PANEL_SCALE	50=50%|60=60%|70=70%|80=80%|90=90%|100=100%|110=110%|120=120%|130=130%|140=140%|150=150%
 menu	panel_opacity	look.start.panel_opacity.label	look.start.panel_opacity.about	=50	start	LARP_PANEL_OPACITY	50=50%|0=0%|25=25%|75=75%|100=100%
 menu	panel_color	look.start.panel_color.label	look.start.panel_color.about	=black	start	LARP_PANEL_COLOR	black=look.color.black|plum=look.color.plum|graphite=look.color.graphite|navy=look.color.navy|petrol=look.color.petrol|forest=look.color.forest|wine=look.color.wine|violet=look.color.violet|brown=look.color.brown|midnight=look.color.midnight
+menu	panel_theme	look.start.panel_theme.label	look.start.panel_theme.about	=turquoise	start	LARP_PANEL_THEME	turquoise=look.theme.turquoise|gray=look.theme.gray|classic=look.theme.classic
 section	look.section.panel_small
 menu	panel_small_detail	look.start.panel_small_detail.label	look.start.panel_small_detail.about	=1	start	LARP_PANEL_SMALL_DETAIL	1=menu.choice.on|0=menu.choice.off
 tab	look.tab.memory
@@ -59,6 +69,7 @@ picture	upscaler_sharpening	setting.upscaler_sharpening.label	setting.upscaler_s
 section	look.section.detail
 picture	taa	setting.taa.label	setting.taa.about	look.default.title_name	reset		0=0|1=1|2=2
 picture	texture_detail	setting.texture_detail.label	setting.texture_detail.about	look.default.layer_name	now	LARP_TEXTURE_DETAIL	full=menu.choice.full|1 level down=menu.choice.1_level_down|2 levels down=menu.choice.2_levels_down
+picture	reflection_clarity	setting.reflection_clarity.label	setting.reflection_clarity.about	look.default.layer_name	now	LARP_RT_CLARITY	off=menu.choice.off|crisp=crisp|raw=raw|auto=menu.choice.auto
 menu	graphics_preset	look.start.graphics_preset.label	look.start.graphics_preset.about	=performance	start		performance=menu.choice.performance|restore=look.preset.performance.restore
 tab	look.tab.frames
 section	look.section.generation

@@ -18,6 +18,7 @@ mod mips;
 mod mods;
 #[cfg(windows)]
 mod nvprofile;
+mod onewriter;
 mod pieces;
 mod poolfix;
 mod rage_opt;
@@ -199,6 +200,7 @@ fn parse_budget_mb(value: &str) -> Result<u64, String> {
 fn main() -> Result<()> {
     agility::choose();
     larp_core::logging::init();
+    tracing::info!("Visix, made by six#0189 on Fluxer");
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
     let cli = Cli::parse();

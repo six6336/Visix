@@ -1391,6 +1391,9 @@ pub(crate) struct HostTexture {
     /// Its contents went up at one of the title's events (`crate::texevents`,
     /// the video write-back) since it was made.
     fed: std::sync::atomic::AtomicBool,
+    /// The title took it into unordered access at least once: its shaders write it
+    /// (`crate::barriers`, `LARP_DISCARD_READ_KEEP`).
+    shader_written: std::sync::atomic::AtomicBool,
     /// Diagnostics: a list recorded it in a write state since its last
     /// upload at a lock of a texture the host writes (`crate::texevents`
     /// `lock_written`; set in `HostList::uses`).
@@ -2147,6 +2150,7 @@ impl HostTexture {
             flags: desc.Flags.0 as u32,
             filled: false,
             fed: std::sync::atomic::AtomicBool::new(false),
+            shader_written: std::sync::atomic::AtomicBool::new(false),
             #[cfg(feature = "diagnostics")]
             list_wrote: std::sync::atomic::AtomicBool::new(false),
             casts: Box::default(),
@@ -2173,6 +2177,24 @@ impl HostTexture {
         HOST_TEXTURES[1].fetch_sub(own.bytes, Relaxed);
         own.bytes = 0;
         own
+    }
+
+    /// The title takes this texture into unordered access: its shaders write it.
+    pub(crate) fn note_shader_written(&self) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !self.shader_written.load(Relaxed) {
+            self.shader_written.store(true, Relaxed);
+        }
+    }
+
+    /// Whether the title took it into unordered access before ([`Self::note_shader_written`]).
+    pub(crate) fn shader_written(&self) -> bool {
+        self.shader_written.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Its resource flags, as made.
+    pub(crate) fn made_flags(&self) -> u32 {
+        self.flags
     }
 
     /// The state it rests in, if it is a texture of the layer's own

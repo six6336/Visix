@@ -1,5 +1,5 @@
-//! Clean-room Rust surgical recompilation of RAGE's hottest core concurrency
-//! and lock-free primitives (`game_scarlett_master.exe` 1.0.2.1):
+//! Clean-room Rust surgical recompilation of the guest engine's hottest core concurrency
+//! and lock-free primitives (target title 1.0.2.1):
 //!
 //! - `vic_CriticalSectionLock` (`+0x4b40`, 201 B — #2 hottest self across the
 //!   entire binary, 14,586 call sites): replaces the out-of-line `tls::redirect`
@@ -23,7 +23,7 @@ use std::sync::atomic::{
 use super::{FunctionTarget, RecompStatus, STATS};
 
 // ---------------------------------------------------------------------------
-// Image offsets & verified prologue signatures (game_scarlett_master.exe 1.0.2.1).
+// Image offsets & verified prologue signatures (target title 1.0.2.1).
 
 pub const CRIT_SECTION_LOCK_RVA: usize = 0x000_4b40;
 pub const CRIT_SECTION_LOCK_FAST_RVA: usize = 0x001_9ba0;
@@ -61,7 +61,7 @@ const UNLOCKED_STATE: u64 = 0xffff_ffff_0000_0000;
 
 /// First 18 bytes of `+0x4b40` (stops right before `mov rax, gs:[0x58]` at
 /// `+0x4b52` so verification passes identically both before and after
-/// `victory_loader::tls::redirect`).
+/// `larp_loader::tls::redirect`).
 pub(crate) const CRIT_SECTION_LOCK_PROLOGUE: &[u8] = &[
     0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xec, 0x28,
     0x8b, 0x69, 0x1c, 0x48, 0x8b, 0x19,
@@ -113,7 +113,7 @@ pub(crate) const MARK_STREAMING_RAW_PROLOGUE: &[u8] = &[
 ];
 
 /// Stops right before `mov rax, gs:[0x58]` so verification passes both before
-/// and after `victory_loader::tls::redirect`.
+/// and after `larp_loader::tls::redirect`.
 pub(crate) const RWLOCK_ACQ_READ_PROLOGUE: &[u8] = &[
     0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec,
     0x28, 0x48, 0x8b, 0x59, 0x18,
@@ -158,8 +158,16 @@ static STREAMING_MGR_SLOT: AtomicUsize = AtomicUsize::new(0);
 type InitTlsTidFn = unsafe extern "win64" fn() -> u32;
 type CritSectionWaitFn = unsafe extern "win64" fn(*mut u8, u32, u64) -> u8;
 
+#[cfg(not(windows))]
+pub(crate) unsafe fn current_title_tls_block() -> *mut u8 {
+    panic!("title TLS requires Windows")
+}
+
+#[cfg(windows)]
 #[inline(always)]
 pub(crate) unsafe fn current_title_tls_block() -> *mut u8 {
+    // install_detour refuses every TLS user until the loader publishes this slot.
+    let tls_idx = larp_loader::title_tls_index().expect("title TLS required for this detour") as usize;
     let tls_array: *const *mut u8;
     // SAFETY: Windows x64 TEB `gs:[0x58]` always holds `ThreadLocalStoragePointer`.
     unsafe {
@@ -168,10 +176,6 @@ pub(crate) unsafe fn current_title_tls_block() -> *mut u8 {
             out(reg) tls_array,
             options(nostack, pure, readonly),
         );
-        #[cfg(windows)]
-        let tls_idx = larp_loader::title_tls_index().unwrap_or(0) as usize;
-        #[cfg(not(windows))]
-        let tls_idx = 0usize;
         *tls_array.add(tls_idx)
     }
 }
@@ -249,6 +253,17 @@ unsafe fn critical_section_lock_inner(
     }
 }
 
+/// Follow the installed title entry so recompiled callers also honor host TTAS.
+///
+/// # Safety
+/// `base` must be the mapped title and `lock` a live title critical section.
+#[inline]
+pub(crate) unsafe fn title_critical_section_lock(base: usize, lock: *mut u8) {
+    // SAFETY: the stock entry and both replacements have this same ABI.
+    let acquire: unsafe extern "win64" fn(*mut u8) = unsafe { std::mem::transmute(base + CRIT_SECTION_LOCK_RVA) };
+    unsafe { acquire(lock) }
+}
+
 pub extern "win64" fn recomp_critical_section_lock(lock: *mut u8) {
     // SAFETY: globals initialized once at install before any title thread runs.
     unsafe {
@@ -279,7 +294,7 @@ const MPMC_RING_CAP: u32 = 0x800;
 /// - `[ring + 0x08..0x2008]`: `[AtomicU32; 2048]` per-slot sequence numbers
 /// - `[ring + 0x2008..0x6008]`: `[u64; 2048]` per-slot payloads
 pub extern "win64" fn recomp_mpmc_priority_pop(pool: *const u8) -> usize {
-    // SAFETY: `pool` is a valid RAGE priority queue array passed by the title.
+    // SAFETY: `pool` is a valid guest priority queue array passed by the title.
     unsafe {
         let top_prio = (pool.add(0x18) as *const i32).read();
         if top_prio < 0 {
@@ -973,13 +988,26 @@ pub extern "win64" fn recomp_node_spin_lock(mgr: *mut u8, idx: u32) {
 }
 
 /// Initializes image-base globals used by cross-module callers (e.g. `lookup`,
-/// `core_rt`, `stream_gc`) even when `VICTORY_RECOMP_SYNC=0`.
+/// `core_rt`, `stream_gc`) even when `LARP_RECOMP_SYNC=0`.
 #[cfg(windows)]
 pub(crate) fn init_base(base: usize) {
     IMAGE_BASE.store(base, Relaxed);
     INIT_TLS_TID_ADDR.store(base + INIT_TLS_TID_RVA, Relaxed);
     CRIT_SECTION_WAIT_ADDR.store(base + CRIT_SECTION_WAIT_RVA, Relaxed);
     STREAMING_MGR_SLOT.store(base + STREAMING_MGR_PTR_RVA, Relaxed);
+}
+
+// Priority pop inlines the dequeue at +0x4d9da60. Replacing the caller
+// would bypass a host PAUSE hook even though the caller's own entry matches.
+#[cfg(any(windows, test))]
+unsafe fn stock_mpmc_pop(base: usize, size: usize) -> bool {
+    const POP: usize = 0x4d9_da60;
+    const ENTRY: &[u8] = &[0x8b, 0x41, 0x04, 0x41, 0x89, 0xc0, 0x89, 0xc2];
+    if size < POP + ENTRY.len() {
+        return false;
+    }
+    // SAFETY: the caller provides the mapped image, and the entry fits above.
+    unsafe { std::slice::from_raw_parts((base + POP) as *const u8, ENTRY.len()) == ENTRY }
 }
 
 #[cfg(windows)]
@@ -1085,15 +1113,11 @@ pub(crate) unsafe fn apply(base: usize, size: usize, pool: &mut super::DetourPoo
         },
     ];
 
-    let tls_verified = larp_loader::title_tls_index().is_some();
     let mut replaced = 0usize;
     for t in &targets {
-        if matches!(t.offset, CRIT_SECTION_LOCK_RVA | CRIT_SECTION_LOCK_FAST_RVA) && !tls_verified {
-            tracing::warn!(
-                func = t.name,
-                offset = format_args!("{:#x}", t.offset),
-                "surgical recomp [sync]: title TLS slot index not verified, skipped"
-            );
+        // SAFETY: same mapped image as the detour below.
+        if t.offset == MPMC_PRIORITY_POP_RVA && !unsafe { stock_mpmc_pop(base, size) } {
+            tracing::info!("surgical recomp [sync]: preserving modified MPMC pop");
             continue;
         }
         let status = unsafe { super::install_detour(base, size, pool, t) };
@@ -1130,6 +1154,32 @@ pub(crate) unsafe fn apply(base: usize, size: usize, pool: &mut super::DetourPoo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indirect_lock_follows_the_title_entry() {
+        unsafe extern "win64" fn host_lock(lock: *mut u8) {
+            unsafe { lock.write(42) };
+        }
+        let base = host_lock as *const () as usize - CRIT_SECTION_LOCK_RVA;
+        let mut marker = 0u8;
+        // SAFETY: the synthetic entry points to host_lock and marker is writable.
+        unsafe { title_critical_section_lock(base, &mut marker) };
+        assert_eq!(marker, 42);
+    }
+
+    #[test]
+    fn priority_pop_must_not_inline_a_hooked_dequeue() {
+        const POP: usize = 0x4d9_da60;
+        let mut image = vec![0u8; POP + 8];
+        image[POP..].copy_from_slice(&[0x8b, 0x41, 0x04, 0x41, 0x89, 0xc0, 0x89, 0xc2]);
+        // SAFETY: the synthetic image includes the full dequeue entry.
+        unsafe {
+            assert!(stock_mpmc_pop(image.as_ptr() as usize, image.len()));
+            image[POP] = 0xe9;
+            assert!(!stock_mpmc_pop(image.as_ptr() as usize, image.len()));
+            assert!(!stock_mpmc_pop(image.as_ptr() as usize, POP));
+        }
+    }
 
     static INIT_CALLS: AtomicU32 = AtomicU32::new(0);
     static WAIT_CALLS: AtomicU32 = AtomicU32::new(0);

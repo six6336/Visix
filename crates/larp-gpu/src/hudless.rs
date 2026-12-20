@@ -100,6 +100,14 @@ const HUD_AGAIN: usize = 4;
 const HUD_OTHERS: usize = 5;
 const HUD_BUSY: usize = 6;
 
+/// Frame generation is off for good: the copies and their textures go
+/// (made again when it is turned on); the textures that went.
+pub(crate) fn let_go() -> usize {
+    lock(&HUD_PENDING).clear();
+    lock(&HUD_SUBMITTED).clear();
+    lock(&HUD_TEXTURES).take().map_or(0, |t| t.textures.len())
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }

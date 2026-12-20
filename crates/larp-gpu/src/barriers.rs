@@ -1152,13 +1152,20 @@ impl Read {
                 self.twins.push((into_twin, at, twin, r.sub));
             }
         }
+        // (An entry into unordered access: the title's shaders write this texture.)
+        if matches!(r.layout[1], 3 | 20 | 26) {
+            copy.note_shader_written();
+        }
+        // Written by the title's shaders and taken back to be read only: what it holds is kept
+        // (`discard_zero::read_keep`), so the entry says no discard and is given no zeros.
+        let flags = if discard_zero::kept_for_read(r.layout, r.flags, &copy) { r.flags & !BARRIER_FLAG_DISCARD } else { r.flags };
         self.textures.push(Texture {
             sync: [before.2, after.2],
             access: [before.1, after.1],
             layout: [before.0, after.0],
             resource: copy.texture.as_raw(),
             sub: r.sub,
-            flags: r.flags,
+            flags,
         });
         self.says.push((at, written_layout(r.layout[1])));
     }

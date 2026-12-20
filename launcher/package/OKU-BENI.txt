@@ -1,5 +1,6 @@
 VISIX
 =====
+six#0189 on Fluxer tarafından yapıldı.
 
 Kurulum
 1. Zip'in tamamını basit bir klasöre çıkar, örneğin C:\Visix. OneDrive'a, Masaüstüne

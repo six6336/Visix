@@ -260,6 +260,77 @@ pub(crate) fn flm3_enabled() -> bool {
     })
 }
 
+/// (After jaxe and Ryuki V1, GPL-3.0.) Which programs have their loops closed by a jump tested against the iteration limit at a way out of their own
+/// (`lower`'s `fold_limits`) instead of at the jump, by a second way out to the program's end. `LARP_LOOP_FOLD`:
+/// unset (or `lights`), only the light gather's programs ([`FOLDED_PROGRAMS`], where the second way out cost
+/// registers and time); `all`, every program; `0`, none; `lights,<hash>,<hash>...`, the light gather's and
+/// the programs named (16 hex digits each, as the logs name them). Part of the shader cache's key
+/// ([`crate::SWITCHES`]).
+pub fn loop_fold() -> bool {
+    static ASKED: std::sync::OnceLock<(u8, Vec<u64>)> = std::sync::OnceLock::new();
+    let (asked, named) = ASKED.get_or_init(|| {
+        let value = std::env::var("LARP_LOOP_FOLD").ok();
+        let value = value.as_deref().map(str::trim);
+        match value {
+            Some("0") | Some("off") => (0, Vec::new()),
+            Some("all") | Some("1") => (2, Vec::new()),
+            Some(list) => (
+                1,
+                list.split(',')
+                    .filter_map(|h| u64::from_str_radix(h.trim().trim_start_matches("0x"), 16).ok())
+                    .collect(),
+            ),
+            None => (1, Vec::new()),
+        }
+    });
+    match asked {
+        0 => false,
+        2 => true,
+        _ => {
+            let hash = by_hash::current_hash();
+            FOLDED_PROGRAMS.binary_search(&hash).is_ok() || named.contains(&hash)
+        }
+    }
+}
+
+/// The light gather's programs (`Gather_Classified_*`, by their hash as the logs name it): with the iteration
+/// limit at the jump back, the host's compiler kept the whole program's values live in each loop (192 VGPRs where
+/// 144 do on AMD), the slow 20 ms passes. Sorted, for [`loop_fold`].
+const FOLDED_PROGRAMS: &[u64] = &[
+    0x0184869d6e47e5fa,
+    0x037ba4fa5aecbf89,
+    0x0a4eca09cad151c0,
+    0x26cf79a814c4a7c8,
+    0x2862e80ae0bfbd1f,
+    0x481d8caa494c661c,
+    0x5d31643ffcd84085,
+    0x756fa3f4e4b4e935,
+    0x776d835da5ffa646,
+    0x7c1419b5888b6d38,
+    0x84eafa50504bc9ef,
+    0x85f8e9aba7fde2a6,
+    0x87df99711607dd60,
+    0x8a7b68076089f7a8,
+    0x8bbcbda6008eaa37,
+    0x90f66a7ce8cd6085,
+    0x915ed81ea580a276,
+    0x919bafe017d59512,
+    0x9c6637ef8c1f1d96,
+    0xa76402b7158613cf,
+    0xb3077d23eaff71b8,
+    0xb4939788e50c1ed7,
+    0xbba90b2f0ff2eada,
+    0xbc6ca78d5425c179,
+    0xc33149466b5352ed,
+    0xc7feccae4e01e454,
+    0xce30cb330ef34306,
+    0xdb18772fff8e2c62,
+    0xdd1a1a8167ae636e,
+    0xdf3aef23e6df0b24,
+    0xe5008781a83e9e6d,
+    0xede59e0c382bd4d9,
+];
+
 /// Whether provably bounded single-latch natural loop guard elimination is enabled.
 /// Default ON; set `LARP_BOUNDED_LOOPS=0` to disable.
 pub(crate) fn bounded_loops_enabled() -> bool {
@@ -638,6 +709,90 @@ pub fn emit(
     })
 }
 
+fn exec_load_skips_override(value: Option<&str>) -> Option<bool> {
+    match value {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_EXEC_LOAD_SKIPS: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// Entry function name from PSV version 3 and later (offset into the string table).
+fn psv_entry_name(d: &[u8]) -> Option<&[u8]> {
+    use crate::dxbc::u32_at;
+    let read = |at| u32_at(d, at).ok().map(|n| n as usize);
+    let info_size = read(0)?;
+    if info_size < 52 {
+        return None;
+    }
+    let name_offset = read(52)?;
+    let mut at = 4usize.checked_add(info_size)?;
+    let resources = read(at)?;
+    at += 4;
+    if resources != 0 {
+        let resource_size = read(at)?;
+        at = at.checked_add(4)?.checked_add(resources.checked_mul(resource_size)?)?;
+    }
+    let strings = read(at)?;
+    at += 4;
+    let name = d.get(at..at.checked_add(strings)?)?.get(name_offset..)?;
+    let end = name.iter().position(|&b| b == 0)?;
+    Some(&name[..end])
+}
+
+// The entry-point prefix covers one material family (24 archived variants, 14 with matching
+// skips) whose hashes change with each permutation, so a by-hash list would need an entry
+// for each variant and miss new ones. Per-program rules still win because this lowering
+// runs only when no `by_hash` rule applies.
+fn terrain_producer(c: &Container) -> bool {
+    c.part(FourCC::PSV0).and_then(|part| psv_entry_name(part.data))
+        .is_some_and(|name| name.starts_with(b"MSTS_VS_TerrainTransformPassthrough_"))
+}
+
+/// `LARP_EXEC_LOAD_SKIPS`: `1` on, `0` off; unset, on for the shore terrain family
+/// ([`terrain_producer`]) on 32-lane hosts (larp-dilih 1.3).
+fn exec_load_skips_enabled(c: &Container) -> bool {
+    #[cfg(test)]
+    if let Some(enabled) = TEST_EXEC_LOAD_SKIPS.get() {
+        return enabled;
+    }
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    OVERRIDE
+        .get_or_init(|| exec_load_skips_override(std::env::var("LARP_EXEC_LOAD_SKIPS").ok().as_deref()))
+        .unwrap_or_else(|| host_uses_wave32() && terrain_producer(c))
+}
+
+#[test]
+fn exec_load_skips_switch_respects_host_and_family_default() {
+    for wave32 in [false, true] {
+        for terrain in [false, true] {
+            let default = wave32 && terrain;
+            assert_eq!(exec_load_skips_override(None).unwrap_or(default), default);
+            assert!(exec_load_skips_override(Some("1")).unwrap_or(default));
+            assert!(!exec_load_skips_override(Some("0")).unwrap_or(default));
+        }
+    }
+}
+
+#[test]
+fn psv_entry_name_uses_the_entry_offset() {
+    let mut psv = vec![0; 56];
+    psv[0] = 52;
+    psv[52] = 6;
+    let strings = b"other\0MSTS_VS_TerrainTransformPassthrough_test\0";
+    psv.extend(0u32.to_le_bytes()); // Resource count.
+    psv.extend((strings.len() as u32).to_le_bytes());
+    psv.extend(strings);
+    assert_eq!(psv_entry_name(&psv), Some(&strings[6..strings.len() - 1]));
+    psv.pop();
+    assert_eq!(psv_entry_name(&psv), None);
+}
+
 /// [`emit`]: the forms tried.
 fn emit_forms(
     c: &Container,
@@ -668,6 +823,27 @@ fn emit_forms(
         if matches!(&local, Ok((_, wave)) if *wave != Some(64)) {
             return local.map(|(shader, _)| shader);
         }
+    }
+    // A scalar constant load can affect vector results even when its SGPRs are dead at the
+    // join. The descriptor-join retry below does not see it (`LARP_EXEC_LOAD_SKIPS`, larp-dilih
+    // 1.3: the shore terrain's sand sheets through the water on 32-lane hosts).
+    if native.stage == HwStage::Cs && native.wave64 && exec_load_skips_enabled(c)
+        && by_hash::rules_for_program(c, Some(native)) == by_hash::NO_RULES
+    {
+        let scalar_loads = ir::with_scalar_load_skips(|| {
+            let p = ir::without_scalar_load_skips(p)?;
+            let st = structure::structure(&p).ok()?;
+            let io = io::raise(&p, native).ok()?;
+            let res = resource::track(&p, &native.layout, native.stage, Some(&st)).ok()?;
+            let (shader, wave) = emit_program(c, native, &p, &st, &io, &res).ok()?;
+            // Leave the usual retry ladder in charge of wave64-only forms on a wave32 host.
+            (!host_uses_wave32() || wave != Some(64)).then_some(shader)
+        });
+        if let Some(shader) = scalar_loads {
+            return Ok(shader);
+        }
+        // The retry must start with the needs from its own lowering.
+        lower::take_needs();
     }
     let original = emit_program(c, native, p, st, io, res);
     // A console wave64 compute program on a host of 32-lane waves that

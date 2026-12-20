@@ -432,18 +432,20 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             format!(
                 "the system's count: the card's own memory in use {} of a budget of {}, the PC's shared with the card in \
                  use {} of {}; on the card and in no pool (the runtime's and the driver's, DLSS's, the swap chain, \
-                 pipelines, descriptor heaps): {}",
+                 pipelines, descriptor heaps): {} (pipelines kept: graphics {}, compute {})",
                 mb(own[1]),
                 mb(own[0]),
                 mb(shared[1]),
                 mb(shared[0]),
-                (own[1] as i64 - card as i64) / (1 << 20)
+                (own[1] as i64 - card as i64) / (1 << 20),
+                crate::pipeline::make::kept_counts().0,
+                crate::pipeline::make::kept_counts().1
             )
         },
     );
     tracing::info!(
         "the layer's memory on the host device, MB{}: on the card {}: {}; free in the layer's heaps there {} (of it in the \
-         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}{}",
+         streamed textures' heaps {}); in the PC's memory {}: {}; free in the layer's heaps there {}; {}{}{}{}{}{}{}",
         if passed { ", as the card's use passes its budget" } else { "" },
         mb(card),
         list(Place::Card),
@@ -477,6 +479,22 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
             n => format!("; {n} objects not counted (they took no private data)"),
         },
         crate::cardmem::line(&a, kept),
-        crate::pressure::line()
+        crate::pressure::line(),
+        geometry_line(),
+        match crate::pipeline::code::offered() {
+            (0, 0) => String::new(),
+            (mb, again) => format!("; shader code lent to the system until a pipeline needs it {mb}, read again {again} times"),
+        }
     );
+}
+
+/// Streamed geometry: what its pieces take, what its buffers hold for them, and its own heaps.
+fn geometry_line() -> String {
+    let (heaps, free) = crate::heaps::geometry_heaps_held();
+    format!(
+        "; streamed geometry: {} MB in live pieces, {} MB held in chunks; {heaps} heaps of its own, {} MB free in them",
+        crate::pieces::live_bytes() >> 20,
+        crate::sparse::geometry_held() >> 20,
+        free >> 20
+    )
 }

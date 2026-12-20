@@ -732,6 +732,10 @@ struct Lower<'a> {
     counters: HashMap<usize, (V, Vec<(V, usize)>)>,
     /// The block a loop stopped by [`LOOP_LIMIT`] leaves the program from.
     abort: Option<usize>,
+    /// Loops whose back edges are jumps, tested against [`LOOP_LIMIT`] at a way out of their own
+    /// ([`Self::fold_limits`]): by IR block of that way out, the loop's header and the IR block
+    /// its branch leaves to.
+    folded: HashMap<usize, (usize, usize)>,
     /// What is overridden for this one program ([`super::by_hash`]).
     rules: super::by_hash::Rules,
     /// IR blocks in which the lowering put a group barrier.
@@ -1356,6 +1360,18 @@ thread_local! {
 /// those whose lanes all go on (the kill sits where a quad's lanes may be apart).
 pub(super) fn take_live_quads() -> [u32; 2] {
     LIVE_QUADS.take()
+}
+
+/// The DXIL shape of an image access `name` (at byte `offset`) of the console's 2D array
+/// dimension: a 2D array (7), or a cube array (9) where the program in hand samples one
+/// (`by_hash::CUBE_ARRAYS`). The console has one dimension for both, and its code names a cube
+/// array's texel by the face coordinates and the face plus 8 times the slice.
+fn array_kind(name: &str, offset: usize) -> u8 {
+    if name == "image_sample_lz" && super::by_hash::current_lowering().cube_array_sample == Some(offset) {
+        9
+    } else {
+        7
+    }
 }
 
 fn need(block: usize) {
@@ -3237,7 +3253,13 @@ impl<'a> Lower<'a> {
             }
             // a stripped form: one dword per host wave of a group, for the waves to say
             // together whether a lane is left at a branch the form left out (`gone`)
-            if group > 32 && crate::ir::gone_on() && !crate::ir::left(p).is_empty() {
+            // (a proven scalar-load skip, `LARP_EXEC_LOAD_SKIPS`, needs it only where the
+            // lowering asks the group's answer: larpcity/larp PR #2978)
+            if group > 32
+                && crate::ir::gone_on()
+                && !crate::ir::left(p).is_empty()
+                && (!crate::ir::scalar_load_skips() || !ask.is_empty())
+            {
                 gone_slot = Some(s.lds_dwords);
                 s.lds_dwords += group.div_ceil(32);
             }
@@ -3458,6 +3480,7 @@ impl<'a> Lower<'a> {
             section_out: HashSet::new(),
             code_table: None,
             counters: HashMap::new(),
+            folded: HashMap::new(),
             abort: None,
             rules: super::by_hash::current(),
             meets: Vec::new(),
@@ -4102,6 +4125,7 @@ impl<'a> Lower<'a> {
             }
             self.ways = crate::ir::ways(p);
         }
+        self.fold_limits();
         self.cur = self.s.entry;
         self.find_sections();
         self.inputs()?;
@@ -5194,6 +5218,16 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 
+    /// Whether byte `offset` of the program lies in its `by_hash::LOCAL_WAVE_BODY` range, on a
+    /// host whose two waves exchange (not where each is already a wave of its own).
+    fn in_local_wave_body(&self, offset: usize) -> bool {
+        self.exchange.is_some()
+            && !self.local
+            && super::by_hash::current_lowering()
+                .local_wave_body
+                .is_some_and(|(from, to)| (from..to).contains(&offset))
+    }
+
     /// A dword of a lane mask as a number: the ballot of the lanes' bits,
     /// taken in the block that writes the mask (see [`MaskData`]).
     fn mask_dword(&mut self, v: Value) -> Result<V, Why> {
@@ -5206,8 +5240,12 @@ impl<'a> Lower<'a> {
         // say) is the ballot of the lanes that are there: all of them, where two exchanging
         // host waves know every lane runs that block.
         let made = self.def_block.get(&lo).copied();
-        let whole = self.exchange.is_some() && !self.local && made.is_none_or(|b| self.all_lanes(b));
-        if !self.x.st.active.contains(&lo) && !whole {
+        let local_body = made.is_some_and(|b| self.in_local_wave_body(self.x.p.blocks[b].offset));
+        let whole = self.exchange.is_some()
+            && !self.local
+            && !local_body
+            && made.is_none_or(|b| self.all_lanes(b));
+        if !self.x.st.active.contains(&lo) && !whole && !local_body {
             if self.exchange.is_some() && !self.local {
                 need(made.unwrap_or(0));
             }
@@ -5235,7 +5273,16 @@ impl<'a> Lower<'a> {
                     .op(at, "waveActiveBallot", Attr::NoUnwind, four, 116, &[bit]);
                 self.s.flags |= flags::WAVE_OPS;
                 let mut xy = (self.s.m.extract(at, r, 0), self.s.m.extract(at, r, 1));
-                if self.exchange.is_some() {
+                if local_body {
+                    // (`by_hash::LOCAL_WAVE_BODY`) this host wave's bits alone, in its half
+                    let cl = self.console_lane();
+                    let (k32, z) = (self.s.m.i32(32), self.s.m.i32(0));
+                    let upper = self.s.m.cmp(at, pred::IUGE, cl, k32);
+                    xy = (
+                        self.s.m.select(at, upper, z, xy.0),
+                        self.s.m.select(at, upper, xy.0, z),
+                    );
+                } else if self.exchange.is_some() {
                     // a host wave's ballot is its half's 32 bits: the halves exchange them
                     let b = self.def_block.get(&lo).copied();
                     if self.local {
@@ -5467,6 +5514,18 @@ impl<'a> Lower<'a> {
         let joined = self.s.m.bin(c, op, ia, ib);
         let joined = self.as_float(joined);
         self.s.m.select(c, same, joined, r)
+    }
+
+    /// A console f32 fused multiply-add (`v_fma_f32`, `v_fmaak_f32`, `v_fmamk_f32`,
+    /// `v_fmac_f32`): with [`fma_split_on`] a multiply then an add, each rounded,
+    /// else [`Self::fmad`] (dilih-stable 1.4, `LARP_FMA_SPLIT`).
+    fn fused(&mut self, a: V, b: V, c: V) -> V {
+        if !fma_split_on() {
+            return self.fmad(a, b, c);
+        }
+        let blk = self.cur;
+        let m = self.s.m.bin(blk, Bin::Mul, a, b);
+        self.s.m.bin(blk, Bin::Add, m, c)
     }
 
     fn fmad(&mut self, a: V, b: V, c: V) -> V {
@@ -6240,7 +6299,9 @@ impl<'a> Lower<'a> {
         let (i1t, i32t) = (self.s.t.i1, self.s.t.i32);
         let some = self.s.op(at, "waveAnyTrue", Attr::NoUnwind, i1t, 113, &[bit]);
         self.s.flags |= flags::WAVE_OPS;
-        if !self.exchange.as_ref().is_some_and(|e| !e.1) {
+        if !self.exchange.as_ref().is_some_and(|e| !e.1)
+            || made.is_some_and(|b| self.in_local_wave_body(self.x.p.blocks[b].offset))
+        {
             return Ok(some);
         }
         if !made.is_none_or(|b| self.all_lanes(b)) {
@@ -9245,7 +9306,7 @@ impl<'a> Lower<'a> {
                         1 => 2,
                         2 => 4,
                         4 => 6,
-                        5 => 7,
+                        5 => array_kind(un, ui.machine.offset).into(),
                         _ => return Err("an image dimension (cube or MSAA)"),
                     };
                     ((kind | u, 0x409), Some(kind))
@@ -11413,9 +11474,10 @@ impl<'a> Lower<'a> {
                 float(self, r)
             }
             "v_fma_f32" | "v_fmaak_f32" | "v_fmamk_f32" => {
-                // shortcut: DXIL has no fused f32 multiply-add; FMad lets the driver fuse.
+                // shortcut: DXIL has no fused f32 multiply-add: a product and a sum
+                // (`LARP_FMA_SPLIT`, on), or FMad, which the driver may fuse (`=0`).
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
-                let r = self.fmad(a, bb, cc);
+                let r = self.fused(a, bb, cc);
                 float(self, r)
             }
             "v_div_scale_f32" => {
@@ -11585,7 +11647,7 @@ impl<'a> Lower<'a> {
                 // them into DXIL `FMad` (NVIDIA `FFMA`) introduces negative residuals
                 // when subtracting a rounded product, causing NaN black patches on skin/cloth.
                 let r = match name {
-                    "v_fmac_f32" => self.fmad(a, bb, acc),
+                    "v_fmac_f32" => self.fused(a, bb, acc),
                     "v_mac_f32" => {
                         let m = self.s.m.bin(c, Bin::Mul, a, bb);
                         self.s.m.bin(c, Bin::Add, m, acc)
@@ -11638,7 +11700,9 @@ impl<'a> Lower<'a> {
                 let one = self.s.m.f32(1.0f32.to_bits());
                 let r = if inst.name() == "v_rcp_f32" && self.rcp_quantized(inst) {
                     let raw = self.s.m.bin(c, Bin::SDiv, one, a);
-                    self.rcp_rounded(a, raw)
+                    let rounded = self.rcp_rounded(a, raw);
+                    self.s.m.mark_exact_rcp(rounded, a);
+                    rounded
                 } else {
                     self.s.m.bin_fmf(c, Bin::SDiv, one, a, fmf::ARCP)
                 };
@@ -11958,7 +12022,7 @@ impl<'a> Lower<'a> {
                     self.cross_lane(false)?;
                 }
                 if let Some(slot) = self.exchange.as_ref().map(|e| e.0) {
-                    if self.local && self.local_any {
+                    if (self.local && self.local_any) || self.in_local_wave_body(inst.machine.offset) {
                         // this host wave's lane of that number (lanes 32..63 are 0..31 here)
                         let k31 = self.s.m.i32(31);
                         let here = self.s.m.bin(self.cur, Bin::And, lane, k31);
@@ -12014,7 +12078,13 @@ impl<'a> Lower<'a> {
                 if self.local && !self.local_any {
                     return Err("a lane write in a half-wave");
                 }
-                let me = self.console_lane();
+                let mut me = self.console_lane();
+                if self.in_local_wave_body(inst.machine.offset) {
+                    // a scalar spilled to a lane goes to that lane of both host waves, where
+                    // the body's own `v_readlane_b32` looks for it
+                    let k31 = self.s.m.i32(31);
+                    me = self.s.m.bin(c, Bin::And, me, k31);
+                }
                 let is = self.s.m.cmp(c, pred::EQ, me, lane);
                 let r = self.s.m.select(c, is, a, old);
                 int(self, r)
@@ -12102,7 +12172,9 @@ impl<'a> Lower<'a> {
                     return int(self, a);
                 }
                 let (mine, any) = self.first_lane(a, guard);
-                let halves = self.exchange.as_ref().is_some_and(|e| !e.1) && !self.local;
+                let halves = self.exchange.as_ref().is_some_and(|e| !e.1)
+                    && !self.local
+                    && !self.in_local_wave_body(inst.machine.offset);
                 let r = if halves && !alike {
                     if !self.all_lanes(self.cur_ir) {
                         if self.own_tests.get(self.cur_ir).copied().unwrap_or(false) {
@@ -13882,7 +13954,7 @@ impl<'a> Lower<'a> {
                 (5, 3)
             }
             4 => (6, 2),
-            5 => (7, 3),
+            5 => (array_kind(name, inst.machine.offset).into(), 3),
             _ => return Err("an image dimension (cube loads or MSAA)"),
         };
         // Address VGPRs in order.
@@ -13921,6 +13993,8 @@ impl<'a> Lower<'a> {
                 .used_kind(src)
                 .is_some_and(|u| u.kind == ResourceType::Uav);
         let props = (kind | if uav { 0x1000 } else { 0 }, 0x409);
+        // Sampled by a direction: a cube, or a cube array (`array_kind`).
+        let cube = kind == 5 || kind == 9;
         if let Some(op) = name.strip_prefix("image_atomic_") {
             // GLC returns the old value. DXIL implements subtraction by adding
             // the two's complement of the operand at the same width.
@@ -14175,7 +14249,7 @@ impl<'a> Lower<'a> {
             // gradients (x then y) come before the coordinates.
             let spatial = coords - usize::from(kind == 6 || kind == 7);
             // A cube's gradients are the two of its face coordinates.
-            let grads = if kind == 5 { 2 } else { spatial };
+            let grads = if cube { 2 } else { spatial };
             let deriv_regs = if op == 63 {
                 if *a16 {
                     grads.div_ceil(2)
@@ -14195,7 +14269,7 @@ impl<'a> Lower<'a> {
                     l.as_float(x)
                 }
             };
-            if kind == 5 && (*unorm || op == 81) {
+            if cube && (*unorm || op == 81) {
                 return Err("a cube sample with texel coordinates or a level query");
             }
             // The coordinates the host's sampler takes, of the coordinate VGPRs' values `raw`
@@ -14213,9 +14287,12 @@ impl<'a> Lower<'a> {
                     }
                     *slot = to_float(l, x);
                 }
-                if kind == 5 {
-                    let dir = l.cube_direction(cs[0], cs[1], cs[2]);
+                if cube {
+                    let (dir, slice) = l.cube_direction(cs[0], cs[1], cs[2], kind == 9);
                     cs[..3].copy_from_slice(&dir);
+                    if let Some(slice) = slice {
+                        cs[3] = slice;
+                    }
                 }
                 if *unorm {
                     // Texel coordinates: divided by the size of level 0.
@@ -14265,7 +14342,7 @@ impl<'a> Lower<'a> {
                 }
                 return Ok(());
             }
-            let offsets = if kind == 5 {
+            let offsets = if cube {
                 0
             } else {
                 (coords - usize::from(kind == 6 || kind == 7)).min(3)
@@ -14406,7 +14483,7 @@ impl<'a> Lower<'a> {
                     let [c0, c1, c2] = lanes.map(|raw| make_coords(self, &raw));
                     let scale = bias.map(|b| self.unary(21, b)); // 2^bias (Exp is base 2)
                     let mut g = vec![fu; 6];
-                    for k in 0..if kind == 5 { 3 } else { spatial } {
+                    for k in 0..if cube { 3 } else { spatial } {
                         let mut dx = self.s.m.bin(c, Bin::Sub, c1[k], c0[k]);
                         let mut dy = self.s.m.bin(c, Bin::Sub, c2[k], c0[k]);
                         if let Some(s) = scale {
@@ -14445,7 +14522,7 @@ impl<'a> Lower<'a> {
                         Some(("sampleLevel.f32", 62))
                     }
                 }
-                63 if kind == 5 => {
+                63 if cube => {
                     // A cube with explicit gradients: the host wants them
                     // as changes of the direction, the console gives the
                     // changes of the face coordinates (the face is one
@@ -14843,9 +14920,9 @@ impl<'a> Lower<'a> {
     /// console takes s and t in [1, 2] (`v_cubesc`/`v_cubetc` over
     /// `|v_cubema|`, plus 1.5) and the face id (`v_cubeid`), which the
     /// host's cube sampling turns back into the same texel.
-    // shortcut: the view is taken as a cube, not a cube array (whose face
-    // operand adds 8 × the slice).
-    fn cube_direction(&mut self, s: V, t: V, face: V) -> [V; 3] {
+    /// With `array` the view is a cube array, whose third coordinate is the face plus 8 times
+    /// the slice: the slice too, as the host's sampler takes it.
+    fn cube_direction(&mut self, s: V, t: V, face: V, array: bool) -> ([V; 3], Option<V>) {
         let c = self.cur;
         let k = |l: &mut Self, v: f32| l.s.m.f32(v.to_bits());
         let (two, three) = (k(self, 2.0), k(self, 3.0));
@@ -14859,14 +14936,21 @@ impl<'a> Lower<'a> {
             self.s.m.bin(c, Bin::Sub, z, v),
         );
         let (one, mone) = (k(self, 1.0), k(self, -1.0));
-        let f = self.s.m.cast(c, Cast::FpToUi, face, self.s.t.i32);
+        let mut f = self.s.m.cast(c, Cast::FpToUi, face, self.s.t.i32);
+        let mut slice = None;
+        if array {
+            let (three, seven) = (self.s.m.i32(3), self.s.m.i32(7));
+            let n = self.s.m.bin(c, Bin::LShr, f, three);
+            slice = Some(self.s.m.cast(c, Cast::UiToFp, n, self.s.t.f32));
+            f = self.s.m.bin(c, Bin::And, f, seven);
+        }
         // Per face +x, -x, +y, -y, +z, -z.
         let table = [
             [one, mone, u, u, u, nu],
             [nv, nv, one, mone, nv, nv],
             [nu, u, v, nv, one, mone],
         ];
-        table.map(|row| {
+        let dir = table.map(|row| {
             let mut r = row[0];
             for (n, &x) in row.iter().enumerate().skip(1) {
                 let kn = self.s.m.i32(n as u32);
@@ -14874,7 +14958,8 @@ impl<'a> Lower<'a> {
                 r = self.s.m.select(c, is, x, r);
             }
             r
-        })
+        });
+        (dir, slice)
     }
 
     /// A buffer atomic `op` (an `atomicBinOp` operation, or `u32::MAX` for
@@ -15847,6 +15932,17 @@ impl<'a> Lower<'a> {
             .last()
             .map_or(self.x.p.blocks[b].offset, |i| i.machine.offset);
         let term = match self.x.st.exits[b] {
+            LaneExit::Jump(t)
+                if self.counters.contains_key(&t)
+                    && self.rpo[t] <= self.rpo[b]
+                    && self.folded.values().any(|&(h, _)| h == t) =>
+            {
+                // The limit is tested where the loop leaves (`fold_limits`): the count only.
+                let one = self.s.m.i32(1);
+                let next = self.s.m.bin(self.cur, Bin::Add, self.counters[&t].0, one);
+                self.counters.get_mut(&t).expect("header").1.push((next, self.cur));
+                Term::Br(self.block[t].expect("reachable"))
+            }
             LaneExit::Jump(t) if self.counters.contains_key(&t) && self.rpo[t] <= self.rpo[b] => {
                 let ok = self.count_iteration(t, pred::IULT);
                 let abort = self.abort_block();
@@ -15956,6 +16052,23 @@ impl<'a> Lower<'a> {
                 } else {
                     cond
                 };
+                // A loop closed by a jump leaves here at the limit too (`fold_limits`): its
+                // count so far, against the limit, joins this way out's test.
+                let cond = match self.folded.get(&b).copied() {
+                    Some((h, out)) => {
+                        let (count, _) = self.counters[&h];
+                        let limit = self.limit();
+                        let limit = self.s.m.i32(limit);
+                        if out == taken {
+                            let stop = self.s.m.cmp(self.cur, pred::IUGE, count, limit);
+                            self.s.m.bin(self.cur, Bin::Or, cond, stop)
+                        } else {
+                            let ok = self.s.m.cmp(self.cur, pred::IULT, count, limit);
+                            self.s.m.bin(self.cur, Bin::And, cond, ok)
+                        }
+                    }
+                    None => cond,
+                };
                 // Critical edges get a block of their own, so loops have
                 // dedicated exits and preheaders as DXC emits them.
                 let (t, f) = (self.edge(b, taken), self.edge(b, not_taken));
@@ -16020,12 +16133,7 @@ impl<'a> Lower<'a> {
         // 14-25 frames in, in a minimap or shadow mesh draw; with every
         // loop cut at 64 it ran 90 frames. Raise them again once shaders
         // stop reading data that is not there yet.)
-        let limit = match super::loop_limit() {
-            LOOP_LIMIT if self.s.pixel => 1 << 7,
-            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
-            LOOP_LIMIT => 1 << 12,
-            named => named,
-        };
+        let limit = self.limit();
         let limit = self.s.m.i32(limit);
         let over = self.s.m.cmp(c, p, next, limit);
         if super::loop_report() {
@@ -16046,6 +16154,83 @@ impl<'a> Lower<'a> {
             .1
             .push((next, self.cur));
         over
+    }
+
+    /// The iteration limit of this program's loops ([`LOOP_LIMIT`]).
+    fn limit(&self) -> u32 {
+        match super::loop_limit() {
+            LOOP_LIMIT if self.s.pixel => 1 << 7,
+            LOOP_LIMIT if self.s.mesh.is_some() || self.s.threads.is_none() => 1 << 8,
+            LOOP_LIMIT => 1 << 12,
+            named => named,
+        }
+    }
+
+    /// Loops closed by a jump (`s_branch` back to the header) are tested against the limit
+    /// at a way out of their own ([`Self::folded`]) instead of at the jump: a block of the loop
+    /// that every pass goes through (it dominates each jump back) and whose branch leaves the
+    /// loop on one side. The jump then only counts. A second way out of every such loop, to
+    /// the program's end, made the host's compiler keep the whole program's values live in
+    /// each loop: 192 VGPRs for the light gather (`Gather_Classified`) where 144 do, so fewer
+    /// waves and 20 ms passes on AMD. A loop with no such block keeps the jump's test.
+    fn fold_limits(&mut self) {
+        if !super::loop_fold() {
+            return;
+        }
+        let (p, st) = (self.x.p, self.x.st);
+        let n = p.blocks.len();
+        let order = crate::ir::reverse_postorder(&p.blocks);
+        let mut index = vec![usize::MAX; n];
+        for (i, &b) in order.iter().enumerate() {
+            index[b] = i;
+        }
+        let idom = crate::ir::idoms(&p.blocks, &order, &index);
+        let dominates = |a: usize, mut b: usize| loop {
+            if a == b {
+                return true;
+            }
+            let up = idom[b];
+            if up == usize::MAX || up == b {
+                return false;
+            }
+            b = up;
+        };
+        let mut headers: Vec<usize> = self.counters.keys().copied().collect();
+        headers.sort_unstable();
+        for h in headers {
+            let latches: Vec<usize> = p.blocks[h]
+                .preds
+                .iter()
+                .copied()
+                .filter(|&q| index[q] != usize::MAX && index[h] <= index[q])
+                .collect();
+            if latches.is_empty() || !latches.iter().all(|&q| st.exits[q] == LaneExit::Jump(h)) {
+                continue;
+            }
+            let mut body = vec![false; n];
+            body[h] = true;
+            let mut stack = latches.clone();
+            while let Some(x) = stack.pop() {
+                if body[x] || index[x] == usize::MAX {
+                    continue;
+                }
+                body[x] = true;
+                stack.extend(p.blocks[x].preds.iter().copied());
+            }
+            let way = (0..n)
+                .filter(|&e| body[e] && !self.folded.contains_key(&e))
+                .filter(|&e| latches.iter().all(|&q| dominates(e, q)))
+                .filter_map(|e| match st.exits[e] {
+                    LaneExit::Branch { taken, not_taken, .. } if body[taken] != body[not_taken] => {
+                        Some((e, if body[taken] { not_taken } else { taken }))
+                    }
+                    _ => None,
+                })
+                .max_by_key(|&(e, _)| index[e]);
+            if let Some((e, out)) = way {
+                self.folded.insert(e, (h, out));
+            }
+        }
     }
 
     /// The block a lane stopped by [`LOOP_LIMIT`] leaves through.
@@ -16369,6 +16554,31 @@ impl<'a> Lower<'a> {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`fma_split_on`] as if `LARP_FMA_SPLIT` turned it on
+    /// (`Some(true)`) or off (`Some(false)`), whatever the environment says.
+    pub(crate) static TEST_FMA_SPLIT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// `LARP_FMA_SPLIT` (on; `=0` turns it off; dilih-stable 1.4, from the bandaid larp fork,
+/// GPL-3.0): the console's fused f32 multiply-adds (`v_fma_f32`, `v_fmaak_f32`,
+/// `v_fmamk_f32`, `v_fmac_f32`) as a multiply then an add instead of DXIL `FMad`, which a
+/// driver may or may not fuse. A difference of two near-equal fused products (a normal
+/// rebuilt from a depth slope) came out wrong under `FMad` on NVIDIA: a tiled shadow pass
+/// (0xab5455fc6abb804f) shadowed sunlit faces and skin in hard 16 x 16 blocks and an
+/// X-shaped cross; its twin with unfused `v_mad_f32` was fine. `v_mad_*`/`v_mac_*` are a
+/// multiply and an add already; f16, f64 and mixed-precision multiply-adds and
+/// `v_div_fmas_f32` keep `FMad`. Part of the shader cache's key (`crate::SWITCHES`).
+fn fma_split_on() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_FMA_SPLIT.get() {
+        return on;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var_os("LARP_FMA_SPLIT").is_some_and(|v| v == "0"))
 }
 
 /// The DXIL interpolation mode of a kind of barycentrics (none for the

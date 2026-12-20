@@ -1,5 +1,5 @@
 //! Clean-room Rust surgical recompilation of hot render-thread descriptor &
-//! material binding functions (`game_scarlett_master.exe` 1.0.2.1):
+//! material binding functions (target title 1.0.2.1):
 //!
 //! - `vic_BindShaderMaterialParams` (`+0x4da8bd0`, 568 B — #4 hottest self on
 //!   render threads): inlines texture handle resolution (`+0x4ee12a0`), base
@@ -27,7 +27,7 @@ use std::sync::atomic::{
 use super::{FunctionTarget, RecompStatus};
 
 // ---------------------------------------------------------------------------
-// Image offsets & verified prologue signatures (game_scarlett_master.exe 1.0.2.1).
+// Image offsets & verified prologue signatures (target title 1.0.2.1).
 
 pub const BIND_SHADER_PARAMS_RVA: usize = 0x4da_8bd0;
 pub const CLEAR_BOUND_SLOTS_RVA: usize = 0x4da_9ec0;
@@ -1209,7 +1209,7 @@ pub extern "win64" fn recomp_bind_draw_vertex_streams(geom: *const u8, mask_ptr:
 // ---------------------------------------------------------------------------
 // 4. `vic_IndirectDrawDispatch` (`+0x4e33e10`) &
 //    `vic_IndirectDrawOffset` (`+0x555e800`) — hot render-thread ExecuteIndirect
-//    frontends (#5 & #11 on render threads).
+//    frontends on the render threads.
 
 type DirtyCbFn = unsafe extern "win64" fn(*mut u8, u64, usize);
 type FlushStateFn = unsafe extern "win64" fn(*mut u8, u64);

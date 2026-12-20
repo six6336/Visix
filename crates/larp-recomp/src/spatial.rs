@@ -1,5 +1,5 @@
 //! Clean-room Rust surgical recompilation of hot spatial culling kernels
-//! (`game_scarlett_master.exe` 1.0.2.1):
+//! (target title 1.0.2.1):
 //!
 //! - `vic_SpatialRadiusCullAvx2` (`+0x54c03e0`, 71 insns — #18 hottest self
 //!   across the entire title binary): SoA 3D radius cull emitting indices and

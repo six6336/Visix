@@ -982,8 +982,14 @@ pub(crate) const CARD_INPUTS: &str = "layer: frame generation's copies of depth 
 /// `title_list`: the frame's depth and motion vectors are copied where the
 /// dispatch stands, and its camera is read.
 pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
+    // `LARP_FRAME_WARP` (any mode; `crate::framewarp`): the frame's field of view and camera; with `ngx`, the
+    // depth copy is made with frame generation off too. Unset: one cached load.
+    let warp_depth = crate::framewarp::on() && {
+        crate::framewarp::dispatched(d.fov, CAMERA_SOURCE.get().and_then(|read| read()));
+        crate::framewarp::wants_depth()
+    };
     // Streamline (`crate::slfg`) and Intel XeSS FG (`crate::xefg`) tag the same copies.
-    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::xefg::presents() {
+    if generated_each() == 0 && !(crate::slfg::live() && asked() != 0) && !crate::xefg::presents() && !warp_depth {
         return;
     }
     let _zone = larp_tracy::zone!("frame generation: copy the frame's inputs");
@@ -1028,7 +1034,9 @@ pub(crate) fn dispatched(list: &HostList, title_list: This, d: &Dispatched) {
         vectors_at_output: d.vectors_at_output,
         camera: CAMERA_SOURCE.get().and_then(|read| read()),
     };
-    let key = title_list as usize;
+    // (The list the submission will name: with calls written down, not the
+    // title's, `crate::list::thin`.)
+    let key = crate::list::submitted_as(title_list) as usize;
     let mut pending = held(&PENDING);
     // A list may record another upscaler dispatch before it is submitted.
     pending.retain(|(k, _)| *k != key);
@@ -1066,6 +1074,15 @@ pub(crate) fn submitted(lists: &[This]) {
     let mut pending = held(&PENDING);
     for &list in lists {
         if let Some(mut inputs) = take_pending(&mut pending, list as usize) {
+            // `LARP_FRAME_WARP=ngx`: the frame's depth copy and camera for the warp at its present.
+            if crate::framewarp::wants_depth() {
+                *held(&WARP_INPUTS) = Some(WarpInputs {
+                    hold: inputs.copies.clone(),
+                    render: inputs.render,
+                    depth_inverted: inputs.depth_inverted,
+                    camera: inputs.camera,
+                });
+            }
             let mut submitted = held(&SUBMITTED);
             // A dispatch no present took: its reset still counts.
             inputs.reset |= submitted.as_ref().is_some_and(|earlier| earlier.reset);
@@ -1073,6 +1090,42 @@ pub(crate) fn submitted(lists: &[This]) {
         }
     }
     PENDING_ANY.store(!pending.is_empty(), Relaxed);
+}
+
+/// `LARP_FRAME_WARP=ngx` (ported from the 14 Dec larp fork): what NVIDIA's warp takes of the frame last
+/// submitted (`crate::host::warp`), until its present takes it.
+pub(crate) struct WarpInputs {
+    hold: Arc<InputCopies>,
+    pub render: [u32; 2],
+    pub depth_inverted: bool,
+    pub camera: Option<Camera>,
+}
+
+impl WarpInputs {
+    /// Our copy of the frame's depth, at rest in [`INPUT_REST`].
+    pub(crate) fn depth(&self) -> &ID3D12Resource {
+        &self.hold.depth
+    }
+}
+
+static WARP_INPUTS: Mutex<Option<WarpInputs>> = Mutex::new(None);
+
+/// The frame's depth copy and camera, taken (`None`: no dispatch submitted since the last present).
+pub(crate) fn take_warp_inputs() -> Option<WarpInputs> {
+    held(&WARP_INPUTS).take()
+}
+
+/// `LARP_FRAME_WARP_WITH_FG=1`: the HUD-less colour tagged for DLSS-G, kept until the present. Visix never
+/// keeps it (Frame Warp stays off with frame generation), so it is always `None`.
+pub(crate) struct WarpHudless {
+    pub texture: ID3D12Resource,
+    pub window: [u32; 2],
+    pub stretched: bool,
+    pub rest: D3D12_RESOURCE_STATES,
+}
+
+pub(crate) fn take_warp_hudless() -> Option<WarpHudless> {
+    None
 }
 
 /// What XeSS frame generation ([`crate::xefg`]) takes of the frame the title presents next.
@@ -1597,7 +1650,12 @@ impl Presenting {
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
         let hr = crate::host::host().map_or_else(
             || unsafe { self.swap_chain.Present(0, crate::host::present_flags()) },
-            |h| h.with_graphics_queue(|| unsafe { self.swap_chain.Present(0, crate::host::present_flags()) }),
+            |h| {
+                h.with_graphics_queue(|| {
+                    crate::host::present_handoff();
+                    unsafe { self.swap_chain.Present(0, crate::host::present_flags()) }
+                })
+            },
         );
         crate::host::presented(hr);
         PRESENTED.fetch_add(1, Relaxed);
@@ -2670,6 +2728,13 @@ fn present_skodar(
     // The title's camera, as its viewport record gives it for the dispatch.
     let view = inputs.as_ref().and_then(|i| i.camera.as_ref().and_then(|camera| View::of(camera, i)));
     let camera = view.as_ref().map(|view| skodar_camera(view, earlier.as_ref().unwrap_or(view)));
+    // With the swap chain on a queue of its own (`crate::host::present_queue_active`),
+    // nothing holds the graphics queue until frame generation has run: the
+    // lists below write what it reads, so they wait until it has read the
+    // last present's (Streamline's inputs fence, long reached as a rule).
+    if crate::host::present_queue_active() {
+        crate::skodar::wait_inputs_read();
+    }
     // The colour without the interface, only where frames are generated.
     let hudless = if count > 0 && inputs.is_some() {
         skodar_hudless(host, swap_chain, shown, over, hudless_copy.as_ref(), window, format)
@@ -2734,7 +2799,43 @@ fn present_skodar(
     if before != each {
         tracing::info!(generated_each = each, streamline_on = on, "Skodar frame generation: {each} generated to each frame of the title");
     }
+    skodar_let_go(wanted == 0 && asked() == 0 && each == 0);
     false
+}
+
+/// Presents since Skodar's generation was turned off; [`u32::MAX`] once its
+/// copies went.
+static SKODAR_OFF_FOR: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// Once generation is turned off and has stayed off for more presents than
+/// Streamline holds what it was given ([`SKODAR_KEEP`]), the layer's copies
+/// for it go (the colour without the interface, depth and motion vectors):
+/// they would otherwise stay on the card until the end of the run. Made
+/// again if it is turned on.
+fn skodar_let_go(off: bool) {
+    if !off {
+        SKODAR_OFF_FOR.store(0, Relaxed);
+        return;
+    }
+    let n = SKODAR_OFF_FOR.load(Relaxed);
+    if n == u32::MAX {
+        return;
+    }
+    if n < SKODAR_KEEP as u32 + 4 {
+        SKODAR_OFF_FOR.store(n + 1, Relaxed);
+        return;
+    }
+    SKODAR_OFF_FOR.store(u32::MAX, Relaxed);
+    if let Some(p) = held(&SKODAR_SIDE).as_ref() {
+        p.wait();
+    }
+    held(&SKODAR_KEPT).clear();
+    *held(&SKODAR_EARLIER) = None;
+    let hudless = held(&SKODAR_HUDLESS).take().map_or(0, |(t, ..)| t.len());
+    forget_inputs();
+    let ring = crate::hudless::let_go();
+    crate::skodar::free_generation();
+    tracing::info!(hudless, ring, "Skodar frame generation: off for a while, its copies let go");
 }
 
 /// The swap chain's buffers are about to be made again: nothing of ours

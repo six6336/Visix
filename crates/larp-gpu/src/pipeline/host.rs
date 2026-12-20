@@ -967,14 +967,13 @@ impl HostPipeline {
             blob.extend(places);
             std::borrow::Cow::Owned(blob)
         };
+        // Held until the pipeline is made: the descriptions point at it.
+        let held = stages.iter().map(|&(s, _, quad)| s.code(quad, fallback)).collect::<Option<Vec<_>>>()?;
         let code = |i: usize| {
-            stages.get(i).and_then(|&(s, _, quad)| translation(s, quad, fallback)).map_or(
-                D3D12_SHADER_BYTECODE::default(),
-                |t| D3D12_SHADER_BYTECODE {
-                    pShaderBytecode: t.host.dxil.as_ptr().cast(),
-                    BytecodeLength: t.host.dxil.len(),
-                },
-            )
+            held.get(i).map_or(D3D12_SHADER_BYTECODE::default(), |h| D3D12_SHADER_BYTECODE {
+                pShaderBytecode: h.as_ptr().cast(),
+                BytecodeLength: h.len(),
+            })
         };
         if compute.is_some() {
             let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -1165,9 +1164,7 @@ impl HostPipeline {
         // fall back on what `draw` does for rectangles.
         let mut rect_gs = None;
         if g.topology.0 == RECTANGLES {
-            let ps = stages.get(1).and_then(|&(s, _, quad)| translation(s, quad, fallback));
-            let vs = &translation(stages[0].0, stages[0].2, fallback)?.host.dxil;
-            match larp_shader::emit::rect_list_gs(vs, ps.map(|t| &t.host.dxil[..])) {
+            match larp_shader::emit::rect_list_gs(&held[0], held.get(1).map(|h| &h[..])) {
                 Ok(gs) => rect_gs = Some(gs),
                 Err(e) => tracing::warn!(error = %e, ?shaders, "rectangle geometry stage: not made, the draws fall back"),
             }

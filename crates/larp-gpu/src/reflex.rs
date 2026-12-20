@@ -465,6 +465,13 @@ pub fn tick_begin() {
     mark(api, frame, Kind::SimulationStart);
 }
 
+/// The number of the game tick being run now (0: outside a tick, or Reflex
+/// off): the key of `LARP_FRAME_WARP`'s mouse ledger (`larp-hle` `mousehook`),
+/// the number the present of the frame it builds carries ([`presenting`]).
+pub fn tick() -> u64 {
+    TICK.load(Relaxed)
+}
+
 /// Counts a sleep before a game tick of `us` microseconds, for [`line`].
 fn slept(us: u64) {
     SLEEPS.fetch_add(1, Relaxed);

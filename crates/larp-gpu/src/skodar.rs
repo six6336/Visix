@@ -93,6 +93,8 @@ struct Sl {
     get_feature_function: abi::SlGetFeatureFunction,
     get_new_frame_token: abi::SlGetNewFrameToken,
     set_d3d_device: abi::SlSetD3DDevice,
+    /// `slFreeResources`, where the interposer has it.
+    free_resources: Option<abi::SlFreeResources>,
 }
 
 static SL: OnceLock<Sl> = OnceLock::new();
@@ -441,6 +443,10 @@ fn load(path: &Path) -> Result<Sl, String> {
         get_feature_function: get!(c"slGetFeatureFunction", abi::SlGetFeatureFunction),
         get_new_frame_token: get!(c"slGetNewFrameToken", abi::SlGetNewFrameToken),
         set_d3d_device: get!(c"slSetD3DDevice", abi::SlSetD3DDevice),
+        // SAFETY: the export of that name has the header's signature.
+        free_resources: find(c"slFreeResources")
+            .ok()
+            .map(|f| unsafe { std::mem::transmute::<*const c_void, abi::SlFreeResources>(f) }),
     })
 }
 
@@ -1365,7 +1371,11 @@ pub(crate) fn present(
     let wanted = if on { count } else { 0 };
     if on != given.on || wanted != given.count {
         let mut options = abi::DlssgOptions::new(if on { abi::DLSSG_ON } else { abi::DLSSG_OFF });
-        options.flags = abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF;
+        // Kept through a frame that is not generated (a menu, a plain frame)
+        // while generation stays asked for; let go once it is turned off, so
+        // its memory goes back to the card (an 8 GB card went over its budget
+        // after one on and off).
+        options.flags = if crate::dlssfg::asked_count() > 0 { abi::DLSSG_RETAIN_RESOURCES_WHEN_OFF } else { 0 };
         options.num_back_buffers = buffers;
         options.color_width = size[0];
         options.color_height = size[1];
@@ -1374,8 +1384,11 @@ pub(crate) fn present(
         if on {
             // The most the driver makes for these back buffers and size.
             let mut state = abi::DlssgState::default();
+            // With the estimate of the card's memory it takes asked for (said below).
+            let mut asking = options;
+            asking.flags |= abi::DLSSG_REQUEST_VRAM_ESTIMATE;
             // SAFETY: a structure to fill, with the options it reads.
-            let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, &options) };
+            let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, &asking) };
             // An out-of-VRAM warning still fills the state (8 GB cards near their budget):
                 // taking it as a failure held Skodar at 2x whatever was asked.
                 let filled = code == abi::RESULT_OK || code == abi::RESULT_WARN_OUT_OF_VRAM;
@@ -1466,6 +1479,94 @@ pub(crate) fn presented() {
     }
 }
 
+/// A queue of its own for the swap chain to present from
+/// (`crate::host::present_queue_wanted`), made through Streamline's proxy of
+/// the device as the graphics queue was: the proxy, and the native queue
+/// behind it.
+pub(crate) fn present_queue() -> Option<(ID3D12CommandQueue, ID3D12CommandQueue)> {
+    let sl = SL.get()?;
+    let proxies = PROXIES.get()?;
+    let desc = D3D12_COMMAND_QUEUE_DESC {
+        Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+        ..Default::default()
+    };
+    // SAFETY: plain queue creation through the proxy.
+    let proxied: ID3D12CommandQueue = match unsafe { proxies._device.CreateCommandQueue(&desc) } {
+        Ok(q) => q,
+        Err(e) => {
+            tracing::warn!(error = %e, "Streamline: no present queue from the device's proxy; presents from the graphics queue");
+            return None;
+        }
+    };
+    let mut native = std::ptr::null_mut();
+    // SAFETY: a proxy queue; the native one comes back with a reference.
+    let code = unsafe { (sl.get_native_interface)(proxied.as_raw(), &mut native) };
+    if code != abi::RESULT_OK || native.is_null() {
+        tracing::warn!(code, "Streamline: no native queue behind the present queue's proxy; presents from the graphics queue");
+        return None;
+    }
+    // SAFETY: the reference slGetNativeInterface added.
+    Some((proxied, unsafe { ID3D12CommandQueue::from_raw(native) }))
+}
+
+/// Waits (on this thread, at most 50 ms) until frame generation has read the
+/// inputs of the last present: Streamline's `inputsProcessingCompletionFence`
+/// at `lastPresentInputsProcessingCompletionFenceValue`, which a client that
+/// writes them on a queue other than the presenting one must wait for
+/// (`crate::host::present_queue_wanted`). From Beer 0.13.2. True when the
+/// inputs are known read.
+pub(crate) fn wait_inputs_read() -> bool {
+    static LOOKS: AtomicU64 = AtomicU64::new(0);
+    static WAITED: AtomicU64 = AtomicU64::new(0);
+    static LATE: AtomicU64 = AtomicU64::new(0);
+    static NO_FENCE: AtomicU64 = AtomicU64::new(0);
+    let looks = LOOKS.fetch_add(1, Relaxed) + 1;
+    if looks % 3600 == 0 {
+        tracing::info!(
+            looks,
+            waited = WAITED.load(Relaxed),
+            late = LATE.load(Relaxed),
+            no_fence = NO_FENCE.load(Relaxed),
+            "Streamline: frame generation's inputs read before the next frame wrote them (present queue)"
+        );
+    }
+    let (Some(functions), true) = (FUNCTIONS.get(), ready() && given().on) else {
+        return false;
+    };
+    let mut state = abi::DlssgState::default();
+    let viewport = abi::ViewportHandle::new(VIEWPORT);
+    // SAFETY: a structure to fill, no options.
+    let code = unsafe { (functions.dlssg_get_state)(&viewport, &mut state, std::ptr::null()) };
+    let raw = state.inputs_processing_completion_fence;
+    let value = state.last_present_inputs_processing_completion_fence_value;
+    if (code != abi::RESULT_OK && code != abi::RESULT_WARN_OUT_OF_VRAM) || raw.is_null() || value == 0 {
+        NO_FENCE.fetch_add(1, Relaxed);
+        return false;
+    }
+    // SAFETY: a fence Streamline keeps for the swap chain's life, borrowed for the call.
+    let Some(fence) = (unsafe { windows::Win32::Graphics::Direct3D12::ID3D12Fence::from_raw_borrowed(&raw) }) else {
+        NO_FENCE.fetch_add(1, Relaxed);
+        return false;
+    };
+    // SAFETY: plain queries of a live fence, and an event of our own waited on once.
+    unsafe {
+        if fence.GetCompletedValue() >= value {
+            return true;
+        }
+        WAITED.fetch_add(1, Relaxed);
+        let Ok(event) = windows::Win32::System::Threading::CreateEventW(None, false, false, None) else { return false };
+        if fence.SetEventOnCompletion(value, event).is_ok() {
+            windows::Win32::System::Threading::WaitForSingleObject(event, 50);
+        }
+        let _ = windows::Win32::Foundation::CloseHandle(event);
+        let read = fence.GetCompletedValue() >= value;
+        if !read && LATE.fetch_add(1, Relaxed) < 8 {
+            tracing::warn!(value, "Streamline: frame generation had not read its inputs in time; the next frame writes them anyway");
+        }
+        read
+    }
+}
+
 /// The host's swap chain buffers are about to be made again: frame
 /// generation is off until the next present that tags a frame (Streamline
 /// asks so).
@@ -1488,6 +1589,23 @@ pub(crate) fn resizing() {
         given.count = 0;
         SHOWN.store(0, Relaxed);
     }
+}
+
+/// Frame generation was turned off and has stayed off: Streamline lets its
+/// resources for it go (`slFreeResources`), which turning it off alone did
+/// not (about 1.5 GB stayed on an 8 GB card at 1080p). Made again when it is
+/// turned on. On the presenting thread, once the frames given have run.
+pub(crate) fn free_generation() {
+    if !ready() || given().on {
+        return;
+    }
+    let Some(free) = SL.get().and_then(|sl| sl.free_resources) else {
+        return;
+    };
+    let viewport = abi::ViewportHandle::new(VIEWPORT);
+    // SAFETY: the feature's number and a viewport handle, as the header has them.
+    let code = unsafe { free(abi::FEATURE_DLSS_G, &viewport) };
+    tracing::info!(result = abi::result_name(code), "Streamline frame generation: its resources let go (slFreeResources)");
 }
 
 /// Frames the driver showed for the title's last presented one (its own and

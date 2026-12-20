@@ -84,6 +84,16 @@ pub(crate) fn opt_bufobj_dirty_upload() -> bool {
 }
 
 #[inline]
+pub(crate) fn opt_bufobj_changed_pages() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    env_bool(
+        &ON,
+        "LARP_BUFOBJ_CHANGED_PAGES",
+        "buffer objects' uploads leave out the pages the card has already",
+    )
+}
+
+#[inline]
 pub(crate) fn heap_pass_claim() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     env_bool(

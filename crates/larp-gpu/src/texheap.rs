@@ -131,6 +131,81 @@ pub(crate) fn compacting() -> bool {
 }
 
 static CHOSEN: AtomicU64 = AtomicU64::new(BLOCK);
+/// Held while empty heaps are given back ([`keep_empty`], [`trim_reserve`]).
+static TRIM: Mutex<()> = Mutex::new(());
+
+/// When an idle empty heap may go back under `crate::cardmem::adaptive_vram`
+/// (after DelusionFix 2.0): empty heaps are reused at once, so one goes back
+/// only after five quiet seconds (none taken by the streamer), at most one a
+/// second, and never below the floor the card's room asks for.
+#[derive(Default)]
+struct Reserve {
+    previous: Option<u64>,
+    quiet_since: Option<std::time::Instant>,
+    last_release: Option<std::time::Instant>,
+}
+
+impl Reserve {
+    fn sample(&mut self, now: std::time::Instant, empty: u64, room: u64, block: u64) -> bool {
+        use std::time::Duration;
+        if self.previous.replace(empty).is_some_and(|n| n > empty) {
+            // The streamer took an empty heap: let the burst finish.
+            self.quiet_since = Some(now);
+        }
+        let quiet = now.saturating_duration_since(*self.quiet_since.get_or_insert(now));
+        let extra = if room >= 1024 << 20 { 2 } else if room >= 512 << 20 { 1 } else { 0 };
+        let target = crate::cardmem::SPARE_LEAST + block * extra;
+        empty >= target + block
+            && quiet >= Duration::from_secs(5)
+            && self.last_release.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1))
+    }
+}
+
+static RELEASED_IDLE: AtomicU64 = AtomicU64::new(0);
+
+/// [`keep_empty`]'s ceiling, and under it one idle empty heap back at a time
+/// ([`Reserve`]); `room` is what the card has under its target.
+pub(crate) fn trim_reserve(limit: u64, empty: u64, room: Option<u64>) {
+    static STATE: std::sync::LazyLock<Mutex<Reserve>> = std::sync::LazyLock::new(Default::default);
+    let Some(room) = room else { return keep_empty(limit) };
+    let now = std::time::Instant::now();
+    let block = block();
+    let mut state = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let eligible = state.sample(now, empty, room, block);
+    if empty > limit {
+        drop(state);
+        return keep_empty(limit);
+    }
+    EMPTY_CEILING.store(limit, Ordering::Relaxed);
+    if !eligible {
+        return;
+    }
+    let Some(allocator) = ALLOCATOR.get().and_then(Option::as_ref) else { return };
+    let _trim = TRIM.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current = empty_bytes();
+    if current != empty {
+        return;
+    }
+    // SAFETY: the allocator is live for the run; it gives back only heaps
+    // with nothing in them.
+    unsafe {
+        if larp_d3d12ma_oldest_empty_ms(allocator.0) < 5000 {
+            return;
+        }
+        let cap = current - block;
+        EMPTY_CEILING.store(cap, Ordering::Relaxed);
+        larp_d3d12ma_keep_empty(allocator.0, cap);
+    }
+    let after = empty_bytes();
+    state.previous = Some(after);
+    state.last_release = Some(now);
+    let gone = current.saturating_sub(after);
+    let total = RELEASED_IDLE.fetch_add(gone, Ordering::Relaxed) + gone;
+    let n = total / block.max(1);
+    if gone > 0 && n.is_power_of_two() {
+        tracing::info!(mb = total >> 20, "adaptive VRAM: idle empty texture heaps given back (said at powers of two)");
+    }
+}
 
 pub(crate) fn block() -> u64 {
     CHOSEN.load(Ordering::Relaxed)
@@ -511,6 +586,7 @@ pub(crate) fn empty_bytes() -> u64 {
 /// pool holds it. The ceiling is `crate::cardmem::spare_bytes`'s, said once
 /// a frame.
 pub(crate) fn keep_empty(most: u64) {
+    let _trim = TRIM.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     EMPTY_CEILING.store(most, Ordering::Relaxed);
     let Some(allocator) = ALLOCATOR.get().and_then(Option::as_ref) else {
         return;
@@ -1011,4 +1087,22 @@ mod relocate_tests {
         assert_eq!(own.blocks(), [1, TINY_CARD_BLOCK, 0], "the 4 KiB pool's sparse heap is released");
         drop((moved, ours));
     }
+}
+
+#[test]
+fn an_idle_heap_goes_back_after_quiet_and_not_below_the_floor() {
+    use std::time::{Duration, Instant};
+    let t = Instant::now();
+    let at = |s| t + Duration::from_secs(s);
+    let b = SMALL_CARD_BLOCK;
+    let mut r = Reserve::default();
+    assert!(!r.sample(t, 9 * b, 0, b));
+    assert!(!r.sample(at(4), 9 * b, 0, b));
+    assert!(r.sample(at(5), 9 * b, 0, b));
+    r.last_release = Some(at(5));
+    assert!(!r.sample(at(5), 9 * b, 0, b));
+    assert!(!r.sample(at(6), 6 * b, 0, b));
+    assert!(!r.sample(at(10), 6 * b, 0, b));
+    assert!(r.sample(at(11), 6 * b, 768 << 20, b));
+    assert!(!r.sample(at(20), 2 * b, 0, b));
 }

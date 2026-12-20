@@ -270,18 +270,19 @@ pub fn run(
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
-    crate::weather::install(&hash, image.base());
-    // Rain fix (opt-in, LARP_RAIN_FIX=1): the title's rainy weather kinds have
-    // dry presets, so rain clouds bring no rain; this gives them their kind's
-    // rainy preset and holds a season (mode 1, "Regular") - the port of the
-    // community fix. Off by default: the extra rain draws cost frames.
-    crate::rain::install(image.base());
+    let weather_hooked = crate::weather::install(&hash, image.base());
+    // The rain fix (F10's Rain fix row, LARP_RAIN_FIX): the title's rainy
+    // weather kinds have dry presets, so rain clouds bring no rain; this gives
+    // the two being blended their kind's rainy preset, outside missions.
+    crate::rain::install(&hash, image.base(), image.info().size_of_image as usize, weather_hooked);
     // The mouse on the world map (build 1.0.2.1 only), before the title runs.
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::mapmouse::install(image.base()) };
     crate::copyback::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     #[cfg(feature = "diagnostics")]
     crate::hooks::mip_counts(&hash, image.base());
+    #[cfg(not(feature = "diagnostics"))]
+    crate::hooks::drop_hold(&hash, image.base());
     #[cfg(feature = "diagnostics")]
     crate::hooks::speech(&hash, image.base());
     crate::hooks::video_planes(&hash, image.base());
@@ -295,12 +296,18 @@ pub fn run(
     // Null-vtable child entity guard (0xC0000005 read 0x28; LARP_CHILD_GUARD=0 disables).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::crashguard::install(&hash, image.base()) };
+    // The screen edges option (`larp_hle::screenfx`): the call that builds the post-processing
+    // settings, redirected (build 1.0.2.1, its bytes checked first).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { larp_hle::screenfx::install(&hash, image.base()) };
     // 16-bit record-set overflow guard (byte-verified retail build only; LARP_RECSET_GUARD=0 disables).
     {
         let known = larp_game::hooks::hooks(&hash).is_some();
         let size = image.info().size_of_image as usize;
         // SAFETY: mapped title image of `size` bytes; no title thread runs yet.
         unsafe { larp_hle::recguard::install(image.base(), size, known) };
+        // Reflection clarity (`reflection_clarity`, off unless chosen); checks the build's numbers first.
+        larp_hle::rt_clarity::install(image.base(), size);
         // Surgical native-Rust recompilation of hot pure-CPU title functions (`LARP_RECOMP=1`,
         // default ON for Mode 1 safe CPU set; `LARP_RECOMP=0` or per-subsystem `LARP_RECOMP_<MOD>=0`
         // disables). Installed AFTER all larp hooks so every existing hook owns its prologue cleanly.
@@ -318,6 +325,9 @@ pub fn run(
             // 0x4d9f200 div4->shr2; each independently toggleable via LARP_* env vars).
             // SAFETY: mapped title image; no title thread runs yet.
             unsafe { crate::rage_opt::install(image.base(), image.info()) };
+            // Bandaid 0.0.3's pre-render prefetch hint (`LARP_RECOMP_TUPDATE_OPT=1`, off by default).
+            // SAFETY: all other host CPU hooks are placed and no guest code runs.
+            unsafe { larp_recomp::tupdate::install(image.base(), size) };
         }
     }
     let late = LateDlls {

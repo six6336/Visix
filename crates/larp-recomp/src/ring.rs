@@ -1,5 +1,5 @@
 //! Clean-room Rust surgical recompilation of the title's per-frame constant
-//! ring allocator (`game_scarlett_master.exe` 1.0.2.1):
+//! ring allocator (target title 1.0.2.1):
 //!
 //! - `vic_ConstantRingBumpAllocFast` (`+0x4d9d9a0`, 69 B)
 //! - `vic_ConstantRingIncPageUsers` (`+0x4d9f420`, 39 B)
@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::{Relaxed, R
 use super::{FunctionTarget, RecompStatus};
 
 // ---------------------------------------------------------------------------
-// Image offsets & verified prologue signatures (game_scarlett_master.exe 1.0.2.1).
+// Image offsets & verified prologue signatures (target title 1.0.2.1).
 
 pub const RING_BUMP_FAST_RVA: usize = 0x4d9_d9a0;
 pub const RING_INC_USERS_RVA: usize = 0x4d9_f420;

@@ -221,12 +221,35 @@ fn count(queue: usize, at: usize) {
     COUNTS[queue][at].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// A submission is prepared for host queue `queue` (diagnostics).
+/// The title's submissions by host queue since the last line, and when that was said: what a
+/// compute queue of its own for the title's compute work would have to run beside the graphics
+/// queue (the title's own async compute is off with added recording threads, `apps/larp`
+/// `subrender`).
+static TITLE_SENT: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
+static TITLE_SENT_SAID: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// Counts a submission of the title's and says the counts once a minute.
+fn count_title(queue: usize) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let n = TITLE_SENT[queue].fetch_add(1, Relaxed);
+    if queue != GRAPHICS || n % 256 != 0 {
+        return;
+    }
+    let Ok(mut said) = TITLE_SENT_SAID.try_lock() else { return };
+    let now = std::time::Instant::now();
+    let seconds = said.get_or_insert(now).elapsed().as_secs();
+    if seconds >= 60 {
+        *said = Some(now);
+        let [graphics, compute] = TITLE_SENT.each_ref().map(|c| c.swap(0, Relaxed));
+        tracing::info!(seconds, graphics, compute, "host queues: the title's submissions by queue");
+    }
+}
+
+/// A submission is prepared for host queue `queue`.
 pub(crate) fn submitted(queue: usize) {
+    count_title(queue);
     #[cfg(feature = "diagnostics")]
     count(queue, 0);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = queue;
 }
 
 /// A submission's lists went to host queue `queue`; `beside`: the other

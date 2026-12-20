@@ -1,5 +1,5 @@
-//! Clean-room Rust surgical recompilation of RAGE's hot LOD scale & multiplier
-//! lookup functions (`game_scarlett_master.exe` 1.0.2.1):
+//! Clean-room Rust surgical recompilation of the guest engine's hot LOD scale & multiplier
+//! lookup functions (target title 1.0.2.1):
 //!
 //! - `vic_ComputeLodScale` (`+0x5070530`, 104 B — #15 hottest self across the
 //!   entire binary): flattens 4 nested calls (`+0x4ef3620`, `+0x4e67210`,

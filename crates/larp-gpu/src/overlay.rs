@@ -271,17 +271,20 @@ struct Look {
     row: u32,
     /// A line around the panel.
     border: bool,
+    /// The corner panel's: its theme's colours ([`panels::theme`]) and the
+    /// see-through background of [`panels::opacity`].
+    themed: bool,
 }
 
 impl Look {
     /// The settings menu's, at a whole scale.
     fn menu(scale: u32) -> Look {
-        Look { scale: scale as f32, margin: MARGIN, row: ROW_H, border: true }
+        Look { scale: scale as f32, margin: MARGIN, row: ROW_H, border: true, themed: false }
     }
 
     /// The corner panel's: closer set, with no line around it.
     fn corner(scale: f32) -> Look {
-        Look { scale, margin: 12, row: 22, border: false }
+        Look { scale, margin: 12, row: 22, border: false, themed: false }
     }
 
     /// A length before scaling, in the picture's pixels.
@@ -296,6 +299,77 @@ const TITLE_BAND: [u8; 3] = [26, 32, 46];
 const SELECTED_BAND: [u8; 3] = [36, 54, 86];
 const RULE: [u8; 3] = [46, 54, 70];
 const MARK: [u8; 3] = [238, 241, 246];
+
+/// The colours a panel is drawn in.
+#[derive(Clone, Copy)]
+struct Palette {
+    background: [u8; 3],
+    border: [u8; 3],
+    title: [u8; 3],
+    selected: [u8; 3],
+    rule: [u8; 3],
+    heading: [u8; 3],
+    text: [u8; 3],
+    dim: [u8; 3],
+    value: [u8; 3],
+}
+
+const CLASSIC: Palette = Palette {
+    background: BACKGROUND,
+    border: BORDER,
+    title: TITLE_BAND,
+    selected: SELECTED_BAND,
+    rule: RULE,
+    heading: [238, 241, 246],
+    text: [214, 220, 230],
+    dim: [128, 138, 152],
+    value: [146, 210, 255],
+};
+/// Visix's dark turquoise.
+const TURQUOISE: Palette = Palette {
+    background: [6, 38, 44],
+    border: [24, 120, 132],
+    title: [10, 62, 72],
+    selected: [16, 88, 100],
+    rule: [22, 96, 108],
+    heading: [236, 248, 248],
+    text: [206, 236, 238],
+    dim: [120, 178, 184],
+    value: [96, 226, 216],
+};
+/// Gray, with turquoise values.
+const GRAY: Palette = Palette {
+    background: [30, 32, 35],
+    border: [84, 88, 94],
+    title: [44, 47, 51],
+    selected: [58, 62, 68],
+    rule: [66, 70, 76],
+    heading: [240, 241, 243],
+    text: [216, 218, 222],
+    dim: [140, 144, 150],
+    value: [80, 210, 200],
+};
+
+fn palette(look: &Look) -> Palette {
+    if !look.themed {
+        return CLASSIC;
+    }
+    match panels::theme() {
+        panels::Theme::Turquoise => TURQUOISE,
+        panels::Theme::Gray => GRAY,
+        panels::Theme::Classic => CLASSIC,
+    }
+}
+
+fn tone_in(tone_of: Tone, p: &Palette) -> [u8; 3] {
+    match tone_of {
+        Tone::Heading => p.heading,
+        Tone::Text => p.text,
+        Tone::Dim => p.dim,
+        Tone::Value => p.value,
+        other => tone(other),
+    }
+}
 
 fn tone(tone: Tone) -> [u8; 3] {
     match tone {
@@ -364,21 +438,32 @@ fn raster(panel: &Panel, look: Look) -> Picture {
     let px = |v: u32| look.px(v);
     let (width, height) = (px(w).max(1), px(h).max(1));
     let one = px(1).max(1);
-    let mut pixels = vec![BACKGROUND; (width * height) as usize];
-    let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
+    let pal = palette(&look);
+    let mut pixels = vec![pal.background; (width * height) as usize];
+    // What is drawn over the background, 0 to 255 (the see-through
+    // background of a themed panel keeps what is drawn solid).
+    let mut ink = vec![0u8; if look.themed { (width * height) as usize } else { 0 }];
+    let fill_ink = |pixels: &mut Vec<[u8; 3]>, ink: &mut Vec<u8>, x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3], solid: bool| {
         let (x0, x1) = (x0.min(width), x1.min(width));
         for y in y0..y1.min(height) {
             let row = (y * width) as usize;
             if x0 < x1 {
                 pixels[row + x0 as usize..row + x1 as usize].fill(colour);
+                if solid && !ink.is_empty() {
+                    ink[row + x0 as usize..row + x1 as usize].fill(255);
+                }
             }
         }
     };
+    let mut fill = |x0: u32, y0: u32, x1: u32, y1: u32, colour: [u8; 3]| {
+        let solid = colour != pal.title && colour != pal.selected;
+        fill_ink(&mut pixels, &mut ink, x0, y0, x1, y1, colour, solid);
+    };
     if look.border {
-        fill(0, 0, width, one, BORDER);
-        fill(0, height - one, width, height, BORDER);
-        fill(0, 0, one, height, BORDER);
-        fill(width - one, 0, width, height, BORDER);
+        fill(0, 0, width, one, pal.border);
+        fill(0, height - one, width, height, pal.border);
+        fill(0, 0, one, height, pal.border);
+        fill(width - one, 0, width, height, pal.border);
     }
     let mut y = top(panel, &look);
     // Text, drawn once the bands are down: column, top before scaling, the
@@ -388,18 +473,18 @@ fn raster(panel: &Panel, look: Look) -> Picture {
         let rh = row_height(&row.band, &look);
         let (y0, y1) = (px(y), px(y + rh));
         match &row.band {
-            Band::Title => fill(one, y0, width - one, y1, TITLE_BAND),
-            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, SELECTED_BAND),
+            Band::Title => fill(one, y0, width - one, y1, pal.title),
+            Band::Selected => fill(px(look.margin / 2), y0, width - px(look.margin / 2), y1, pal.selected),
             Band::Rule => {
                 let line = px(y + rh / 2);
-                fill(px(look.margin), line, width - px(look.margin), line + one, RULE);
+                fill(px(look.margin), line, width - px(look.margin), line + one, pal.rule);
             }
             Band::Bars(bars) => {
                 // A baseline, and the bars standing on it in slots of three
                 // (two of bar, one of gap) before scaling.
                 let (left, right) = (look.margin, w - look.margin);
                 let base = y + rh - 1;
-                fill(px(left), px(base), px(right), y1, RULE);
+                fill(px(left), px(base), px(right), y1, pal.rule);
                 let shown = bars.len().min(((right - left) / 3) as usize);
                 let mut x = right - shown as u32 * 3;
                 for &(tall, tone_of) in &bars[bars.len() - shown..] {
@@ -414,7 +499,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 let (left, right) = (px(look.margin), px(w - look.margin));
                 let (top, bottom) = (px(y + 1), px(y + 1 + u32::from(*thick)));
                 let bottom = bottom.max(top + 1);
-                fill(left, top, right, bottom, RULE);
+                fill(left, top, right, bottom, pal.rule);
                 let along = |at: u64| left + (at * u64::from(right - left) / u64::from(u16::MAX)) as u32;
                 let mut at = 0u64;
                 for &(len, colour) in parts {
@@ -442,7 +527,7 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                 (true, _) => (1, first + 14),
                 (false, _) => (1, first),
             };
-            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone(span.tone)));
+            texts.push((u32::from(span.column), at, big, span.text.as_str(), tone_in(span.tone, &pal)));
         }
         y += rh;
     }
@@ -486,6 +571,9 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                             pixels[at] = std::array::from_fn(|n| {
                                 (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round() as u8
                             });
+                            if let Some(i) = ink.get_mut(at) {
+                                *i = (*i).max((cover * 255.0).round() as u8);
+                            }
                         }
                     }
                 }
@@ -505,6 +593,9 @@ fn raster(panel: &Panel, look: Look) -> Picture {
                             if alpha > 0 {
                                 let cover = f32::from(alpha) / 255.0;
                                 let at = (y * width + x) as usize;
+                                if let Some(i) = ink.get_mut(at) {
+                                    *i = (*i).max(alpha);
+                                }
                                 let under = pixels[at];
                                 pixels[at] = std::array::from_fn(|n| {
                                     (f32::from(under[n]) + (f32::from(colour[n]) - f32::from(under[n])) * cover).round()
@@ -518,11 +609,18 @@ fn raster(panel: &Panel, look: Look) -> Picture {
             col += cw;
         }
     }
+    // A themed panel's background as see-through as the menu has it: what
+    // is drawn on it stays, blended over the frame where the pass for it
+    // can be made (else the panel shows solid, as before).
+    let rgba = (look.themed && panels::opacity() < 0.999).then(|| {
+        let shade = (panels::opacity().clamp(0.0, 1.0) * 255.0).round() as u8;
+        pixels.iter().zip(&ink).map(|(&[r, g, b], &i)| [r, g, b, i.max(shade)]).collect()
+    });
     Picture {
         width,
         height,
         pixels,
-        rgba: None,
+        rgba,
     }
 }
 
@@ -1007,7 +1105,7 @@ mod copy {
                     (raster(panel, Look::menu(s)), 0)
                 }
                 Place::Corner | Place::Top => {
-                    let look = Look::corner(corner_scale(height));
+                    let look = Look { themed: place == Place::Corner, ..Look::corner(corner_scale(height)) };
                     let (w, h) = size(panel, &look);
                     (look.px(w + 2 * CORNER_INSET) <= width && look.px(h + 2 * CORNER_INSET) <= height).then_some(())?;
                     (raster(panel, look), look.px(CORNER_INSET))

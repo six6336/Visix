@@ -2113,8 +2113,13 @@ fn compact_look() {
     static COOLDOWN: std::sync::LazyLock<Mutex<HashMap<u64, u64>>> = std::sync::LazyLock::new(Default::default);
     let Some(host) = crate::host::host_if_initialized() else { return };
     let Some(sparse) = sparse_heaps() else { return };
-    let (order, dropped) = with_mips(|m| compact(m, &sparse));
+    let (mut order, dropped) = with_mips(|m| compact(m, &sparse));
     drop(dropped);
+    if crate::cardmem::adaptive_vram() {
+        // The emptiest heap first; within it the large textures before small
+        // ones split the few holes that fit them (after DelusionFix 2.0).
+        order.sort_unstable_by_key(|g| (g.rank, std::cmp::Reverse(g.hosted.bytes().unwrap_or(0)), g.handles.first().copied()));
+    }
     if order.is_empty() {
         return;
     }
@@ -2216,6 +2221,21 @@ fn users_all_shown(store: &Store, g: &Group) -> bool {
     }
 }
 
+/// Empty heaps can go back as they are: only holes in occupied heaps make
+/// moving textures worth it (after DelusionFix 2.0).
+fn occupied_bytes(pooled: u64, taken: u64, empty: u64) -> u64 {
+    pooled.saturating_sub(empty).max(taken.min(pooled))
+}
+
+#[test]
+fn compaction_counts_only_occupied_heaps_and_tolerates_stale_counts() {
+    let b = 32 << 20;
+    assert_eq!(occupied_bytes(12 * b, 6 * b, 6 * b), 6 * b);
+    assert_eq!(occupied_bytes(12 * b, 6 * b, 2 * b), 10 * b);
+    assert_eq!(occupied_bytes(12 * b, 6 * b, 14 * b), 6 * b);
+    assert_eq!(occupied_bytes(12 * b, 14 * b, 0), 12 * b);
+}
+
 fn sparse_heaps() -> Option<Vec<u64>> {
     if !crate::texheap::compacting() {
         return None;
@@ -2225,6 +2245,11 @@ fn sparse_heaps() -> Option<Vec<u64>> {
     };
     let taken = taken_all.saturating_sub(all.saturating_sub(pooled));
     let over_target = crate::cardmem::figures().is_some_and(|f| f.used > f.target());
+    let pooled = if crate::cardmem::adaptive_vram() {
+        occupied_bytes(pooled, taken, crate::texheap::empty_bytes())
+    } else {
+        pooled
+    };
     if !crate::texheap::compaction_hysteresis(pooled, taken, crate::texheap::block(), over_target) {
         return None;
     }

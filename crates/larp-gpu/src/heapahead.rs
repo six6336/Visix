@@ -388,10 +388,16 @@ fn refresh_late(object: This, list: &Detached) {
     let slots = host.late_buffers();
     let written = slots.len() as u64;
     let mut refreshed = 0u64;
+    // Views in several slots often name the same range: it is brought up to
+    // date once (each refresh defers a copy to the submission).
+    let mut seen = std::collections::HashSet::with_capacity(slots.len());
     for index in slots {
         let Some(handle) = heap.handle(index) else { continue };
         let Some(view) = host.mirror(index, handle, true) else { continue };
         if let Some((copy, address, len)) = crate::descriptor::host::buffer_copy(&view) {
+            if !seen.insert((address, len)) {
+                continue;
+            }
             copy.shared().refresh(list.host(), address, len, Ask::sized(Who::HeapViews, len));
             refreshed += 1;
         }

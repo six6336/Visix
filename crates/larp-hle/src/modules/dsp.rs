@@ -40,6 +40,62 @@ const IR_SENTINEL: u32 = 0xFFFF_ACE1;
 // Unscaled 2048-point FFT + full Hermitian-symmetric IFFT sums to FFT_SIZE (not FFT_SIZE/2);
 // 2.0 / FFT_SIZE doubled every reverb sample (+6 dB overdrive clipping).
 const IFFT_SCALE: f32 = 1.0 / (FFT_SIZE as f32);
+/// Output past this (far past full scale): the block is silence and the
+/// convolution starts again.
+const LOUDEST: f32 = 16.0;
+
+/// `LARP_AUDIO_REVERB_OVERLAP` (on; `=0` off): each reverb block adds the part
+/// of the last block's convolution that spills into it ([`Layout`]); off, it is
+/// dropped as before (larp-dilih 1.3, #233: crackle wherever there is reverb).
+fn reverb_overlap() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_AUDIO_REVERB_OVERLAP").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Which half of its `FFT_SIZE`-sample transform a partition's response sits in,
+/// read off the response at activation (larp-dilih 1.3, #233). A block's
+/// input fills the first half (the second is zeros), so each block's
+/// convolution is `FFT_SIZE` samples long: one half is this block's output, the
+/// other spills into the next block's (overlap-add).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layout {
+    /// Response in the second half (a block's delay built in): this
+    /// block's output is the second half, the first half spills into the next.
+    Late,
+    /// Response in the first half: the first half is this block's, the second spills.
+    Early,
+    /// Neither half clearly, or `LARP_AUDIO_REVERB_OVERLAP=0`: the second
+    /// half alone, as before (the spill dropped, a jump at every block
+    /// edge, heard as crackle).
+    Second,
+}
+
+/// Energy share of the response's second halves (the first 4 partitions;
+/// the rest decay alike) and the layout it says: a half needs 90 %.
+fn layout(ir: &[f32], partitions: usize) -> (Layout, f32) {
+    let mut re = Box::new([0f32; FFT_SIZE]);
+    let mut im = Box::new([0f32; FFT_SIZE]);
+    let (mut first, mut second) = (0f64, 0f64);
+    for h in ir.chunks_exact(FFT_SIZE).take(partitions.min(4)) {
+        // Bin 0's second word may carry the Nyquist bin; both are left out here.
+        (re[0], im[0]) = (h[0], 0.0);
+        (re[HALF_BINS], im[HALF_BINS]) = (0.0, 0.0);
+        for b in 1..HALF_BINS {
+            (re[b], im[b]) = (h[2 * b], h[2 * b + 1]);
+            (re[FFT_SIZE - b], im[FFT_SIZE - b]) = (re[b], -im[b]);
+        }
+        fft(&mut re, &mut im, true);
+        first += re[..BLOCK_SIZE].iter().map(|&s| f64::from(s).powi(2)).sum::<f64>();
+        second += re[BLOCK_SIZE..].iter().map(|&s| f64::from(s).powi(2)).sum::<f64>();
+    }
+    let share = if first + second > 0.0 { (second / (first + second)) as f32 } else { 0.5 };
+    let layout = match share {
+        s if s >= 0.9 => Layout::Late,
+        s if s <= 0.1 => Layout::Early,
+        _ => Layout::Second,
+    };
+    (layout, share)
+}
 
 struct FftPlan {
     bit_rev: [u16; FFT_SIZE],
@@ -322,11 +378,22 @@ struct ConvolutionState {
     ring_head: usize,
     fft_re: Box<[f32; FFT_SIZE]>,
     fft_im: Box<[f32; FFT_SIZE]>,
+    layout: Layout,
+    late_share: f32,
+    /// The last block's spill into this one, unscaled ([`Layout`]).
+    spill: Vec<f32>,
 }
 
 impl ConvolutionState {
     /// Parses a partitioned frequency-domain IR for mono 1024-sample convolution.
     fn from_desc(desc: &StreamDesc) -> Option<Self> {
+        Self::with_overlap(desc, reverb_overlap())
+    }
+
+    /// [`Self::from_desc`]; `overlap`: `LARP_AUDIO_REVERB_OVERLAP`. `None` also for a
+    /// response with any NaN or infinity (it would poison every block it touches; the
+    /// voice then has no reverb).
+    fn with_overlap(desc: &StreamDesc, overlap: bool) -> Option<Self> {
         let (kind, frames, channels, ir_floats, ir) = (
             desc.kind,
             desc.frames,
@@ -349,6 +416,11 @@ impl ConvolutionState {
         if num_partitions == 0 {
             return None;
         }
+        let ir_slice = &ir_slice[..num_partitions * FFT_SIZE];
+        if ir_slice.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let (found, late_share) = layout(ir_slice, num_partitions);
         let mut ir_re = Vec::with_capacity(num_partitions * HALF_BINS);
         let mut ir_im = Vec::with_capacity(num_partitions * HALF_BINS);
         for p in 0..num_partitions {
@@ -367,6 +439,9 @@ impl ConvolutionState {
             ring_head: 0,
             fft_re: Box::new([0.0; FFT_SIZE]),
             fft_im: Box::new([0.0; FFT_SIZE]),
+            layout: if overlap { found } else { Layout::Second },
+            late_share,
+            spill: vec![0.0; BLOCK_SIZE],
         })
     }
 
@@ -462,13 +537,28 @@ impl ConvolutionState {
 
         let gain_start = gains[0];
         let gain_step = (gains[1] - gains[0]) / (BLOCK_SIZE as f32);
-        for (i, (dst, &re)) in output[..BLOCK_SIZE]
-            .iter_mut()
-            .zip(&self.fft_re[BLOCK_SIZE..FFT_SIZE])
-            .enumerate()
-        {
+        let (own, spills) = match self.layout {
+            Layout::Late => (BLOCK_SIZE, Some(0)),
+            Layout::Early => (0, Some(BLOCK_SIZE)),
+            Layout::Second => (BLOCK_SIZE, None),
+        };
+        for (i, dst) in output[..BLOCK_SIZE].iter_mut().enumerate() {
             let gain = gain_start + gain_step * (i as f32);
-            *dst = re * IFFT_SCALE * gain;
+            let mut y = self.fft_re[own + i];
+            if let Some(at) = spills {
+                y += self.spill[i];
+                self.spill[i] = self.fft_re[at + i];
+            }
+            *dst = y * IFFT_SCALE * gain;
+        }
+        // Still non-finite or far past full scale (a gain or a bad
+        // spectrum): this block is silence and the convolution starts
+        // again, so the mix never takes a NaN.
+        if output[..BLOCK_SIZE].iter().any(|y| !y.is_finite() || y.abs() > LOUDEST) {
+            output[..BLOCK_SIZE].fill(0.0);
+            self.ring_re.fill(0.0);
+            self.ring_im.fill(0.0);
+            self.spill.fill(0.0);
         }
     }
 }
@@ -728,6 +818,15 @@ pub extern "system" fn XDspActivate(
             result: S_OK,
         }),
         convolution: ConvolutionState::from_desc(desc).map(|c| {
+            static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            if SAID.fetch_add(1, Ordering::Relaxed) < 32 {
+                tracing::info!(
+                    layout = ?c.layout,
+                    late_share = c.late_share,
+                    "audio DSP: convolution stream activated (the first 32 are logged; layout: where the response sits, \
+                     late_share: its energy in the transform's second half; LARP_AUDIO_REVERB_OVERLAP)"
+                );
+            }
             Arc::new(AsyncConv {
                 conv: Mutex::new(c),
                 input_copy: std::cell::UnsafeCell::new(Box::new([0.0f32; BLOCK_SIZE])),
@@ -879,7 +978,7 @@ mod tests {
         ir[2 * 4] = 1.0;
 
         let desc = make_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
-        let mut conv = ConvolutionState::from_desc(&desc).expect("mono 1024 convolution");
+        let mut conv = ConvolutionState::with_overlap(&desc, false).expect("mono 1024 convolution");
 
         let mut input = vec![0.0f32; BLOCK_SIZE];
         input[0] = 1.0;
@@ -908,7 +1007,7 @@ mod tests {
         ir[FFT_SIZE + 2 * 4] = 1.0;
 
         let desc = make_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
-        let mut conv = ConvolutionState::from_desc(&desc).expect("1 valid partition remains");
+        let mut conv = ConvolutionState::with_overlap(&desc, false).expect("1 valid partition remains");
         assert_eq!(conv.num_partitions, 1);
 
         let mut impulse = vec![0.0f32; BLOCK_SIZE];
@@ -934,7 +1033,7 @@ mod tests {
         ir[FFT_SIZE + 2 * 4] = 1.0;
 
         let desc = make_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
-        let mut conv = ConvolutionState::from_desc(&desc).expect("2-partition convolution");
+        let mut conv = ConvolutionState::with_overlap(&desc, false).expect("2-partition convolution");
 
         let mut impulse = vec![0.0f32; BLOCK_SIZE];
         impulse[0] = 1.0;
@@ -957,6 +1056,83 @@ mod tests {
 
         conv.process(&zeros, &mut output, [1.0, 1.0]);
         assert!(output.iter().all(|&s| s.abs() < 1e-6));
+    }
+
+    /// A response of delayed taps (so the output is known) over three partitions, stored with
+    /// each partition's taps in the transform's second half (`late`) or its first: the output is
+    /// the input convolved with it across block edges (a tap 700 samples in reaches 700 samples
+    /// back into the block before). Without the overlap (`LARP_AUDIO_REVERB_OVERLAP=0`) the part reaching
+    /// back is missing (#233's crackle with the reverb on). From larp-dilih 1.3.
+    fn convolve_taps(late: bool, overlap: bool) -> f32 {
+        const B: usize = BLOCK_SIZE;
+        let taps = [(3, 1.0), (700, -0.6), (B + 5, 0.5), (2 * B + 1000, 0.25)];
+        let spectrum = |at: usize, gain: f64| {
+            (0..B).flat_map(move |k| {
+                let a = -2.0 * std::f64::consts::PI * (k * at) as f64 / (2 * B) as f64;
+                [a.cos() * gain, a.sin() * gain]
+            })
+        };
+        let mut ir = vec![0f64; 3 * 2 * B];
+        for &(tap, gain) in &taps {
+            let at = tap % B + if late { B } else { 0 };
+            for (i, v) in spectrum(at, gain).enumerate() {
+                ir[tap / B * 2 * B + i] += v;
+            }
+        }
+        let ir: Vec<f32> = ir.into_iter().map(|v| v as f32).collect();
+        let desc = make_desc(CONVOLUTION, B as u32, 1, &ir);
+        let mut c = ConvolutionState::with_overlap(&desc, overlap).unwrap();
+        let want_layout = match (overlap, late) {
+            (false, _) => Layout::Second,
+            (true, true) => Layout::Late,
+            (true, false) => Layout::Early,
+        };
+        assert_eq!(c.layout, want_layout);
+        let signal: Vec<f32> = (0..5 * B).map(|i| (i as f32 * 0.003).sin() + 0.3 * (i as f32 * 0.071).cos()).collect();
+        let mut out = vec![0f32; B];
+        let mut worst = 0f32;
+        for (j, block) in signal.chunks_exact(B).enumerate() {
+            c.process(block, &mut out, [1.0, 1.0]);
+            for (i, &got) in out.iter().enumerate() {
+                let t = j * B + i;
+                let want: f32 = taps.iter().filter(|&&(tap, _)| tap <= t).map(|&(tap, g)| g as f32 * signal[t - tap]).sum();
+                worst = worst.max((got - want).abs());
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn a_partitioned_response_convolves_across_block_edges() {
+        assert!(convolve_taps(true, true) < 2e-3, "late layout");
+        assert!(convolve_taps(false, true) < 2e-3, "early layout");
+        assert!(convolve_taps(true, false) > 0.1, "without the overlap the part reaching into the block before is dropped");
+    }
+
+    #[test]
+    fn non_finite_values_never_reach_the_mix() {
+        let b = BLOCK_SIZE;
+        let mut ir = vec![0f32; 2 * 2 * b];
+        ir[0] = 1.0;
+        let mut bad = ir.clone();
+        bad[5] = f32::NAN;
+        assert!(ConvolutionState::with_overlap(&make_desc(CONVOLUTION, b as u32, 1, &bad), true).is_none(), "a NaN response is refused");
+        bad[5] = f32::INFINITY;
+        assert!(ConvolutionState::with_overlap(&make_desc(CONVOLUTION, b as u32, 1, &bad), true).is_none(), "an infinite response is refused");
+
+        let mut c = ConvolutionState::with_overlap(&make_desc(CONVOLUTION, b as u32, 1, &ir), true).unwrap();
+        let mut input = [0.5f32; BLOCK_SIZE];
+        input[10] = f32::NAN;
+        input[11] = f32::NEG_INFINITY;
+        let mut out = vec![0f32; b];
+        for _ in 0..4 {
+            c.process(&input, &mut out, [1.0, 1.0]);
+            assert!(out.iter().all(|y| y.is_finite()), "NaN input stays out of the output");
+        }
+        c.process(&[0.5; BLOCK_SIZE], &mut out, [f32::INFINITY, f32::INFINITY]);
+        assert!(out.iter().all(|&y| y == 0.0), "a non-finite gain mutes the block");
+        c.process(&[0.5; BLOCK_SIZE], &mut out, [1.0, 1.0]);
+        assert!(out.iter().all(|y| y.is_finite()) && out.iter().any(|&y| y != 0.0), "and the next block plays again");
     }
 
     #[test]
@@ -1036,7 +1212,7 @@ mod tests {
             .map(|i| ((i % 97) as f32 - 48.0) * 0.002)
             .collect();
         let desc = make_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
-        let mut conv = ConvolutionState::from_desc(&desc).expect("3-partition convolution");
+        let mut conv = ConvolutionState::with_overlap(&desc, false).expect("3-partition convolution");
 
         let mut ref_ring_re = vec![0.0f32; partitions * HALF_BINS];
         let mut ref_ring_im = vec![0.0f32; partitions * HALF_BINS];
@@ -1093,8 +1269,8 @@ mod tests {
         ir[2 * 4] = 1.0;
         ir[FFT_SIZE + 2 * 7] = 0.5;
         let desc = make_desc(CONVOLUTION, BLOCK_SIZE as u32, 1, &ir);
-        let mut dirty = ConvolutionState::from_desc(&desc).unwrap();
-        let mut clean = ConvolutionState::from_desc(&desc).unwrap();
+        let mut dirty = ConvolutionState::with_overlap(&desc, false).unwrap();
+        let mut clean = ConvolutionState::with_overlap(&desc, false).unwrap();
 
         let mut input = vec![0.0f32; BLOCK_SIZE];
         input[0] = 1.0;

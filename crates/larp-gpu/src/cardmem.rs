@@ -212,8 +212,37 @@ fn look() -> (std::sync::MutexGuard<'static, Look>, Option<Option<Figures>>) {
 
 fn trim_empty_heaps(refreshed: Option<Option<Figures>>) {
     if let Some(figures) = refreshed {
-        crate::texheap::keep_empty(spare_bytes(figures, crate::texheap::empty_bytes()));
+        let empty = crate::texheap::empty_bytes();
+        let limit = spare_bytes(figures, empty);
+        if adaptive_vram() {
+            crate::texheap::trim_reserve(limit, empty, figures.map(|f| f.target().saturating_sub(f.used)));
+        } else {
+            crate::texheap::keep_empty(limit);
+        }
     }
+}
+
+/// `LARP_ADAPTIVE_VRAM=1` on a card under 10 GB (after DelusionFix 2.0's
+/// Adaptive VRAM): card buffers take the tightest hole of their heap
+/// (`crate::heaps`), idle empty texture heaps go back one a second after
+/// five quiet seconds (`crate::texheap::trim_reserve`), and compaction
+/// places the largest textures first and counts only holes in occupied
+/// heaps (`crate::mips`). Texture detail is left as asked.
+pub(crate) fn adaptive_vram() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if let Some(&on) = ON.get() {
+        return on;
+    }
+    if !std::env::var("LARP_ADAPTIVE_VRAM").is_ok_and(|v| v.trim() == "1") {
+        return *ON.get_or_init(|| false);
+    }
+    crate::texheap::card_vram().is_some_and(|vram| {
+        *ON.get_or_init(|| {
+            let on = crate::texheap::compacting_card(vram);
+            tracing::info!(on, vram_mb = vram >> 20, "adaptive VRAM (LARP_ADAPTIVE_VRAM): tight holes, idle heaps back, largest textures placed first");
+            on
+        })
+    })
 }
 
 /// The most bytes of empty heaps the streamed textures' pools keep
@@ -246,6 +275,11 @@ pub(crate) fn figures() -> Option<Figures> {
     drop(l);
     trim_empty_heaps(refreshed);
     figures
+}
+
+/// Whether the card's memory in use is at least `least` bytes under its budget (no figures: no), by the last look.
+pub fn room_under_budget(least: u64) -> bool {
+    LOOK.lock().unwrap_or_else(std::sync::PoisonError::into_inner).figures.is_some_and(|f| f.used.saturating_add(least) <= f.budget)
 }
 
 /// The texture detail the player asked for (`larp_game` `settings.rs`
