@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Text;
 
 namespace Visix
@@ -16,6 +17,150 @@ namespace Visix
             bool ok = Equals(got, want);
             if (!ok) failed++;
             Console.WriteLine((ok ? "ok    " : "FAIL  ") + what + (ok ? "" : ": got " + got + ", want " + want));
+        }
+
+        /// Saves as another build leaves them; what is in them says whose they are.
+        static void Make(string title, string user, string mark, int containers, DateTime at)
+        {
+            for (int i = 0; i < containers; i++)
+            {
+                string v = Path.Combine(title, "saves", user, "00000000-0000-0000-0000-00007952987a", (i == 0 ? "Player~" : "SARC000" + i + "~") + "333dc56ddffd8ea0", "v" + (i + 3));
+                Directory.CreateDirectory(v);
+                File.WriteAllText(Path.Combine(v, "0"), mark + i);
+                File.WriteAllText(Path.Combine(v, "manifest"), mark);
+                File.SetLastWriteTime(Path.Combine(v, "manifest"), at.AddMinutes(i));
+            }
+            Directory.CreateDirectory(Path.Combine(title, "storage", "settings"));
+            File.WriteAllText(Path.Combine(title, "storage", "settings", "settings.xml"), mark);
+        }
+
+        static string Mark(string title)
+        {
+            string s = Path.Combine(title, "saves", "0009000000000001", "00000000-0000-0000-0000-00007952987a", "SARC0001~333dc56ddffd8ea0", "v4", "0");
+            string x = Path.Combine(title, "storage", "settings", "settings.xml");
+            return (File.Exists(s) ? File.ReadAllText(s) : "-") + "," + (File.Exists(x) ? File.ReadAllText(x) : "-");
+        }
+
+        static bool Refused(string zip)
+        {
+            try { Saves.Found f = Saves.Find(zip); if (f != null) Saves.Install(f); return f == null; }
+            catch (InvalidDataException) { return true; }
+        }
+
+        static void TestSaves(string dir)
+        {
+            string old = Path.Combine(dir, "eski s\u00fcr\u00fcm"), ours = "0009000000000001";
+            string title = Path.Combine(old, "larp", "data", "7952987A");
+            var day = new DateTime(2026, 12, 1, 12, 0, 0);
+            Is(Saves.Ours(), null, "no saves at first");
+            Make(title, ours, "one", 3, day);
+            string slot = Directory.GetDirectories(Path.Combine(title, "saves", ours, "00000000-0000-0000-0000-00007952987a"))[1];
+            string want = Path.Combine(title, "saves");
+            foreach (string from in new[] { old, title, Path.Combine(old, "larp", "data"), want, Path.Combine(want, ours), slot, Path.Combine(slot, "v4", "manifest"), Path.Combine(title, "storage") })
+            {
+                Saves.Found f = Saves.Find(from);
+                Is(f == null ? null : f.Dir + f.Count + f.Slots, want + "32", "saves found from " + from.Substring(dir.Length));
+            }
+            Is(Saves.Find(Paths.Bin), null, "none where there are none");
+            Is(Saves.Install(Saves.Find(old)), null, "first saves: nothing to back up");
+            Is(Mark(Saves.Folder) + Mark(title), "one1,oneone1,one", "copied, and the other build keeps its own");
+            Is(Saves.Same(Saves.Find(Saves.Folder)), true, "ours are known as ours");
+            Is(Saves.Ours().Last, day.AddMinutes(2), "the time played stays");
+
+            // Of another user number, and no storage beside.
+            string second = Path.Combine(dir, "ikinci", "7952987A");
+            Make(second, "00090000000000AB", "two", 2, day.AddDays(1));
+            Directory.Delete(Path.Combine(second, "storage"), true);
+            string backup = Saves.Install(Saves.Find(second));
+            Is(Mark(Saves.Folder) + "|" + Mark(backup), "two1,one|one1,-", "the user is ours; storage stays where none came");
+
+            // Zips: of the title folder, of the saves folder alone, with a way out, and of something else.
+            string z1 = Path.Combine(dir, "a.zip"), z2 = Path.Combine(dir, "b.zip"), z3 = Path.Combine(dir, "c.zip"), z4 = Path.Combine(dir, "d.zip");
+            ZipFile.CreateFromDirectory(Path.Combine(old, "larp"), z1);
+            backup = Saves.Install(Saves.Find(z1));
+            Is(Mark(Saves.Folder) + "|" + Mark(backup), "one1,one|two1,one", "a zip of a whole build");
+            ZipFile.CreateFromDirectory(Path.Combine(second, "saves"), z2);
+            Saves.Install(Saves.Find(z2));
+            Is(Mark(Saves.Folder), "two1,one", "a zip of what is in saves");
+            string inside = "saves/" + ours + "/00000000-0000-0000-0000-00007952987a/SARC0001~333dc56ddffd8ea0/v4/";
+            foreach (string bad in new[] { "../../../../../../x.txt", "a/..../x", "c:x", "x//y" })
+            {
+                File.Delete(z3);
+                using (ZipArchive z = ZipFile.Open(z3, ZipArchiveMode.Create)) { z.CreateEntry(inside + "manifest"); z.CreateEntry(inside + bad); }
+                Is(Refused(z3) + Mark(Saves.Folder), "Truetwo1,one", "refused in a zip: " + bad);
+            }
+            using (ZipArchive z = ZipFile.Open(z4, ZipArchiveMode.Create)) z.CreateEntry("notes.txt");
+            Is(Saves.Find(z4), null, "a zip without saves");
+            Is(Directory.GetDirectories(Paths.Data, "~new*").Length, 0, "nothing left behind");
+
+            // A file of ours in use: the old saves stay whole.
+            using (File.Open(Path.Combine(Saves.Folder, "storage", "settings", "settings.xml"), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                bool failed = false;
+                try { Saves.Install(Saves.Find(title)); } catch (IOException) { failed = true; }
+                Is(failed + Mark(Saves.Folder), "Truetwo1,one", "a failed load changes nothing");
+            }
+            Is(Saves.Known(old).Dir, want, "another build's saves are offered");
+        }
+
+        static void TestMenu()
+        {
+            foreach (string c in new[] { "mnk", "xbox", "ps", "auto" })
+            {
+                Engine.ToMenu("series-s", c);
+                Is(Engine.MenuControls(c) + Ini.Get(Paths.MenuIni, "console"), c + "series-s", "controls kept for the game menu: " + c);
+            }
+            Is(Ini.Get(Paths.MenuIni, "controls"), null, "automatic leaves nothing");
+            Engine.ToMenu("series-x", "xbox");
+            Ini.Set(Paths.MenuIni, null, "controls", "mnk");
+            Is(Engine.MenuControls("xbox"), "mnk", "changed with F10, seen here");
+            Ini.Set(Paths.MenuIni, null, "controls", "pad"); Ini.Set(Paths.MenuIni, null, "prompts", "playstation");
+            Is(Engine.MenuControls("mnk"), "ps", "and its prompts");
+            Engine.ToMenu("series-x", "auto");
+        }
+
+        static string Text(Option o, string value)
+        {
+            Choice c = o.Choices(Option.Rtx).Find(delegate(Choice x) { return x.Value == value; });
+            return c == null ? null : c.Text;
+        }
+
+        static void TestDefaults(Dictionary<string, Option> by)
+        {
+            Option.Rtx = 30; Option.VramMb = 6144; Option.Console = "series-s";
+            Is(Text(by["depth_of_field"], "default"), "On (Default)", "the value, then that it is the default");
+            Is(Text(by["depth_of_field"], "on"), null, "and not listed twice");
+            by["depth_of_field"].Value = "on"; by["frame_rate"].Value = "30";
+            Is(Text(by["depth_of_field"], "on") + by["depth_of_field"].Plain("on"), "default", "nor when it is chosen: it is the default");
+            Is(Text(by["frame_rate"], "30") + by["frame_rate"].Plain("30"), "3030", "but a value of the game's stays chosen");
+            by["depth_of_field"].Value = by["frame_rate"].Value = "default";
+            Is(Text(by["display_mode"], "windowed").EndsWith(" (Default)"), true, "options of the menu's file too");
+            Is(Text(by["stream_budget"], ""), "3000 MB (Default)", "the budget of this card");
+            Is(Text(by["upscaler"], "default"), "NVIDIA DLSS (Default)", "the upscaler of this card");
+            Is(Text(by["frame_rate"], "default") + Text(by["global_illumination_quality"], "default"), "30 (Default)Medium (Default)", "the game's own");
+            Is(Text(by["tree_quality"], "default"), "Default (Game)", "not known before the first start");
+            string file = Path.Combine(Path.GetDirectoryName(Paths.SettingsIni), "defaults_series-s.ini");
+            File.WriteAllText(file, "# x\ntree_quality = low\ntree_tessellation_enabled = off\nframe_rate = 60\n");
+            Is(Text(by["tree_quality"], "default") + Text(by["frame_rate"], "default"), "Low (Default)60 (Default)", "known after it");
+            Option.Console = "series-x";
+            Is(Text(by["tree_quality"], "default"), "Default (Game)", "each console its own");
+            File.Delete(file);
+            string bad = "";
+            foreach (Option o in by.Values)
+                foreach (Choice c in o.Choices(50)) if (c.Text.Contains("Visix") || c.Text.StartsWith("*") || c.Text.Contains("()")) bad += o.Key + " ";
+            Is(bad, "", "no default named after Visix");
+            foreach (long mb in new long[] { 0, 6144, 8188, 12288 })
+                foreach (int rtx in new[] { 0, 30, 50 })
+                {
+                    Option.Rtx = rtx;
+                    foreach (KeyValuePair<string, string> r in Advice.For(new Machine { VramMb = mb, Gpu = rtx == 0 ? "" : "NVIDIA GeForce RTX " + rtx + "60" }, "1920x1080"))
+                        if (!by.ContainsKey(r.Key) || r.Value != "default" && !by[r.Key].Choices(rtx).Exists(delegate(Choice c) { return c.Value == by[r.Key].Plain(r.Value); }) &&
+                            !(r.Key == "texture_detail" && r.Value == "full")) bad += rtx + ":" + r.Key + "=" + r.Value + " ";
+                }
+            Is(bad, "", "advice is of values there are");
+            var laptop = new Machine { VramMb = 5994, Gpu = "NVIDIA GeForce RTX 3060 Laptop GPU" };
+            Is(Advice.Console(laptop) + Advice.For(laptop, "2560x1440")["resolution"] + Advice.For(laptop, "x")["frame_generator"], "series-s1920x1080fsr", "advice for 6 GB");
+            Is(by["upscaler_mode"].Choices(30).Exists(delegate(Choice c) { return c.Value == "ultra performance"; }), true, "Ultra Performance is there");
         }
 
         static int Main(string[] a)
@@ -47,10 +192,10 @@ namespace Visix
             File.Copy(a[1], Paths.Engine, true);
             string game = Path.Combine(dir, "Oyun & ş%TEMP%");
             string log = Path.Combine(Paths.Logs, "x.log");
-            using (Process p = Process.Start(Engine.Command(game, "series-x", "mnk", 4500, 40, log))) { p.WaitForExit(); Is(p.ExitCode, 7, "exit code comes through"); }
+            using (Process p = Process.Start(Engine.Command(game, "mnk", 4500, 40, log))) { p.WaitForExit(); Is(p.ExitCode, 7, "exit code comes through"); }
             string said = File.ReadAllText(log, Encoding.UTF8);
-            Is(said.Contains("[run][" + Path.Combine(game, Paths.GameExe) + "][--console][series-x][--stream-budget][4500][--execute]"), true, "arguments");
-            Is(said.Contains("LARP_CONTROLS=mnk"), true, "environment");
+            Is(said.Contains("[run][" + Path.Combine(game, Paths.GameExe) + "][--stream-budget][4500][--execute]"), true, "arguments");
+            Is(said.Contains("LARP_MOUSE_CAMERA=direct") && !said.Contains("LARP_CONTROLS="), true, "environment");
             Is(said.Contains("LARP_MFG_UNLOCKER=1"), true, "unlocker on for RTX 40");
             foreach (int rtx in new[] { 0, 20, 30, 50 })
                 Is(Engine.Env(game, "auto", rtx).ContainsKey("LARP_MFG_UNLOCKER"), false, "unlocker not asked for on " + rtx);
@@ -103,10 +248,13 @@ namespace Visix
             Is(by["upscaler"].Choices(0).Exists(delegate(Choice x) { return x.Value == "dlss"; }), false, "no DLSS without RTX");
             Is(by["frame_generator"].Choices(30).Exists(delegate(Choice x) { return x.Value == "skodar"; }), false, "no Skodar below RTX 40");
             by["stream_budget"].Value = "4000";
-            Is(Engine.Command(game, "series-x", "auto", 5000, 50, "x.log").Arguments.Contains("--stream-budget"), false, "a budget chosen in the menu is not overridden");
+            Is(Engine.Command(game, "auto", 5000, 50, "x.log").Arguments.Contains("--stream-budget"), false, "a budget chosen in the menu is not overridden");
             by["stream_budget"].Value = "";
-            Is(Engine.Command(game, "series-x", "auto", 5000, 50, "x.log").Arguments.Contains("--stream-budget 5000"), true, "else the card's");
+            Is(Engine.Command(game, "auto", 5000, 50, "x.log").Arguments.Contains("--stream-budget 5000"), true, "else the card's");
             File.Delete(Paths.ControlsIni);
+            TestDefaults(by);
+            TestMenu();
+            TestSaves(dir);
             string dll = Path.Combine(Engine.MfgFolder, "MFGUnlocker.dll");
             File.WriteAllText(dll, "");
             Is(Engine.Env(game, "auto", 30).ContainsKey("LARP_MFG_UNLOCKER") && Engine.Generator(30) == "dlss", true, "the player's own DLL is used on 30");

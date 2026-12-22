@@ -13,12 +13,21 @@ Kurulum
    - NVIDIA dosyaları: "İndir"e bas (yaklaşık 118 MB, NVIDIA'nın kendi sayfasından).
 4. OYNA'ya bas.
 
+Başka bir sürümün kaydıyla devam etmek
+  Öbür sürümün data klasörünü (ya da içindeki 7952987A klasörünü veya bunun zip'ini) launcher
+  penceresine sürükle. "Yükle..." düğmesi bilinen yerlere kendisi de bakar. Öbür sürümdeki kayıtlar
+  yerinde kalır; Visix'te kayıt varsa silinmez, data\save-backups klasörüne taşınır.
+  Kayıtların klasörü pencerede yazar; "Aç" onu açar.
+
 İlk açılış uzun sürer. Gölgelendiriciler senin bilgisayarında hazırlanır; bu sırada
 bilgisayar yavaşlayabilir. Kapatma. Sonraki açılışlar kısalır. Diskte en az 20 GB boş yer bırak.
 
 Ayarlar
   Launcher'daki "Ayrıntılı ayarlar" oyundaki F10 menüsünün aynısıdır. Ne yaptığını bilmediğin
-  ayarı varsayılanda bırak; "Varsayılana döndür" açık olan sekmeyi sıfırlar.
+  ayarı varsayılanda bırak; "Varsayılana döndür" açık olan sekmeyi sıfırlar. Bir ayarın varsayılanı
+  değeriyle yazar: "Açık (Varsayılan)". Oyunun kendi değerleri ilk açılıştan sonra görünür.
+  "Visix önerilen" ekran kartına göre ayar seçer; Kaydet'e basmadan bir şey değişmez.
+  F10'da yaptığın değişiklikler oyun kapanınca launcher'da da görünür.
 
 Oyun içinde
   F10         Ayarlar
@@ -41,14 +50,14 @@ RTX 20/30'da 3x ve 4x (isteğe bağlı, denenmedi)
   yeniden AMD FSR 2x kullanılır.
 
 Yavaşsa sırayla dene
-  - Görüntü kalitesi: Dengeli ya da Performans
+  - Görüntü kalitesi: Dengeli, Performans, en son Ultra performans (en hızlı, en bulanık)
   - Grafik modu: Series S
   - F10 menüsünde Ray Reconstruction kapalı olsun
 
 6 GB ekran kartı (örneğin RTX 3060 Laptop)
-  Visix 6 GB kartta denenmedi. Başlangıç için öneri:
+  Bir RTX 3060 Laptop'ta denendi; ekran kartı belleği sınırda. Öneri ("Visix önerilen" çoğunu seçer):
   - Grafik modu: Series S (launcher 6 GB'ta bunu kendisi seçer)
-  - Çözünürlük 1920x1080, görüntü kalitesi: Dengeli. Hâlâ yavaşsa Performans.
+  - Çözünürlük 1920x1080, görüntü kalitesi: Performans. 2560x1440 bu karta ağır.
   - Kare üretimi kapalı. Normalde 40 kareyi geçiyorsan 2x dene.
   - Kare hızı sınırı 30: oynanış daha düzgün olur.
   - Ray Reconstruction, Tam ayrıntılı yansımalar ve GI Ultra kapalı kalsın.
@@ -57,7 +66,7 @@ Yavaşsa sırayla dene
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatma. Zip'in SHA256 değerini paketi gönderen kişiden iste ve karşılaştır:
-    PowerShell'de:  Get-FileHash .\Visix-1.6.zip
+    PowerShell'de:  Get-FileHash .\Visix-1.7.zip
 
 Sorun olursa
   Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki larp-logs-....zip dosyasını

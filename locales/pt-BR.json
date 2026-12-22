@@ -34,7 +34,7 @@
         "look.corner.bottom_right": "Inferior direito",
         "look.corner.top_left": "Superior esquerdo",
         "look.corner.top_right": "Superior direito",
-        "look.default.layer": "Padrão: o valor que a camada escolhe (entre parênteses).",
+        "look.default.layer": "Padrão: o valor que a camada escolhe.",
         "look.default.layer_name": "Padrão (Visix)",
         "look.default.title": "Padrão: o valor que o jogo usa por conta própria.",
         "look.default.title_name": "Padrão (Jogo)",

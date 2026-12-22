@@ -2077,12 +2077,29 @@ const MIRROR_UPLOAD: usize = 0x04E3_D460;
 const MIRROR_NOTIFY: usize = 0x04DA_8E20;
 /// The call of [`MIRROR_UPLOAD`] with a mirror's weights.
 const MIRROR_WEIGHTS_CALL: usize = 0x025E_852E;
-/// The code [`light_mirror_weights`] and [`MirrorWeights::bind`] rely on: the
-/// two functions, and what is around the call (48 bytes from the stack; then
-/// the note, with the slot's flag cleared).
-const MIRROR_CODE: [(usize, &[u8]); 4] = [
+/// Its call with the mirror's 16 bytes, whose first bit lets the sun light what
+/// is seen in the mirror.
+const MIRROR_FLAGS_CALL: usize = 0x025E_8459;
+/// The code [`light_mirror_constants`] and [`MirrorConstants::bind`] rely on: the
+/// two functions, and what is around the two calls (16 and 48 bytes from the
+/// stack; then the note, with the slot's flag cleared).
+const MIRROR_CODE: [(usize, &[u8]); 6] = [
     (MIRROR_UPLOAD, &[0x48, 0x81, 0xC1, 0x80, 0x27, 0x01, 0x00, 0xE9, 0x54, 0xA4, 0x1F, 0xFB]),
     (MIRROR_NOTIFY, &[0x0F, 0xB7, 0xD2, 0x41, 0xB1, 0x01, 0xC1, 0xEA, 0x02, 0xE9, 0xE2, 0xDC, 0x25, 0xFB]),
+    (
+        0x025E_8442,
+        &[
+            0x41, 0x89, 0xF6, 0x4C, 0x8D, 0x44, 0x24, 0x20, 0x41, 0xB9, 0x10, 0x00, 0x00, 0x00, 0x89, 0xF2, 0x41,
+            0xC1, 0xEE, 0x02, 0x48, 0x89, 0xF9,
+        ],
+    ),
+    (
+        0x025E_845E,
+        &[
+            0x48, 0x89, 0xF9, 0x89, 0xF2, 0x49, 0x89, 0xC0, 0xE8, 0xB5, 0x09, 0x7C, 0x02, 0x66, 0x42, 0xC7, 0x84,
+            0x77, 0xC0, 0x70, 0x00, 0x00, 0x00, 0x00,
+        ],
+    ),
     (
         0x025E_851B,
         &[
@@ -2098,85 +2115,106 @@ const MIRROR_CODE: [(usize, &[u8]); 4] = [
         ],
     ),
 ];
-const MIRROR_BYTES: usize = 48;
+const MIRROR_FLAGS_BYTES: usize = 16;
+const MIRROR_WEIGHTS_BYTES: usize = 48;
 type UploadConstants = extern "system" fn(usize, u32, *const u8, usize) -> usize;
 type NotifyConstants = extern "system" fn(usize, u32, usize);
 
-/// The weights of a mirror's filter over time. The title uploads them to the
-/// context of the thread that sets the mirror up (Part A, or A2) and resolves
-/// the mirror in Part B, on another context, which read zeros: the mirror went
-/// dark. Part B gets a copy of the bytes; the upload itself is its worker's
-/// own. (From the Vodka source, 7fc1ea0, its #3543 by @CHampppppppp.)
+/// One of the two blocks of constants the title sets a mirror up with: its flags,
+/// and the weights of its filter over time. The title uploads them to the
+/// context of the thread that sets the mirror up (Part A, or A2), and lights and
+/// resolves the mirror in Part B, on another context, which read zeros: without
+/// the weights the mirror went dark, without the flags the sun was missing in it.
+/// Part B gets a copy of the bytes; the upload itself is its worker's own. (The
+/// weights: from the Vodka source, 7fc1ea0, its #3543 by @CHampppppppp.)
 #[derive(Clone, Copy)]
-struct MirrorWeights {
+struct MirrorConstants {
     epoch: u64,
     id: u32,
-    bytes: [u8; MIRROR_BYTES],
+    len: usize,
+    bytes: [u8; MIRROR_WEIGHTS_BYTES],
 }
 
-static MIRROR_WEIGHTS: std::sync::Mutex<Option<MirrorWeights>> = std::sync::Mutex::new(None);
+/// What waits for Part B: the flags and the weights.
+type MirrorPending = [Option<MirrorConstants>; 2];
 
-impl MirrorWeights {
+static MIRROR_CONSTANTS: std::sync::Mutex<MirrorPending> = std::sync::Mutex::new([None; 2]);
+
+/// The block's place in [`MirrorPending`], by its length.
+fn mirror_block(len: usize) -> Option<usize> {
+    [MIRROR_FLAGS_BYTES, MIRROR_WEIGHTS_BYTES].iter().position(|&n| n == len)
+}
+
+impl MirrorConstants {
     /// `None` off Part A and A2, and for an id outside a context's table of
     /// global constants ([`bind_static_cbv`]).
     fn capture(role: u8, epoch: u64, id: u32, data: &[u8]) -> Option<Self> {
         if !matches!(role, 1 | 4) || id == 0 || (id >> 2) >= (0x70C0 - 0x5540) / 8 {
             return None;
         }
-        Some(Self { epoch, id, bytes: data.try_into().ok()? })
+        mirror_block(data.len())?;
+        let mut bytes = [0; MIRROR_WEIGHTS_BYTES];
+        bytes[..data.len()].copy_from_slice(data);
+        Some(Self { epoch, id, len: data.len(), bytes })
     }
 
-    /// Takes what is pending; weights of another split set (its Part B drew
+    /// Takes what is pending; constants of another split set (its Part B drew
     /// no mirror) are dropped.
-    fn take_for(pending: &mut Option<Self>, epoch: u64) -> Option<Self> {
-        pending.take().filter(|w| w.epoch == epoch)
+    fn take_for(pending: &mut MirrorPending, epoch: u64) -> MirrorPending {
+        std::mem::take(pending).map(|c| c.filter(|c| c.epoch == epoch))
     }
 
     /// # Safety
     /// `gctx` is the calling worker's context; the functions are the title's
     /// two ([`MIRROR_CODE`]).
     unsafe fn bind(&self, gctx: usize, upload: UploadConstants, notify: NotifyConstants) {
-        let data = upload(gctx, self.id, self.bytes.as_ptr(), MIRROR_BYTES);
+        let data = upload(gctx, self.id, self.bytes.as_ptr(), self.len);
         notify(gctx, self.id, data);
         // SAFETY: the caller's; the id was checked against the table's length.
         unsafe { ((gctx + 0x70C0 + (self.id >> 2) as usize * 2) as *mut u16).write(0) };
     }
 }
 
-fn record_mirror_weights(role: u8, id: u32, data: &[u8]) {
-    if let Some(weights) = MirrorWeights::capture(role, TLS_LIGHT_EPOCH.with(|c| c.get()), id, data) {
-        *MIRROR_WEIGHTS.lock().unwrap_or_else(|e| e.into_inner()) = Some(weights);
+fn record_mirror_constants(role: u8, id: u32, data: &[u8]) {
+    if let (Some(c), Some(at)) =
+        (MirrorConstants::capture(role, TLS_LIGHT_EPOCH.with(|c| c.get()), id, data), mirror_block(data.len()))
+    {
+        MIRROR_CONSTANTS.lock().unwrap_or_else(|e| e.into_inner())[at] = Some(c);
     }
 }
 
 /// Part B's, once: after the wait for the part that uploads them.
-fn take_mirror_weights() -> Option<MirrorWeights> {
+fn take_mirror_constants() -> MirrorPending {
     let epoch = TLS_LIGHT_EPOCH.with(|c| c.get());
-    MirrorWeights::take_for(&mut MIRROR_WEIGHTS.lock().unwrap_or_else(|e| e.into_inner()), epoch)
+    MirrorConstants::take_for(&mut MIRROR_CONSTANTS.lock().unwrap_or_else(|e| e.into_inner()), epoch)
 }
 
-/// Replaces `0x25e852e: call 0x4e3d460`: the upload, with a copy kept for Part B.
-extern "system" fn light_mirror_weights(ctx: usize, id: u32, src: *const u8, len: usize) -> usize {
+/// Replaces `0x25e8459` and `0x25e852e: call 0x4e3d460`: the upload, with a copy kept for Part B.
+extern "system" fn light_mirror_constants(ctx: usize, id: u32, src: *const u8, len: usize) -> usize {
     let role = TLS_LIGHT_ROLE.with(|c| c.get());
-    if role != 0 && len == MIRROR_BYTES && !src.is_null() {
+    if role != 0 && mirror_block(len).is_some() && !src.is_null() {
         // SAFETY: the caller filled these bytes of its stack ([`MIRROR_CODE`]).
-        record_mirror_weights(role, id, unsafe { std::slice::from_raw_parts(src, len) });
+        record_mirror_constants(role, id, unsafe { std::slice::from_raw_parts(src, len) });
     }
     // SAFETY: checked before the hook was placed.
     let upload: UploadConstants = unsafe { std::mem::transmute(LPT_BASE.load(Ordering::Relaxed) + MIRROR_UPLOAD) };
     upload(ctx, id, src, len)
 }
 
-fn bind_mirror_weights(weights: MirrorWeights) {
-    static SAID: std::sync::Once = std::sync::Once::new();
+fn bind_mirror_constants(constants: MirrorConstants) {
+    static SAID: [std::sync::Once; 2] = [const { std::sync::Once::new() }; 2];
     let base = LPT_BASE.load(Ordering::Relaxed);
     // SAFETY: on Part B's worker, whose TLS names its context; the functions were checked
     // before the hooks were placed.
     unsafe {
         let gctx = *((read_tls_base() + 0x12A8) as *const usize);
         if gctx != 0 {
-            weights.bind(gctx, std::mem::transmute::<usize, UploadConstants>(base + MIRROR_UPLOAD), std::mem::transmute::<usize, NotifyConstants>(base + MIRROR_NOTIFY));
-            SAID.call_once(|| tracing::info!("lighting split: a mirror's filter weights handed to Part B"));
+            constants.bind(gctx, std::mem::transmute::<usize, UploadConstants>(base + MIRROR_UPLOAD), std::mem::transmute::<usize, NotifyConstants>(base + MIRROR_NOTIFY));
+            if let Some(at) = mirror_block(constants.len) {
+                SAID[at].call_once(|| {
+                    tracing::info!("lighting split: a mirror's {} handed to Part B", ["flags (sun light)", "filter weights"][at]);
+                });
+            }
         }
     }
 }
@@ -2368,12 +2406,12 @@ extern "system" fn light_at_48(ctx: usize, marker_id: u32) -> u64 {
 
 /// Replaces `0x15b6207: call 0x3298510` (`49b`). Part B waits for `PAST_46`
 /// before `0x25eed00` could touch ping-pong history `0x076b9000`, then binds
-/// the weights the mirror's resolve reads ([`MirrorWeights`]).
+/// the constants the mirror's lighting and resolve read ([`MirrorConstants`]).
 extern "system" fn light_at_49b(a: usize, b: usize, c: usize, d: usize) -> u64 {
     if TLS_LIGHT_ROLE.with(|cell| cell.get()) == 2 {
         light_wait_past_46();
-        if let Some(weights) = take_mirror_weights() {
-            bind_mirror_weights(weights);
+        for constants in take_mirror_constants().into_iter().flatten() {
+            bind_mirror_constants(constants);
         }
     }
     let f: extern "system" fn(usize, usize, usize, usize) -> u64 =
@@ -2855,14 +2893,17 @@ fn install_lpt_scheduler(s: &Subrender, base: usize) {
             const AT_4E_OLD: [u8; 5] = [0xE8, 0x01, 0x36, 0xDB, 0xFE];
 
             const MIRROR_OLD: [u8; 5] = [0xE8, 0x2D, 0x4F, 0x85, 0x02];
+            const MIRROR_FLAGS_OLD: [u8; 5] = [0xE8, 0x02, 0x50, 0x85, 0x02];
 
-            // First: a split without it darkens the mirrors. Alone it changes nothing.
+            // First: a split without them darkens the mirrors. Alone they change nothing.
             // SAFETY: the title's image is mapped at `base`.
             let mirror = if unsafe { has_code(base, &MIRROR_CODE) } {
-                larp_loader::call_site(base + MIRROR_WEIGHTS_CALL, &MIRROR_OLD, light_mirror_weights as *const () as usize)
+                let hook = light_mirror_constants as *const () as usize;
+                larp_loader::call_site(base + MIRROR_WEIGHTS_CALL, &MIRROR_OLD, hook)
+                    .and_then(|()| larp_loader::call_site(base + MIRROR_FLAGS_CALL, &MIRROR_FLAGS_OLD, hook))
                     .map_err(|e| e.to_string())
             } else {
-                Err("the code around the mirror's weights is not the title's".to_owned())
+                Err("the code around the mirror's constants is not the title's".to_owned())
             };
             let free_ok = match (&free_ok, mirror) {
                 (Ok(()), mirror) => mirror,
@@ -3567,46 +3608,52 @@ mod lighting_order_tests {
     }
 
     #[test]
-    fn a_mirrors_weights_go_once_to_part_b_of_their_own_set() {
-        for role in [1, 4] {
-            let mut src: [u8; MIRROR_BYTES] = std::array::from_fn(|i| i as u8);
-            let original = src;
-            let mut pending = MirrorWeights::capture(role, 23, 9, &src);
+    fn a_mirrors_constants_go_once_to_part_b_of_their_own_set() {
+        for (role, len) in [(1, 48), (4, 48), (1, 16), (4, 16)] {
+            let mut src: Vec<u8> = (1..=len as u8).collect();
+            let original = src.clone();
+            let mut pending = [None, MirrorConstants::capture(role, 23, 9, &src)];
             src.fill(0);
-            let weights = MirrorWeights::take_for(&mut pending, 23).unwrap();
-            assert_eq!((weights.id, weights.bytes), (9, original));
-            assert!(MirrorWeights::take_for(&mut pending, 23).is_none(), "taken once");
-            let mut skipped = Some(weights);
-            assert!(MirrorWeights::take_for(&mut skipped, 24).is_none(), "of another set");
-            assert!(skipped.is_none());
+            let [none, taken] = MirrorConstants::take_for(&mut pending, 23);
+            let taken = taken.unwrap();
+            assert!(none.is_none());
+            assert_eq!((taken.id, taken.len, &taken.bytes[..len]), (9, len, &original[..]));
+            assert!(MirrorConstants::take_for(&mut pending, 23).iter().all(Option::is_none), "taken once");
+            let mut skipped = [Some(taken); 2];
+            assert!(MirrorConstants::take_for(&mut skipped, 24).iter().all(Option::is_none), "of another set");
+            assert!(skipped.iter().all(Option::is_none));
         }
-        let data = [0; MIRROR_BYTES];
+        let data = [0; MIRROR_WEIGHTS_BYTES];
         for role in [0, 2, 3] {
-            assert!(MirrorWeights::capture(role, 23, 9, &data).is_none());
+            assert!(MirrorConstants::capture(role, 23, 9, &data).is_none());
         }
-        assert!(MirrorWeights::capture(1, 23, 0, &data).is_none());
-        assert!(MirrorWeights::capture(1, 23, u32::MAX, &data).is_none());
-        assert!(MirrorWeights::capture(1, 23, 9, &data[..47]).is_none());
+        assert!(MirrorConstants::capture(1, 23, 0, &data).is_none());
+        assert!(MirrorConstants::capture(1, 23, u32::MAX, &data).is_none());
+        for len in [0, 15, 17, 47] {
+            assert!(MirrorConstants::capture(1, 23, 9, &data[..len]).is_none(), "{len}");
+        }
     }
 
     #[test]
-    fn part_b_takes_the_weights_part_a2_uploaded_before_its_signal() {
+    fn part_b_takes_the_constants_part_a2_uploaded_before_its_signal() {
         let _turn = SYNC_TESTS.lock().unwrap_or_else(|e| e.into_inner());
         let epoch = light_sync_reset(false);
         let b = std::thread::spawn(move || {
             TLS_LIGHT_EPOCH.with(|c| c.set(epoch));
             light_wait_past_46();
-            (take_mirror_weights().map(|w| (w.id, w.bytes)), take_mirror_weights().is_none())
+            let taken = take_mirror_constants().map(|c| c.map(|c| (c.id, c.bytes[..c.len].to_vec())));
+            (taken, take_mirror_constants().iter().all(Option::is_none))
         });
         TLS_LIGHT_EPOCH.with(|c| c.set(epoch));
-        record_mirror_weights(4, 9, &[7; MIRROR_BYTES]);
-        record_mirror_weights(0, 10, &[0xFF; MIRROR_BYTES]);
+        record_mirror_constants(4, 8, &[1; MIRROR_FLAGS_BYTES]);
+        record_mirror_constants(4, 9, &[7; MIRROR_WEIGHTS_BYTES]);
+        record_mirror_constants(0, 10, &[0xFF; MIRROR_WEIGHTS_BYTES]);
         light_signal_past_46();
-        assert_eq!(b.join().unwrap(), (Some((9, [7; MIRROR_BYTES])), true));
+        assert_eq!(b.join().unwrap(), ([Some((8, vec![1; 16])), Some((9, vec![7; 48]))], true));
     }
 
     #[test]
-    fn the_weights_are_uploaded_to_the_context_that_reads_them() {
+    fn the_constants_are_uploaded_to_the_context_that_reads_them() {
         extern "system" fn upload(ctx: usize, id: u32, src: *const u8, size: usize) -> usize {
             // SAFETY: the test's context has room for the trace in its first 64 bytes.
             unsafe {
@@ -3624,7 +3671,7 @@ mod lighting_order_tests {
         }
         let mut context = vec![u64::MAX; 0x7100 / 8];
         let ctx = context.as_mut_ptr() as usize;
-        let weights = MirrorWeights::capture(4, 23, 9, &[0xAB; MIRROR_BYTES]).unwrap();
+        let weights = MirrorConstants::capture(4, 23, 9, &[0xAB; MIRROR_WEIGHTS_BYTES]).unwrap();
         // SAFETY: the context covers the slots' flags.
         unsafe { weights.bind(ctx, upload, notify) };
         assert_eq!(context[0], 9 | (9 << 32));

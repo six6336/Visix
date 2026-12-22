@@ -135,13 +135,13 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "stream_budget",
         store: Store::Menu,
-        values: &[("", "menu.value.default"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")],
+        values: &[("", "menu.choice.auto"), ("2000", "2000 MB"), ("3000", "3000 MB"), ("4000", "4000 MB"), ("5000", "5000 MB"), ("6000", "6000 MB")],
         first: Some("--stream-budget"),
     },
     Start {
         key: "card_budget",
         store: Store::Menu,
-        values: &[("", "menu.value.default"), ("4096", "4096 MB"), ("6144", "6144 MB"), ("8192", "8192 MB"), ("10240", "10240 MB"), ("12288", "12288 MB")],
+        values: &[("", "menu.choice.auto"), ("4096", "4096 MB"), ("6144", "6144 MB"), ("8192", "8192 MB"), ("10240", "10240 MB"), ("12288", "12288 MB")],
         first: Some("--card-budget"),
     },
     Start {
@@ -157,6 +157,11 @@ pub(super) const STARTS: &[Start] = &[
 
 pub(super) fn start(key: &str) -> Option<usize> {
     STARTS.iter().position(|s| s.key == key)
+}
+
+/// The value an option has when nothing is chosen.
+pub(super) fn default_value(o: &Start) -> &'static str {
+    if o.key == "panel_scale" { "100" } else { o.values[0].0 }
 }
 
 /// A value's name as shown.

@@ -38,7 +38,7 @@
         "look.corner.bottom_right": "En bas à droite",
         "look.corner.top_left": "En haut à gauche",
         "look.corner.top_right": "En haut à droite",
-        "look.default.layer": "Par défaut : la valeur choisie par la couche (entre parenthèses).",
+        "look.default.layer": "Par défaut : la valeur choisie par la couche.",
         "look.default.layer_name": "Par défaut (Visix)",
         "look.default.title": "Par défaut : la valeur que le jeu utilise de lui-même.",
         "look.default.title_name": "Par défaut (Jeu)",

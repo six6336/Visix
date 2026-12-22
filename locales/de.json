@@ -38,7 +38,7 @@
         "look.corner.bottom_right": "Unten rechts",
         "look.corner.top_left": "Oben links",
         "look.corner.top_right": "Oben rechts",
-        "look.default.layer": "Standard: der Wert, den die Schicht wählt (in Klammern).",
+        "look.default.layer": "Standard: der Wert, den die Schicht wählt.",
         "look.default.layer_name": "Standard (Visix)",
         "look.default.title": "Standard: der Wert, den das Spiel selbst nutzt.",
         "look.default.title_name": "Standard (Spiel)",

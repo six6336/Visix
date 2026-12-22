@@ -107,22 +107,19 @@ impl Opt {
         match pick {
             Some(i) => display_choice(self.def.target, self.def.choices[i].text),
             None if let Some(ours) = self.def.target.layer_default() => {
-                let default_word = larp_core::i18n::text("menu.value.default");
                 let ours_label = match self.def.target {
                     Target::Upscaler | Target::FrameGenerator => {
                         larp_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
                     }
                     _ => display_choice(self.def.target, ours),
                 };
-                format!("{default_word} ({ours_label})")
+                as_default(&ours_label)
             }
-            None => {
-                let title_word = larp_core::i18n::text("menu.value.title");
-                match self.title {
-                    Some(v) => format!("{title_word} ({})", self.number(v)),
-                    None => title_word.to_owned(),
-                }
-            }
+            None => match self.title {
+                Some(v) => as_default(&display_choice(self.def.target, &self.number(v))),
+                // Known once the title's settings first apply.
+                None => larp_core::i18n::text("look.default.title_name").to_owned(),
+            },
         }
     }
 
@@ -452,6 +449,36 @@ fn ours(target: Target, value: Option<f64>) {
             larp_core::i18n::set_language(tag);
         }
         Target::Field { .. } | Target::OutputSize { .. } => {}
+    }
+}
+
+/// The default's value first, then that it is the default: "on (default)".
+fn as_default(value: &str) -> String {
+    format!("{value} ({})", larp_core::i18n::text("menu.value.default"))
+}
+
+/// The title's own values, which differ between the two consoles, for the launcher: it shows what a
+/// setting left at default is. Beside the settings file, made anew where they changed.
+fn keep_title_values(s: &State) {
+    if s.path.as_os_str().is_empty() {
+        return;
+    }
+    let console = match crate::console::current() {
+        crate::console::Console::SeriesS => "series-s",
+        crate::console::Console::SeriesX => "series-x",
+    };
+    let mut text = String::from("# The game's own values, for the launcher. Written by the game's start; changes here do nothing.\n");
+    for o in &s.opts {
+        if let Some(v) = o.title {
+            text.push_str(&format!("{} = {}\n", o.def.key, o.number(v)));
+        }
+    }
+    let path = s.path.with_file_name(format!("defaults_{console}.ini"));
+    if std::fs::read_to_string(&path).is_ok_and(|now| now == text) {
+        return;
+    }
+    if let Err(e) = save(&path, &text) {
+        println!("settings       the game's own values not written for the launcher ({e})");
     }
 }
 
@@ -1040,6 +1067,7 @@ pub unsafe fn applying(block: *mut u8) {
         }
     }
     if first {
+        keep_title_values(s);
         println!(
             "settings       the title's first settings apply: {}",
             if ours.is_empty() {
@@ -1264,6 +1292,38 @@ mod tests {
         for (i, c) in taa.choices.iter().enumerate() {
             assert_eq!(apply(Some(i)), (Some(c.value), Some(TITLE)), "taa {}", c.text);
         }
+    }
+
+    /// A default is shown by its value first, and the title's own values are written for the launcher
+    /// once they are known.
+    #[test]
+    fn a_default_is_its_value_first() {
+        let def = |key: &str| SETTINGS.iter().find(|s| s.key == key).expect("setting exists");
+        let opt = |key: &str, title| Opt { def: def(key), wanted: None, running: None, queued: None, title, env: None };
+        let word = larp_core::i18n::text("menu.value.default");
+        let on = larp_core::i18n::text("menu.choice.on");
+        assert_eq!(opt("depth_of_field", None).display_text(None), format!("{on} ({word})"));
+        assert_eq!(opt("frame_rate", Some(30.0)).display_text(None), format!("30 ({word})"));
+        assert_eq!(opt("frame_rate", None).display_text(None), larp_core::i18n::text("look.default.title_name"));
+
+        let dir = std::env::temp_dir().join(format!("visix-defaults-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("made");
+        let s = State {
+            path: dir.join("settings.ini"),
+            file: file::File::parse(""),
+            opts: vec![opt("depth_of_field", None), opt("frame_rate", Some(30.0)), opt("manual_mip_bias", Some(-1.5))],
+            menu: menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+        };
+        super::keep_title_values(&s);
+        let made: Vec<_> = std::fs::read_dir(&dir).expect("read").map(|e| e.expect("entry").path()).collect();
+        assert_eq!(made.len(), 1);
+        assert!(made[0].file_name().is_some_and(|n| n.to_string_lossy().starts_with("defaults_series-")));
+        let text = std::fs::read_to_string(&made[0]).expect("read");
+        assert_eq!(text.lines().skip(1).collect::<Vec<_>>(), ["frame_rate = 30", "manual_mip_bias = -1.5"]);
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 
     /// `upscaler_mode` read from a variable of its own, so no other test

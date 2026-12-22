@@ -768,7 +768,15 @@ fn view(s: &State) -> View {
             (
                 t(&format!("look.start.{}.label", o.key)).to_owned(),
                 t(&format!("look.start.{}.about", o.key)).to_owned(),
-                o.values.iter().enumerate().map(|(j, v)| (super::extra::name(v.1).to_owned(), j == at)).collect(),
+                o.values
+                    .iter()
+                    .enumerate()
+                    .map(|(j, v)| {
+                        let name = super::extra::name(v.1);
+                        let default = o.key != "graphics_preset" && v.0 == super::extra::default_value(o);
+                        (if default { super::as_default(name) } else { name.to_owned() }, j == at)
+                    })
+                    .collect(),
                 notes,
             )
         }
@@ -795,18 +803,8 @@ fn view(s: &State) -> View {
         }
         Some(&Item::Opt(o)) => {
             let opt = &s.opts[o];
-            // The default named for whose it is: the game's or the layer's.
-            let layer = opt.def.target.layer_default().is_some();
-            let short = larp_core::i18n::text(if layer { "menu.value.default" } else { "menu.value.title" });
-            let shown = opt.display_text(None);
-            let whose = t(if layer { "look.default.layer_name" } else { "look.default.title_name" });
-            // "Default (Visix): DLSS ...", the value known after a colon.
-            let detail = shown.strip_prefix(short).map(str::trim).and_then(|d| d.strip_prefix('(')).and_then(|d| d.strip_suffix(')'));
-            let default_text = match detail {
-                Some(d) if !d.is_empty() => format!("{whose}: {d}"),
-                _ => whose.to_owned(),
-            };
-            let mut options = vec![(with_size(s, opt, None, default_text), opt.wanted.is_none())];
+            // "on (default)": the value first; whose default it is, a line under it says.
+            let mut options = vec![(with_size(s, opt, None, opt.display_text(None)), opt.wanted.is_none())];
             options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
             let mut notes = Vec::new();
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
@@ -1735,7 +1733,7 @@ mod tests {
     /// into it, holds the same tabs, options and values. With VISIX_WRITE set the file is made anew.
     #[test]
     fn the_launcher_has_the_same_options() {
-        use larp_game::settings::{SETTINGS, When};
+        use larp_game::settings::{SETTINGS, Target, When};
         let name = |text: &str| {
             let key = format!("menu.choice.{}", text.replace(' ', "_"));
             if larp_core::i18n::lookup(&key).is_some() { key } else { text.to_owned() }
@@ -1768,14 +1766,24 @@ mod tests {
                                 When::Start(_) => "start",
                             };
                             let store = if d.page == Page::Picture { "picture" } else { "untested" };
-                            let default = if d.target.layer_default().is_some() { "look.default.layer_name" } else { "look.default.title_name" };
+                            // "*" and the value the layer has it at; else the title's, known when it runs.
+                            let default = match d.target.layer_default() {
+                                None => "look.default.title_name".to_owned(),
+                                Some(_) if matches!(d.target, Target::Upscaler | Target::FrameGenerator) => "*card".to_owned(),
+                                Some(_) if d.target == Target::FirstPersonFov => "*look.default.title_name".to_owned(),
+                                Some(ours) => {
+                                    let ours = ours.trim_end_matches(" EV");
+                                    assert!(ours == "auto" || d.choices.iter().any(|c| c.text == ours), "{}: {ours} is no choice", d.key);
+                                    format!("*{ours}")
+                                }
+                            };
                             let values: Vec<String> = d.choices.iter().map(|c| format!("{}={}", c.text, name(c.text))).collect();
-                            (store, d.key, format!("setting.{}.label", d.key), format!("setting.{}.about", d.key), default.to_owned(), when, d.env.unwrap_or(""), values)
+                            (store, d.key, format!("setting.{}.label", d.key), format!("setting.{}.about", d.key), default, when, d.env.unwrap_or(""), values)
                         }
                         Item::Start(i) => {
                             let o = &super::super::extra::STARTS[i];
                             let store = if o.store == super::super::extra::Store::Menu { "menu" } else { "controls" };
-                            let default = if o.key == "panel_scale" { "100" } else { o.values[0].0 };
+                            let default = super::super::extra::default_value(o);
                             let values: Vec<String> = o.values.iter().map(|(v, n)| format!("{v}={n}")).collect();
                             (store, o.key, format!("look.start.{}.label", o.key), format!("look.start.{}.about", o.key), format!("={default}"), "start", o.first.unwrap_or(""), values)
                         }

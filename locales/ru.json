@@ -32,7 +32,7 @@
     "look.corner.bottom_right": "Снизу справа",
     "look.corner.top_left": "Сверху слева",
     "look.corner.top_right": "Сверху справа",
-    "look.default.layer": "По умолчанию: значение, которое выбирает слой Larp (показано в скобках).",
+    "look.default.layer": "По умолчанию: значение, которое выбирает слой Larp.",
     "look.default.layer_name": "По умолчанию (Visix)",
     "look.default.title": "По умолчанию: значение, которое использует сама игра.",
     "look.default.title_name": "По умолчанию (Игра)",
