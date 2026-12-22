@@ -162,3 +162,8 @@ The notes below are that contribution's own, kept as written.
 
 - A mirror's filter weights handed to the part of the split lighting that resolves it (`apps/larp/src/subrender.rs`):
   **Vodka** (skuzadev, GPL-3.0-or-later), 7fc1ea0, its #3543 by @CHampppppppp.
+
+## Light probes of GI Ultra and the sun in mirrors (23 December 2026)
+
+- `LARP_GI_ULTRA_LIGHT_PROBE_FIX` (`crates/larp-shader/src/emit/by_hash/gi_ultra_light_probes.rs`), the mirror's flags beside its
+  weights (`apps/larp/src/subrender.rs`; the weights are Vodka's 7fc1ea0) and the launcher's saves, advice and defaults are ours.

@@ -403,6 +403,7 @@ unsafe fn open_sm66_device(
     use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
     use windows::Win32::Graphics::Direct3D12::*;
     use windows::Win32::Graphics::Dxgi::*;
+    use windows::core::Interface as _;
 
     let err = |e: windows::core::Error| e.message().to_string();
     let mut reasons = Vec::new();
@@ -420,7 +421,14 @@ unsafe fn open_sm66_device(
                 }
             }
         } else {
-            unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) }
+            // The fast adapter of a laptop with two: the title's, and one with the waves of 32 it asks for.
+            let fast = factory.cast::<IDXGIFactory6>().ok().and_then(|f| unsafe {
+                f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE).ok()
+            });
+            match fast {
+                Some(a) => unsafe { D3D12CreateDevice(&a, D3D_FEATURE_LEVEL_12_0, &mut device) },
+                None => unsafe { D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_0, &mut device) },
+            }
         };
         if let Err(e) = create_res {
             reasons.push(format!("{label}: {}", err(e)));

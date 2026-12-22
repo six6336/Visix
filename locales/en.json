@@ -35,7 +35,7 @@
         "look.corner.bottom_right": "Bottom right",
         "look.corner.top_left": "Top left",
         "look.corner.top_right": "Top right",
-        "look.default.layer": "Default: the value the layer picks (shown in brackets).",
+        "look.default.layer": "Default: the value the layer picks.",
         "look.default.layer_name": "Default (Visix)",
         "look.default.title": "Default: the value the game uses on its own.",
         "look.default.title_name": "Default (Game)",

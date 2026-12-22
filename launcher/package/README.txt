@@ -13,12 +13,21 @@ Setup
    - NVIDIA files: press "Download" (about 118 MB, from NVIDIA's own page).
 4. Press PLAY.
 
+Going on with the saves of another build
+  Drop the other build's data folder (or the 7952987A folder in it, or a zip of that) onto the
+  launcher's window. "Load..." also looks in the usual places by itself. The other build keeps its
+  saves; saves already in Visix are not deleted but moved to data\save-backups.
+  The window shows the folder of your saves; "Open" opens it.
+
 The first start takes long. Shaders are prepared on your computer, which may be slow meanwhile.
 Do not close it. Later starts are shorter. Keep at least 20 GB free on the disk.
 
 Settings
   "Detailed settings" in the launcher is the same as the F10 menu in the game. Leave what you do
-  not know at its default; the reset button at the bottom left resets the open tab.
+  not know at its default; the reset button at the bottom left resets the open tab. A default is
+  shown with its value: "On (Default)". The game's own values are known after the first start.
+  "Visix recommended" chooses settings for your card; nothing changes until you press Save.
+  What you change with F10 is shown in the launcher when the game closes.
 
 In the game
   F10         Settings
@@ -41,14 +50,14 @@ Frame generation
   button; AMD FSR 2x is used again.
 
 If it is slow, try in this order
-  - Image quality: Balanced or Performance
+  - Image quality: Balanced, Performance, last Ultra performance (fastest, blurriest)
   - Graphics mode: Series S
   - Ray Reconstruction off in the F10 menu
 
 6 GB graphics card (for example RTX 3060 Laptop)
-  Visix was not tested on a 6 GB card. A suggested start:
+  Tried on one RTX 3060 Laptop; its memory is just enough. Suggested ("Visix recommended" sets most):
   - Graphics mode: Series S (the launcher picks it by itself on 6 GB)
-  - Resolution 1920x1080, image quality: Balanced. Performance if it is still slow.
+  - Resolution 1920x1080, image quality: Performance. 2560x1440 is too much for it.
   - Frame generation off. If you get more than 40 frames without it, try 2x.
   - Frame rate limit 30: steadier play.
   - Keep Ray Reconstruction, Full-detail reflections and Ultra GI off.
@@ -58,7 +67,7 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person who sent you the package for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-1.6.zip
+    In PowerShell:  Get-FileHash .\Visix-1.7.zip
 
 If something goes wrong
   Press "Make a problem report" in the launcher and send the larp-logs-....zip file in the logs

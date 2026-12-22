@@ -535,14 +535,308 @@ namespace Visix
         }
     }
 
+    /// The game's saves of this folder, and bringing them in from another build of the
+    /// layer: they all keep them the same way, `saves\<user>\<...7952987a>\<container>\v<N>\manifest`,
+    /// and beside `saves` the game's own small files in `storage`.
+    static class Saves
+    {
+        /// The user the layer signs in; saves of another number would not be seen.
+        const string User = "0009000000000001";
+        static readonly Regex UserName = new Regex("^[0-9a-fA-F]{16}$"), Version = new Regex(@"^v\d+$");
+        static readonly Regex InZip = new Regex(@"^((?:.*/)?)([0-9a-fA-F]{16})/[^/]*7952987[aA]/[^/]+/v\d+/manifest$");
+        const long Most = 4L << 30;
+        const int MostEntries = 200000;
+
+        public static string Folder { get { return Path.Combine(Paths.Data, Paths.TitleId); } }
+        public static string Backups { get { return Path.Combine(Paths.Data, "save-backups"); } }
+
+        /// Saves found somewhere: the folder of users, or the zip they are in.
+        public class Found
+        {
+            public string Dir, Zip, Base, User;
+            /// Containers, and those of them that are saves (the rest: settings and the like).
+            public int Count, Slots;
+            public DateTime Last;
+            public string Where { get { return Zip ?? Dir; } }
+        }
+
+        static string[] Dirs(string dir)
+        {
+            try
+            {
+                return Array.FindAll(Directory.GetDirectories(dir), delegate(string d) {
+                    return (File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0;
+                });
+            }
+            catch (Exception) { return new string[0]; }
+        }
+
+        /// The saves in a folder of users: of ours if it is there, else of the one played last.
+        public static Found In(string dir)
+        {
+            Found best = null;
+            foreach (string user in Dirs(dir))
+            {
+                if (!UserName.IsMatch(Path.GetFileName(user))) continue;
+                var f = new Found { Dir = dir, User = Path.GetFileName(user) };
+                foreach (string service in Dirs(user))
+                {
+                    if (!service.EndsWith(Paths.TitleId, StringComparison.OrdinalIgnoreCase)) continue;
+                    foreach (string container in Dirs(service))
+                    {
+                        bool any = false;
+                        foreach (string v in Dirs(container))
+                        {
+                            string m = Path.Combine(v, "manifest");
+                            if (!Version.IsMatch(Path.GetFileName(v)) || !File.Exists(m)) continue;
+                            any = true;
+                            DateTime t = File.GetLastWriteTime(m);
+                            if (t > f.Last) f.Last = t;
+                        }
+                        if (any) { f.Count++; if (Path.GetFileName(container).StartsWith("SARC", StringComparison.OrdinalIgnoreCase)) f.Slots++; }
+                    }
+                }
+                if (f.Count > 0 && Better(f, best)) best = f;
+            }
+            return best;
+        }
+
+        static bool Better(Found f, Found best)
+        {
+            if (best == null || best.User == f.User) return best == null || f.Last > best.Last;
+            return f.User == User || best.User != User && f.Last > best.Last;
+        }
+
+        public static Found Ours() { return In(Path.Combine(Folder, "saves")); }
+
+        /// The saves a dropped folder, zip or file belongs to or holds; none if null.
+        public static Found Find(string item)
+        {
+            if (File.Exists(item) && item.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) return FindInZip(item);
+            string start = Directory.Exists(item) ? item : Path.GetDirectoryName(item);
+            // A piece of the saves themselves: up to the folder of users.
+            string up = start;
+            for (int i = 0; i < 7 && up != null; i++, up = Path.GetDirectoryName(up))
+            {
+                Found f = In(up) ?? In(Path.Combine(up, "saves"));
+                if (f != null) return f;
+            }
+            // Else down, the newest found.
+            Found best = null;
+            var next = new Queue<KeyValuePair<string, int>>();
+            next.Enqueue(new KeyValuePair<string, int>(start, 0));
+            for (int seen = 0; next.Count > 0 && seen < 20000; seen++)
+            {
+                KeyValuePair<string, int> d = next.Dequeue();
+                Found f = In(d.Key);
+                if (f != null) { if (best == null || f.Last > best.Last) best = f; continue; }
+                if (d.Value < 7) foreach (string s in Dirs(d.Key)) next.Enqueue(new KeyValuePair<string, int>(s, d.Value + 1));
+            }
+            return best;
+        }
+
+        static Found FindInZip(string zip)
+        {
+            using (ZipArchive a = ZipFile.OpenRead(zip))
+            {
+                if (a.Entries.Count > MostEntries) throw new InvalidDataException(Say.S("save.big"));
+                var all = new Dictionary<string, Found>();
+                var containers = new Dictionary<string, bool>();
+                foreach (ZipArchiveEntry e in a.Entries)
+                {
+                    string name = e.FullName.Replace('\\', '/');
+                    Match m = InZip.Match(name);
+                    if (!m.Success) continue;
+                    string key = m.Groups[1].Value + m.Groups[2].Value;
+                    Found f;
+                    if (!all.TryGetValue(key, out f))
+                        all[key] = f = new Found { Zip = zip, Base = m.Groups[1].Value, User = m.Groups[2].Value };
+                    string container = name.Substring(0, name.LastIndexOf("/v", StringComparison.Ordinal));
+                    if (!containers.ContainsKey(container)) { containers[container] = true; f.Count++; if (container.Substring(container.LastIndexOf('/') + 1).StartsWith("SARC", StringComparison.OrdinalIgnoreCase)) f.Slots++; }
+                    DateTime t = e.LastWriteTime.LocalDateTime;
+                    if (t > f.Last) f.Last = t;
+                }
+                Found best = null;
+                foreach (Found f in all.Values)
+                    if (best == null || (f.Base == best.Base ? Better(f, best) : f.Last > best.Last)) best = f;
+                return best;
+            }
+        }
+
+        /// Other builds' usual places, the newest saves there.
+        public static Found Known(string local)
+        {
+            Found best = null;
+            foreach (string d in Dirs(local))
+            {
+                var places = new List<string> { d };
+                places.AddRange(Dirs(d));
+                foreach (string p in places)
+                    foreach (string t in new[] { Path.Combine(p, Paths.TitleId, "saves"), Path.Combine(p, "data", Paths.TitleId, "saves") })
+                    {
+                        Found f = Directory.Exists(t) ? In(t) : null;
+                        if (f != null && !Same(f) && (best == null || f.Last > best.Last)) best = f;
+                    }
+            }
+            return best;
+        }
+
+        /// Whether they are the ones already in use here.
+        public static bool Same(Found f)
+        {
+            return f.Dir != null && string.Equals(Path.GetFullPath(f.Dir).TrimEnd('\\'), Path.GetFullPath(Path.Combine(Folder, "saves")), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// Puts them in place. What was there is moved to a folder of its own first, whose
+        /// path is returned (null: there was nothing). Whatever fails, the old saves stay.
+        public static string Install(Found f)
+        {
+            string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            // The name short: the paths under it must stay below 260 signs, as those of the title's folder do.
+            string temp = Path.Combine(Paths.Data, "~new"), backup = Path.Combine(Backups, stamp);
+            for (int i = 2; Directory.Exists(temp); i++) temp = Path.Combine(Paths.Data, "~new" + i);
+            for (int i = 2; Directory.Exists(backup); i++) backup = Path.Combine(Backups, stamp + "-" + i);
+            var moved = new List<string>();
+            var placed = new List<string>();
+            try
+            {
+                string saves = Path.Combine(temp, "saves"), storage = Path.Combine(temp, "storage");
+                if (f.Zip != null) Unpack(f, saves, storage);
+                else
+                {
+                    Copy(Path.Combine(f.Dir, f.User), Path.Combine(saves, User));
+                    string beside = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(f.Dir).TrimEnd('\\')) ?? "", "storage");
+                    if (Path.GetFileName(f.Dir.TrimEnd('\\')).Equals("saves", StringComparison.OrdinalIgnoreCase) && Directory.Exists(beside)) Copy(beside, storage);
+                }
+                Found got = In(saves);
+                if (got == null || got.Count != f.Count) throw new InvalidDataException(Say.S("save.bad"));
+                Directory.CreateDirectory(Folder);
+                foreach (string part in new[] { "saves", "storage" })
+                {
+                    string from = Path.Combine(temp, part), to = Path.Combine(Folder, part);
+                    if (!Directory.Exists(from)) continue;
+                    if (Directory.Exists(to))
+                    {
+                        Directory.CreateDirectory(backup);
+                        Directory.Move(to, Path.Combine(backup, part));
+                        moved.Add(part);
+                    }
+                    Directory.Move(from, to);
+                    placed.Add(part);
+                }
+            }
+            catch (Exception)
+            {
+                foreach (string part in placed) Directory.Move(Path.Combine(Folder, part), Path.Combine(temp, part));
+                foreach (string part in moved) Directory.Move(Path.Combine(backup, part), Path.Combine(Folder, part));
+                throw;
+            }
+            finally
+            {
+                // Only what this call made.
+                try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch (Exception) { }
+            }
+            return moved.Count > 0 ? backup : null;
+        }
+
+        static void Copy(string from, string to)
+        {
+            Directory.CreateDirectory(to);
+            foreach (string f in Directory.GetFiles(from)) File.Copy(f, Path.Combine(to, Path.GetFileName(f)));
+            foreach (string d in Directory.GetDirectories(from))
+                if ((File.GetAttributes(d) & FileAttributes.ReparsePoint) == 0) Copy(d, Path.Combine(to, Path.GetFileName(d)));
+        }
+
+        static void Unpack(Found f, string saves, string storage)
+        {
+            string user = f.Base + f.User + "/";
+            string beside = f.Base.EndsWith("saves/", StringComparison.OrdinalIgnoreCase) ? f.Base.Substring(0, f.Base.Length - 6) + "storage/" : null;
+            long total = 0;
+            var b = new byte[1 << 16];
+            using (ZipArchive a = ZipFile.OpenRead(f.Zip))
+                foreach (ZipArchiveEntry e in a.Entries)
+                {
+                    string name = e.FullName.Replace('\\', '/'), root, rest;
+                    if (name.EndsWith("/")) continue;
+                    if (name.StartsWith(user, StringComparison.Ordinal)) { root = Path.Combine(saves, User); rest = name.Substring(user.Length); }
+                    else if (beside != null && name.StartsWith(beside, StringComparison.OrdinalIgnoreCase)) { root = storage; rest = name.Substring(beside.Length); }
+                    else continue;
+                    foreach (string part in rest.Split('/'))
+                        if (part.Trim(' ', '.') == "" || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new InvalidDataException(Say.S("save.bad"));
+                    string to = Path.GetFullPath(Path.Combine(root, rest.Replace('/', '\\')));
+                    if (!to.StartsWith(Path.GetFullPath(root) + "\\", StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException(Say.S("save.bad"));
+                    Directory.CreateDirectory(Path.GetDirectoryName(to));
+                    using (Stream s = e.Open())
+                    using (var o = new FileStream(to, FileMode.CreateNew))
+                        for (int n; (n = s.Read(b, 0, b.Length)) > 0; o.Write(b, 0, n))
+                            if ((total += n) > Most) throw new InvalidDataException(Say.S("save.big"));
+                }
+        }
+    }
+
+    /// What Visix advises for a card: a choice of the player's own, never a default.
+    static class Advice
+    {
+        public static string Console(Machine pc) { return pc.VramMb > 0 && pc.VramMb < 7000 ? "series-s" : "series-x"; }
+
+        public static Dictionary<string, string> For(Machine pc, string screen)
+        {
+            bool small = pc.VramMb < 7000, big = pc.VramMb >= 11000;
+            var r = new Dictionary<string, string>();
+            r["resolution"] = small ? "1920x1080" : screen;
+            r["upscaler"] = pc.RtxSeries > 0 ? "dlss" : "fsr";
+            r["upscaler_mode"] = small ? "performance" : big ? "quality" : "balanced";
+            // Made frames need a good rate of the game's own first, and memory of the card.
+            r["frame_generation"] = "off";
+            r["frame_generator"] = Engine.Generator(pc.RtxSeries);
+            r["frame_rate"] = small ? "default" : "60";
+            r["texture_detail"] = small ? "1 level down" : "default";
+            r["texture_filtering"] = "16x";
+            foreach (string k in new[] { "full_reflections", "ray_reconstruction", "reflection_clarity", "reflex", "reflex2", "present_queue", "nvapi_cvv" }) r[k] = "default";
+            r["stream_budget"] = r["card_budget"] = "";
+            return r;
+        }
+    }
+
     /// One option of the game's F10 menu.
     class Option
     {
+        /// Whose defaults are shown: the console chosen, and the card.
+        public static string Console = "series-x";
+        public static int Rtx;
+        public static long VramMb;
+
         public string Store, Key, Label, About, Default, First;
         public List<Choice> Values = new List<Choice>();
 
         /// Of the layer's settings file; the rest are of the menu's and controls.ini.
         bool Own { get { return Store == "picture" || Store == "untested"; } }
+
+        /// The value the option has at default, or null while it is not known. "*" and a value:
+        /// the layer's. The rest are the game's own, which it writes down at each start.
+        string Fallen()
+        {
+            if (Default == "*card") return Key == "upscaler" ? (Rtx > 0 ? "dlss" : "fsr") : Engine.Generator(Rtx);
+            if (Default.StartsWith("*")) return Default == "*look.default.title_name" ? null : Default.Substring(1);
+            string own = Ini.Get(Path.Combine(Path.GetDirectoryName(Paths.SettingsIni), "defaults_" + Console + ".ini"), Key);
+            if (!string.IsNullOrEmpty(own)) return own;
+            // Before the first start: those known from it.
+            switch (Key)
+            {
+                case "resolution": return Console == "series-s" ? "1920x1080" : "3840x2160";
+                case "frame_rate": return "30";
+                case "global_illumination_quality": return Console == "series-s" ? "medium" : null;
+                case "manual_mip_bias": return Console == "series-s" ? "-1.5" : "0";
+            }
+            return null;
+        }
+
+        /// The value to show for `value`: what the layer has at default anyway is the default. (Of the game's
+        /// own settings a value chosen stays one: the game's differ between the consoles.)
+        public string Plain(string value) { return Default.StartsWith("*") && !Main && value == Fallen() ? "default" : value; }
+
+        /// "On (Default)": what it is first.
+        static string AsDefault(string text) { return text + " (" + Upper(Say.Menu("menu.value.default")) + ")"; }
 
         /// What the main window chooses itself and always writes: it has no "default" here.
         bool Main { get { return Key == "resolution" || Key == "upscaler_mode" || Key == "frame_generation" || Key == "frame_generator"; } }
@@ -564,8 +858,23 @@ namespace Visix
         public List<Choice> Choices(int rtx)
         {
             var r = new List<Choice>();
-            if (Own && !Main) r.Add(new Choice("default", Say.Menu(Default)));
-            foreach (Choice c in Values) if (Offered(c.Value, rtx)) r.Add(new Choice(c.Value, Name(c.Text)));
+            if (!Own)
+            {
+                foreach (Choice c in Values)
+                {
+                    string text = Key == "stream_budget" && c.Value == "" ? Machine.StreamBudget(VramMb) + " MB" : Name(c.Text);
+                    r.Add(new Choice(c.Value, c.Value == Usual ? AsDefault(text) : text));
+                }
+                return r;
+            }
+            string fallen = Main ? null : Fallen(), now = Plain(Value);
+            if (!Main)
+            {
+                Choice of = Values.Find(delegate(Choice c) { return c.Value == fallen; });
+                r.Add(new Choice("default", fallen == null ? Say.Menu("look.default.title_name") : AsDefault(Name(of == null ? fallen : of.Text))));
+            }
+            // The value it has anyway is not listed twice, unless it is the one chosen.
+            foreach (Choice c in Values) if (Offered(c.Value, rtx) && (c.Value != fallen || c.Value == now)) r.Add(new Choice(c.Value, Name(c.Text)));
             return r;
         }
 
@@ -601,7 +910,11 @@ namespace Visix
                 case "skodar": return "Skodar (DLSS)";
                 case "ditto": case "dittosr": return "DittoSR";
             }
-            string t = Say.Menu(text) ?? text;
+            return Upper(Say.Menu(text) ?? text);
+        }
+
+        static string Upper(string t)
+        {
             return t.Length == 0 ? t : char.ToUpper(t[0], new System.Globalization.CultureInfo(Say.Code)) + t.Substring(1);
         }
     }
@@ -683,27 +996,56 @@ namespace Visix
             switch (controls)
             {
                 case "mnk":
-                    e["LARP_CONTROLS"] = "mnk"; e["LARP_PROMPTS"] = "keys"; e["LARP_MOUSE_CAMERA"] = "direct";
+                    e["LARP_MOUSE_CAMERA"] = "direct";
                     e["LARP_KEYBOARD_DRIVING"] = "1"; e["LARP_VEHICLE_AUTO_CENTER"] = "0";
                     break;
                 case "xbox":
-                    e["LARP_CONTROLS"] = "pad"; e["LARP_PROMPTS"] = "xbox"; e["LARP_KEYBOARD_DRIVING"] = "0";
-                    break;
                 case "ps":
-                    e["LARP_CONTROLS"] = "pad"; e["LARP_PROMPTS"] = "playstation"; e["LARP_DS_TRIGGERS"] = "1";
                     e["LARP_KEYBOARD_DRIVING"] = "0";
                     break;
             }
             return e;
         }
 
+        /// Whether the game menu's own file says what `controls` stands for.
+        static bool Says(string controls)
+        {
+            string c = Ini.Get(Paths.MenuIni, "controls"), p = Ini.Get(Paths.MenuIni, "prompts");
+            switch (controls)
+            {
+                case "mnk": return c == "mnk";
+                case "xbox": return c == "pad" && p != "playstation";
+                case "ps": return c == "pad" && p == "playstation";
+            }
+            return string.IsNullOrEmpty(c) || c == "auto";
+        }
+
+        /// The controls as the game menu's file has them: a change made with F10 is one here.
+        public static string MenuControls(string controls)
+        {
+            foreach (string k in new[] { controls, "auto", "mnk", "ps", "xbox" }) if (k != null && Says(k)) return k;
+            return "auto";
+        }
+
+        /// The console and the controls go to the game menu's file, not to the command line or the
+        /// environment, which would keep the F10 menu from changing them.
+        public static void ToMenu(string console, string controls)
+        {
+            if (Ini.Get(Paths.MenuIni, "console") != console) Ini.Set(Paths.MenuIni, null, "console", console);
+            if (Says(controls)) return;
+            if (controls == "auto") { Ini.Remove(Paths.MenuIni, "controls"); Ini.Remove(Paths.MenuIni, "prompts"); return; }
+            Ini.Set(Paths.MenuIni, null, "controls", controls == "mnk" ? "mnk" : "pad");
+            Ini.Set(Paths.MenuIni, null, "prompts", controls == "mnk" ? "keys" : controls == "ps" ? "playstation" : "xbox");
+            if (controls == "ps") Ini.Set(Paths.MenuIni, null, "ds_triggers", "1");
+        }
+
         /// Through cmd, so that the output goes straight to the log file and
         /// closing this window cannot disturb the game. The paths go in as
         /// variables: cmd does not read signs inside their values again.
-        public static ProcessStartInfo Command(string gameDir, string console, string controls, int budget, int rtx, string log)
+        public static ProcessStartInfo Command(string gameDir, string controls, int budget, int rtx, string log)
         {
             var p = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"));
-            p.Arguments = "/d /v:off /s /c \"\"%VISIX_ENGINE%\" run \"%VISIX_GAME%\" --console " + console +
+            p.Arguments = "/d /v:off /s /c \"\"%VISIX_ENGINE%\" run \"%VISIX_GAME%\"" +
                 (Ini.Get(Paths.MenuIni, "stream_budget") == null ? " --stream-budget " + budget : "") + " --execute > \"%VISIX_LOG%\" 2>&1\"";
             p.UseShellExecute = false;
             p.CreateNoWindow = true;
@@ -741,21 +1083,31 @@ namespace Visix
         {
             BackColor = Theme.Card;
             Head.Text = head; Head.Font = Theme.Bold; Head.ForeColor = Theme.Text; Head.AutoSize = true;
-            Head.Location = new Point((int)(40 * s), (int)(11 * s));
+            Head.Location = new Point((int)(40 * s), (int)(8 * s));
             Body.ForeColor = Theme.Dim; Body.AutoEllipsis = true;
-            Body.Location = new Point((int)(40 * s), (int)(34 * s));
+            Body.Location = new Point((int)(40 * s), (int)(30 * s));
             Theme.Flat(Action, false);
             Action.Text = button;
             Controls.Add(Head); Controls.Add(Body); Controls.Add(Action);
             Resize += delegate {
                 Action.Size = new Size((int)(120 * s), (int)(32 * s));
                 Action.Location = new Point(Width - Action.Width - (int)(14 * s), (Height - Action.Height) / 2);
-                Body.Size = new Size(Action.Left - Body.Left - (int)(10 * s), Height - Body.Top - (int)(4 * s));
+                if (Second != null) Second.Bounds = new Rectangle(Action.Left - (int)(104 * s), Action.Top, (int)(96 * s), Action.Height);
+                Body.Size = new Size((Second ?? Action).Left - Body.Left - (int)(10 * s), Height - Body.Top - (int)(4 * s));
             };
             Paint += delegate(object o, PaintEventArgs e) {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var b = new SolidBrush(light)) e.Graphics.FillEllipse(b, 16 * s, 15 * s, 11 * s, 11 * s);
+                using (var b = new SolidBrush(light)) e.Graphics.FillEllipse(b, 16 * s, 12 * s, 11 * s, 11 * s);
             };
+        }
+        /// A smaller button left of the first.
+        public Button Second;
+        public void Add(string text)
+        {
+            Second = new Button { Text = text };
+            Theme.Flat(Second, false);
+            Controls.Add(Second);
+            OnResize(EventArgs.Empty);
         }
         public void Show(Color c, string body) { light = c; Body.Text = body; Invalidate(); }
     }
@@ -793,7 +1145,8 @@ namespace Visix
     {
         readonly Machine pc = Machine.Read();
         readonly float s;
-        readonly Step game, system, nvidia;
+        readonly Step game, system, nvidia, save;
+        readonly ToolTip tips = new ToolTip();
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
             quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox();
         readonly Button play = new Button(), unlocker = new Button(), details = new Button();
@@ -801,7 +1154,7 @@ namespace Visix
         readonly Label status = new Label();
         readonly ProgressBar bar = new ProgressBar();
         string gameDir = "";
-        bool busy, running;
+        bool busy, running, wasOpen;
 
         int S(float v) { return (int)(v * s); }
 
@@ -838,35 +1191,40 @@ namespace Visix
             language.SelectionChangeCommitted += delegate { Language(); };
             Controls.Add(new PictureBox { Image = Logo(S(78)), Bounds = new Rectangle(S(20), S(5), S(78), S(78)) });
 
-            game = AddStep(Say.S("step.game"), Say.S("pick"), 88);
-            system = AddStep(Say.S("step.pc"), Say.S("heap"), 158);
-            nvidia = AddStep(Say.S("step.nv"), Say.S("get"), 228);
+            game = AddStep(Say.S("step.game"), Say.S("pick"), 86);
+            system = AddStep(Say.S("step.pc"), Say.S("heap"), 145);
+            nvidia = AddStep(Say.S("step.nv"), Say.S("get"), 204);
+            save = AddStep(Say.S("step.save"), Say.S("save.open"), 263);
+            save.Add(Say.S("save.load"));
+            save.Action.Click += delegate { OpenSaves(); };
+            save.Second.Click += delegate { LoadSaves(); };
             game.Action.Click += delegate { PickGame(); };
             system.Action.Click += delegate { ShaderHeap(); };
             nvidia.Action.Click += delegate { Download(); };
 
-            AddChoice(Say.S("mode"), console, 20, 306, new[] { new Choice("series-x", Say.S("mode.x")), new Choice("series-s", Say.S("mode.s")) });
-            AddChoice(Say.S("pads"), controls, 237, 306, new[] { new Choice("auto", Say.S("pads.auto")), new Choice("mnk", Say.S("pads.mnk")),
+            AddChoice(Say.S("mode"), console, 20, 323, new[] { new Choice("series-x", Say.S("mode.x")), new Choice("series-s", Say.S("mode.s")) });
+            AddChoice(Say.S("pads"), controls, 237, 323, new[] { new Choice("auto", Say.S("pads.auto")), new Choice("mnk", Say.S("pads.mnk")),
                 new Choice("xbox", Say.S("pads.xbox")), new Choice("ps", Say.S("pads.ps")) });
-            AddChoice(Say.S("res"), resolution, 454, 306, new[] { new Choice("1280x720", "1280 x 720"), new Choice("1920x1080", "1920 x 1080"),
+            AddChoice(Say.S("res"), resolution, 454, 323, new[] { new Choice("1280x720", "1280 x 720"), new Choice("1920x1080", "1920 x 1080"),
                 new Choice("2560x1440", "2560 x 1440"), new Choice("3440x1440", "3440 x 1440"), new Choice("3840x2160", "3840 x 2160") });
-            AddChoice(Say.S("quality"), quality, 20, 366, new[] { new Choice("native", Say.S("q.native")), new Choice("ultra quality", Say.S("q.ultra")),
-                new Choice("quality", Say.S("q.quality")), new Choice("balanced", Say.S("q.balanced")), new Choice("performance", Say.S("q.performance")) });
-            framesName = AddChoice("", frames, 237, 366, new Choice[0]);
+            AddChoice(Say.S("quality"), quality, 20, 377, new[] { new Choice("native", Say.S("q.native")), new Choice("ultra quality", Say.S("q.ultra")),
+                new Choice("quality", Say.S("q.quality")), new Choice("balanced", Say.S("q.balanced")), new Choice("performance", Say.S("q.performance")),
+                new Choice("ultra performance", Say.S("q.ultraperf")) });
+            framesName = AddChoice("", frames, 237, 377, new Choice[0]);
 
             bool older = pc.RtxSeries == 20 || pc.RtxSeries == 30;
             Theme.Flat(details, false); details.Text = Say.S("details");
-            details.SetBounds(S(454), S(386), S(206), S(27));
+            details.SetBounds(S(454), S(401), S(206), S(27));
             details.Click += delegate { Details(); };
             Controls.Add(details);
             Theme.Flat(unlocker, false);
-            unlocker.SetBounds(S(454), S(354), S(206), S(27));
+            unlocker.SetBounds(S(454), S(372), S(206), S(26));
             unlocker.Visible = older;
             unlocker.Click += delegate { Unlocker(); };
             Controls.Add(unlocker);
 
             Theme.Flat(play, true); play.Font = Theme.Play; play.Text = Say.S("play");
-            play.SetBounds(S(20), S(434), S(640), S(54));
+            play.SetBounds(S(20), S(440), S(640), S(50));
             play.Click += delegate { Play(); };
             play.Paint += delegate(object o, PaintEventArgs e) {
                 if (play.Enabled) return;
@@ -886,17 +1244,85 @@ namespace Visix
                 TextAlign = ContentAlignment.MiddleRight, Bounds = new Rectangle(S(400), S(574), S(272), S(15)) });
 
             LoadChoices();
+            // Kept at once, so that this window and the game's menu never disagree.
+            foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.SelectionChangeCommitted += delegate { Keep(); };
+            Accept(this);
             string saved = File.Exists(Paths.GameDirFile) ? File.ReadAllText(Paths.GameDirFile).Trim().Trim('"') : "";
             if (saved != "" && File.Exists(Path.Combine(saved, Paths.GameExe))) gameDir = saved;
             Refresh3();
             var timer = new System.Windows.Forms.Timer { Interval = 2000 };
-            timer.Tick += delegate { if (!busy && !running) SetPlay(); };
+            timer.Tick += delegate {
+                if (busy || running) return;
+                bool open = Engine.Running();
+                // A game this window did not start has ended: its F10 changes are read too.
+                if (wasOpen && !open) { LoadChoices(); Refresh3(); } else SetPlay();
+                wasOpen = open;
+            };
             timer.Start();
             Disposed += delegate { timer.Dispose(); };
             FormClosing += delegate(object o, FormClosingEventArgs e) {
                 if (!busy) return;
                 e.Cancel = MessageBox.Show(this, Say.S("closing"), "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes;
             };
+        }
+
+        /// Saves dropped anywhere on the window.
+        void Accept(Control c)
+        {
+            c.AllowDrop = true;
+            c.DragEnter += delegate(object o, DragEventArgs e) {
+                e.Effect = !busy && !running && e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+            };
+            c.DragDrop += delegate(object o, DragEventArgs e) {
+                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                // Not in the drop itself: the window it came from waits for its end.
+                if (files != null && files.Length > 0) Ui(delegate { Activate(); BringIn(files[0]); });
+            };
+            foreach (Control i in c.Controls) Accept(i);
+        }
+
+        void OpenSaves()
+        {
+            try { Directory.CreateDirectory(Saves.Folder); } catch (Exception e) { status.Text = e.Message; return; }
+            Open(Saves.Folder);
+        }
+
+        void LoadSaves()
+        {
+            if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            Saves.Found known = null;
+            Work(false, delegate { known = Saves.Known(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)); }, delegate {
+                if (known != null)
+                {
+                    DialogResult r = MessageBox.Show(this, Say.S("save.found", known.Where, Told(known)), Say.S("save.load"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                    if (r == DialogResult.Cancel) return;
+                    if (r == DialogResult.Yes) { Install(known); return; }
+                }
+                using (var d = new FolderBrowserDialog { Description = Say.S("save.pick"), ShowNewFolderButton = false })
+                    if (d.ShowDialog(this) == DialogResult.OK) BringIn(d.SelectedPath);
+            });
+        }
+
+        void BringIn(string item)
+        {
+            if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            Saves.Found found = null;
+            Work(false, delegate { found = Saves.Find(item); }, delegate {
+                if (found == null) { MessageBox.Show(this, Say.S("save.none", item), Say.S("save.load"), MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                if (Saves.Same(found)) { status.Text = Say.S("save.same"); return; }
+                if (MessageBox.Show(this, Say.S("save.ask", found.Where, Told(found)), Say.S("save.load"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes) Install(found);
+            });
+        }
+
+        static string Told(Saves.Found f) { return Say.S("save.count", f.Slots, f.Last.ToString("g")); }
+
+        void Install(Saves.Found found)
+        {
+            if (Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            string backup = null;
+            Work(false, delegate { backup = Saves.Install(found); }, delegate {
+                status.Text = Say.S("save.done") + (backup == null ? "" : " " + Say.S("save.kept", backup));
+            });
         }
 
         /// Set when the window closes to come back in another language.
@@ -928,7 +1354,7 @@ namespace Visix
         Step AddStep(string head, string button, int y)
         {
             var p = new Step(head, button, s);
-            p.SetBounds(S(20), S(y), S(640), S(62));
+            p.SetBounds(S(20), S(y), S(640), S(54));
             Controls.Add(p);
             return p;
         }
@@ -974,9 +1400,18 @@ namespace Visix
 
         void LoadChoices()
         {
-            Pick(console, Ini.Get(Paths.LauncherIni, "console"), pc.VramMb > 0 && pc.VramMb < 7000 ? "series-s" : "series-x");
-            Pick(controls, Ini.Get(Paths.LauncherIni, "controls"), "auto");
+            // Once this launcher has written the game menu's file, that has the word: F10 changes it.
+            string c = Ini.Get(Paths.LauncherIni, "controls"), menu = Ini.Get(Paths.MenuIni, "console");
+            bool kept = Ini.Get(Paths.LauncherIni, "menu") == "set";
+            Pick(console, kept && (menu == "series-s" || menu == "series-x") ? menu : Ini.Get(Paths.LauncherIni, "console"), Advice.Console(pc));
+            Pick(controls, kept || string.IsNullOrEmpty(c) || c == "auto" ? Engine.MenuControls(c) : c, "auto");
             LoadGameChoices();
+        }
+
+        void Keep()
+        {
+            try { SaveChoices(); }
+            catch (Exception e) { status.Text = Say.S("write.failed") + " " + e.Message; }
         }
 
         void LoadGameChoices()
@@ -1032,8 +1467,9 @@ namespace Visix
             try
             {
                 SaveChoices();
-                using (var f = new DetailForm(pc, Picked(controls), s))
-                    if (f.ShowDialog(this) == DialogResult.OK) { LoadGameChoices(); status.Text = Say.S("details.saved"); }
+                Option.Console = Picked(console); Option.Rtx = pc.RtxSeries; Option.VramMb = pc.VramMb;
+                using (var f = new DetailForm(pc, Picked(controls), ScreenSize(), s))
+                    if (f.ShowDialog(this) == DialogResult.OK) { LoadChoices(); status.Text = Say.S("details.saved"); }
             }
             catch (Exception e)
             {
@@ -1051,6 +1487,8 @@ namespace Visix
             }
             Ini.Set(Paths.LauncherIni, "visix", "console", Picked(console));
             Ini.Set(Paths.LauncherIni, "visix", "controls", Picked(controls));
+            Engine.ToMenu(Picked(console), Picked(controls));
+            Ini.Set(Paths.LauncherIni, "visix", "menu", "set");
             SetGame("resolution", Picked(resolution));
             SetGame("upscaler_mode", Picked(quality));
             // The first start only; afterwards the game's own menu has the word.
@@ -1058,8 +1496,9 @@ namespace Visix
                 SetGame("upscaler", pc.RtxSeries > 0 ? "dlss" : "fsr");
             SetGame("frame_generation", Picked(frames));
             string g = Ini.Get(Paths.SettingsIni, "frame_generator");
-            // Below RTX 40 the DLL in bin\mfg decides: DLSS's frames with it, FSR's without.
-            bool follow = pc.RtxSeries < 40 && (g == "dlss" || g == "fsr");
+            // Below RTX 40 the DLL in bin\mfg decides: DLSS's frames with it, FSR's without. Skodar,
+            // which the F10 menu lists for any card, makes none there.
+            bool follow = pc.RtxSeries < 40 && (g == "dlss" || g == "fsr" || g == "skodar");
             if (g == null || g == "default" || follow) SetGame("frame_generator", Engine.Generator(pc.RtxSeries));
         }
 
@@ -1084,6 +1523,10 @@ namespace Visix
             else system.Show(Theme.Good, facts);
             system.Action.Enabled = pc.Nvidia;
 
+            Saves.Found ours = Saves.Ours();
+            save.Show(ours == null ? Theme.Wait : Theme.Good, Saves.Folder + (ours == null ? "" : "  |  " + Told(ours)));
+            tips.SetToolTip(save.Body, save.Body.Text);
+
             List<NvFile> missing = Nvidia.Missing();
             if (pc.RtxSeries == 0) { nvidia.Show(Theme.Good, Say.S("nv.unneeded")); nvidia.Action.Enabled = false; }
             else if (missing.Count == 0) { nvidia.Show(Theme.Good, Say.S("nv.ready")); nvidia.Action.Enabled = false; }
@@ -1107,7 +1550,8 @@ namespace Visix
         void SetPlay()
         {
             bool open = Engine.Running();
-            unlocker.Enabled = details.Enabled = language.Enabled = !busy && !running && !open;
+            unlocker.Enabled = details.Enabled = language.Enabled = save.Second.Enabled = !busy && !running && !open;
+            foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.Enabled = !running && !open;
             play.Enabled = !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
             play.BackColor = play.Enabled ? Theme.Accent : Theme.Card;
             play.Text = running || open ? Say.S("open") : Say.S("play");
@@ -1205,7 +1649,7 @@ namespace Visix
             }
             string log = Path.Combine(Paths.Logs, "visix-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
             Process p;
-            try { p = Process.Start(Engine.Command(gameDir, Picked(console), Picked(controls), Machine.StreamBudget(pc.VramMb), pc.RtxSeries, log)); }
+            try { p = Process.Start(Engine.Command(gameDir, Picked(controls), Machine.StreamBudget(pc.VramMb), pc.RtxSeries, log)); }
             catch (Exception e) { MessageBox.Show(this, Say.S("start.failed") + "\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
             running = true;
             status.Text = Say.S("starting");
@@ -1217,7 +1661,7 @@ namespace Visix
                 Ui(delegate {
                     running = false; status.Text = "";
                     WindowState = FormWindowState.Normal;
-                    LoadGameChoices(); Refresh3();
+                    LoadChoices(); Refresh3();
                     if (code != 0) Crashed(log, code);
                 });
             });
@@ -1291,6 +1735,8 @@ namespace Visix
         readonly List<Button> heads = new List<Button>();
         readonly Panel rows = new Panel();
         readonly Label about = new Label();
+        readonly string screen;
+        string advisedConsole;
         int shown = -1;
 
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
@@ -1298,9 +1744,9 @@ namespace Visix
 
         int S(float v) { return (int)(v * s); }
 
-        public DetailForm(Machine pc, string controls, float s)
+        public DetailForm(Machine pc, string controls, string screen, float s)
         {
-            this.pc = pc; this.s = s;
+            this.pc = pc; this.s = s; this.screen = screen;
             env = Engine.Env("", controls, pc.RtxSeries);
             Text = "Visix - " + Say.S("details").TrimEnd('.');
             Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
@@ -1326,6 +1772,7 @@ namespace Visix
             about.ForeColor = Theme.Dim; about.SetBounds(S(208), S(460), S(556), S(74)); about.AutoEllipsis = true;
             Controls.Add(about);
             AddButton(Say.Menu("look.foot.reset_default"), 16, 180, false, delegate { ResetTab(); });
+            AddButton(Say.S("advice"), 208, 180, false, delegate { Advise(); });
             AddButton(Say.S("cancel"), 454, 150, false, delegate { DialogResult = DialogResult.Cancel; });
             AddButton(Say.S("save"), 614, 150, true, delegate { Save(); DialogResult = DialogResult.OK; });
             Show(0);
@@ -1380,6 +1827,7 @@ namespace Visix
             foreach (Choice i in o.Choices(pc.RtxSeries)) c.Items.Add(i);
             string now;
             if (!changed.TryGetValue(o, out now)) now = o.Value;
+            now = o.Plain(now);
             MainForm.Pick(c, now == "default" && o.Usual == null ? null : now, now);
             bool set = Fixed(o);
             c.Enabled = !set;
@@ -1396,6 +1844,27 @@ namespace Visix
             rows.Controls.Add(c);
         }
 
+        /// Every option Visix has advice for, and the game's own quality settings back to the game's.
+        void Advise()
+        {
+            Dictionary<string, string> to = Advice.For(pc, screen);
+            string console = Advice.Console(pc);
+            string says = Say.S(console == "series-s" ? "mode.s" : "mode.x") + "\n" + to["resolution"].Replace("x", " x ") + "\n" +
+                (to["upscaler"] == "dlss" ? "NVIDIA DLSS: " : "AMD FSR: ") + Say.S("q." + to["upscaler_mode"]) + "\n" + Say.S("frames", "").Replace(" ()", "").Replace("()", "").Trim() + ": " + Say.S("off");
+            if (MessageBox.Show(this, Say.S("advice.ask", pc.Gpu == "" ? Say.S("gpu.unknown") : pc.Gpu, says), Say.S("advice"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            foreach (OptionTab t in tabs)
+                foreach (KeyValuePair<string, List<Option>> section in t.Sections)
+                    foreach (Option o in section.Value)
+                    {
+                        string v;
+                        if (Fixed(o)) continue;
+                        if (to.TryGetValue(o.Key, out v)) changed[o] = v;
+                        else if (o.Store == "untested") changed[o] = "default";
+                    }
+            advisedConsole = Option.Console = console;
+            Show(shown);
+        }
+
         void ResetTab()
         {
             if (MessageBox.Show(this, Say.Menu("look.reset.text"), Say.Menu("look.reset.title"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
@@ -1409,6 +1878,7 @@ namespace Visix
         {
             foreach (KeyValuePair<Option, string> c in changed)
                 if (c.Value != null && c.Key.Value != c.Value) c.Key.Value = c.Value;
+            if (advisedConsole != null) Ini.Set(Paths.MenuIni, null, "console", advisedConsole);
         }
     }
 

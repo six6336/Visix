@@ -115,17 +115,43 @@ pub fn gi_ultra_probe_fix() -> bool {
     *ON.get_or_init(|| gi_ultra_fix_for(std::env::var("LARP_GI_ULTRA_PROBE_FIX").ok().as_deref()))
 }
 
+/// `LARP_GI_ULTRA_LIGHT_PROBE_FIX` (on unless `=0`): entries of [`CODE`]'s kind for the world's
+/// light probes, 32 x 32 texels at GI Ultra where the console's have 16 x 16 (see the file): the
+/// program that integrates a probe's light keeps all of its texels, apart from its sums.
+const GI_ULTRA_LIGHT_PROBES: &[Code] = include!("by_hash/gi_ultra_light_probes.rs");
+
+/// The LDS that program needs for 32 x 32 texels, as [`LDS_BYTES`]' entries and with
+/// [`gi_ultra_light_probe_fix`]. The title gives it 5,120 bytes. The two others that integrate a probe
+/// (88427a63493a5fe2, CS_Primary_IntegrateDepth, and 2696f3313bf3f628, CS_Primary_IntegrateIrradianceOcta)
+/// have the room for 32 x 32 from the title: 4,096 and 12,288 bytes.
+const GI_ULTRA_LIGHT_PROBE_LDS: &[(usize, u64, u32)] = &[
+    // 5ed77e9e8f084dea, CS_Primary_PrefilterAndIntegrateIrradianceSH: 0x1400 + 12 * 1024
+    (14528, 0x6adf_0d11_6bee_b3e7, 17408),
+];
+
+/// Whether [`GI_ULTRA_LIGHT_PROBES`] and [`GI_ULTRA_LIGHT_PROBE_LDS`] apply: on unless
+/// `LARP_GI_ULTRA_LIGHT_PROBE_FIX` is an off word.
+pub fn gi_ultra_light_probe_fix() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| gi_ultra_fix_for(std::env::var("LARP_GI_ULTRA_LIGHT_PROBE_FIX").ok().as_deref()))
+}
+
 /// Which of GI Ultra's code rules apply.
 #[derive(Clone, Copy)]
 struct GiUltra {
     reflect: bool,
     probes: bool,
+    light_probes: bool,
 }
 
 impl GiUltra {
     /// What the switches say.
     fn asked() -> Self {
-        Self { reflect: gi_ultra_reflect_fix(), probes: gi_ultra_probe_fix() }
+        Self {
+            reflect: gi_ultra_reflect_fix(),
+            probes: gi_ultra_probe_fix(),
+            light_probes: gi_ultra_light_probe_fix(),
+        }
     }
 }
 
@@ -146,21 +172,22 @@ fn gi_ultra_fix_for(env: Option<&str>) -> bool {
 /// `ds_*` instructions).
 const LDS_BYTES: &[(usize, u64, u32)] = include!("by_hash/lds_bytes.rs");
 
-/// [`LDS_BYTES`]' entry for a program's code as stored, where the switch is on.
+/// The entry of [`LDS_BYTES`] or [`GI_ULTRA_LIGHT_PROBE_LDS`] for a program's code as stored, where
+/// its switch is on.
 fn lds_rule(code: &[u8]) -> Option<u32> {
-    lds_rule_in(code, gi_ultra_reflect_fix())
+    lds_rule_in(code, GiUltra::asked())
 }
 
-fn lds_rule_in(code: &[u8], on: bool) -> Option<u32> {
+fn lds_rule_in(code: &[u8], gi_ultra: GiUltra) -> Option<u32> {
     let len = code.len();
-    if !on || !LDS_BYTES.iter().any(|e| e.0 == len) {
-        return None;
-    }
+    let entries = [(gi_ultra.reflect, LDS_BYTES), (gi_ultra.light_probes, GI_ULTRA_LIGHT_PROBE_LDS)];
+    let of_length = || entries.iter().filter(|e| e.0).flat_map(|e| e.1).filter(|e| e.0 == len);
+    of_length().next()?;
     let fnv = code_key(code);
-    LDS_BYTES.iter().find(|e| e.0 == len && e.1 == fnv).map(|e| e.2)
+    of_length().find(|e| e.1 == fnv).map(|e| e.2)
 }
 
-/// The LDS of a compute program, in bytes: [`LDS_BYTES`]' for its code (as stored), or what its
+/// The LDS of a compute program, in bytes: [`lds_rule`]'s for its code (as stored), or what its
 /// header allocates.
 pub(super) fn lds_bytes(code: &[u8], cs: &crate::native::ComputeIo) -> u32 {
     lds_rule(code).unwrap_or_else(|| cs.lds_bytes())
@@ -179,7 +206,11 @@ fn code_rules_in(code: &[u8], gi_ultra: GiUltra) -> impl Iterator<Item = &'stati
 
 /// [`code_rules`] by the key ([`Code::len`], [`Code::fnv`]) of the program's code.
 fn code_rules_keyed(len: usize, fnv: u64, gi_ultra: GiUltra) -> impl Iterator<Item = &'static Code> {
-    let opt_in = [(gi_ultra.reflect, GI_ULTRA_REFLECT), (gi_ultra.probes, GI_ULTRA_PROBES)];
+    let opt_in = [
+        (gi_ultra.reflect, GI_ULTRA_REFLECT),
+        (gi_ultra.probes, GI_ULTRA_PROBES),
+        (gi_ultra.light_probes, GI_ULTRA_LIGHT_PROBES),
+    ];
     CODE.iter()
         .chain(fog_tile_bounds().then_some(FOG_TILE_BOUNDS).into_iter().flatten())
         .chain(sun_tile_pack().then_some(SUN_TILE_PACK).into_iter().flatten())
@@ -730,7 +761,7 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
         f.bool(*every_host);
         any = true;
     }
-    // [`LDS_BYTES`], by the same code (`LARP_GI_ULTRA_REFLECT_FIX`, on unless `=0`)
+    // [`lds_rule`]'s, by the same code
     if let Some(bytes) = program.and_then(|p| lds_rule(&p.code)) {
         f.u64(0x4c44_535f_4259_5445); // "LDS_BYTE"
         f.u32(bytes);
@@ -884,8 +915,8 @@ impl Feed {
 mod tests {
     use super::*;
 
-    const ALL: GiUltra = GiUltra { reflect: true, probes: true };
-    const NONE: GiUltra = GiUltra { reflect: false, probes: false };
+    const ALL: GiUltra = GiUltra { reflect: true, probes: true, light_probes: true };
+    const NONE: GiUltra = GiUltra { reflect: false, probes: false, light_probes: false };
 
     /// The listed programs' legacy multiplies keep their guards, and the rule is part of their
     /// key and of no other program's.
@@ -1000,8 +1031,8 @@ mod tests {
             }
         }
         let code = vec![0u8; 8512];
-        assert_eq!(lds_rule_in(&code, true), None, "an unlisted program of a listed length");
-        assert_eq!(lds_rule_in(&code, false), None);
+        assert_eq!(lds_rule_in(&code, ALL), None, "an unlisted program of a listed length");
+        assert_eq!(lds_rule_in(&code, NONE), None);
     }
 
     /// [`GI_ULTRA_PROBES`] has rules for exactly its two programs, under its own switch alone, and
@@ -1014,8 +1045,8 @@ mod tests {
         for (len, fnv, n) in programs {
             let rules = |on| code_rules_keyed(len, fnv, on).count();
             assert_eq!(rules(ALL), n);
-            assert_eq!(rules(GiUltra { reflect: false, probes: true }), n);
-            assert_eq!(rules(GiUltra { reflect: true, probes: false }), 0, "{fnv:#018x}: rules of another table");
+            assert_eq!(rules(GiUltra { probes: true, ..NONE }), n);
+            assert_eq!(rules(GiUltra { probes: false, ..ALL }), 0, "{fnv:#018x}: rules of another table");
             assert_eq!(rules(NONE), 0);
             assert_eq!(code_rules_keyed(len, fnv ^ 1, ALL).count(), 0);
         }
@@ -1029,6 +1060,26 @@ mod tests {
                 assert!(r.fnv != b.fnv || r.to <= b.from || b.to <= r.from, "{at}: overlaps {:#x}", b.from);
             }
         }
+    }
+
+    /// The light probes' rules are for one program, inside its code and apart, under their own switch, and
+    /// its LDS is a header's and one a host group may have.
+    #[test]
+    fn gi_ultra_light_probe_rules_are_for_their_own_program() {
+        let [(len, fnv, bytes)] = *GI_ULTRA_LIGHT_PROBE_LDS else { panic!("one program") };
+        let only = GiUltra { light_probes: true, ..NONE };
+        assert_eq!(code_rules_keyed(len, fnv, ALL).count(), 7);
+        assert_eq!(code_rules_keyed(len, fnv, only).count(), 7);
+        assert_eq!(code_rules_keyed(len, fnv, GiUltra { light_probes: false, ..ALL }).count(), 0);
+        let mut end = 0;
+        for r in GI_ULTRA_LIGHT_PROBES {
+            assert!((r.len, r.fnv) == (len, fnv) && r.every_host, "{:#x}", r.from);
+            assert!(end <= r.from && r.to <= len && r.words.len() * 4 == r.to - r.from, "{:#x}", r.from);
+            end = r.to;
+        }
+        assert_eq!(bytes, (0x1400u32 + 12 * 32 * 32).next_multiple_of(512));
+        assert!(bytes <= 32 * 1024 && !LDS_BYTES.iter().any(|e| e.1 == fnv));
+        assert_eq!(lds_rule_in(&vec![0; len], ALL), None);
     }
 
     /// The stretch behind a program's end is reached from the place it stands in for and leads back
@@ -1107,7 +1158,7 @@ mod tests {
             let n = GI_ULTRA_REFLECT.iter().filter(|r| r.len == *len && r.fnv == *fnv).count();
             assert!(n >= 8, "{len}: {n} rules");
             assert_eq!(on, n);
-            assert_eq!(code_rules_keyed(*len, *fnv, GiUltra { reflect: false, probes: true }).count(), 0);
+            assert_eq!(code_rules_keyed(*len, *fnv, GiUltra { reflect: false, ..ALL }).count(), 0);
             assert!(!CODE.iter().any(|r| r.len == *len && r.fnv == *fnv));
         }
         // A replaced stretch stays inside the code and leaves the words of every other offset alone.

@@ -131,6 +131,9 @@ pub fn run(paths: Vec<PathBuf>, verbose: bool, disasm: bool) -> Result<()> {
                                             n.code.len(),
                                             larp_shader::emit::code_key(&n.code)
                                         ));
+                                        if let larp_shader::native::StageIo::Cs(cs) = n.io {
+                                            listing.push(format!("    LDS {} B", cs.lds_bytes()));
+                                        }
                                         listing
                                             .extend(n.layout.iter().map(|p| format!("    {p:?}")));
                                         listing.extend(n.used.iter().map(|u| format!("    {u:?}")));

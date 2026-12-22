@@ -35,7 +35,7 @@
         "look.corner.bottom_right": "Sağ alt",
         "look.corner.top_left": "Sol üst",
         "look.corner.top_right": "Sağ üst",
-        "look.default.layer": "Varsayılan: katmanın seçtiği değer (parantez içinde).",
+        "look.default.layer": "Varsayılan: katmanın seçtiği değer.",
         "look.default.layer_name": "Varsayılan (Visix)",
         "look.default.title": "Varsayılan: oyunun kendi kullandığı değer.",
         "look.default.title_name": "Varsayılan (Oyun)",
