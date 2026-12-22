@@ -10,6 +10,7 @@
 
 mod convert;
 pub(crate) mod gbuffer;
+pub(crate) mod water;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering::*};
 use std::sync::{Mutex, OnceLock};
@@ -382,6 +383,12 @@ fn hit_off() -> bool {
     turned_off(&OFF, "LARP_RR_HIT", Some("DARNER_RR_HIT"))
 }
 
+/// Whether the guides are to have the title's water ([`water`]).
+pub(crate) fn wants_water() -> bool {
+    static OFF: OnceLock<bool> = OnceLock::new();
+    ready() && !turned_off(&OFF, "LARP_RR_WATER", None)
+}
+
 fn view(fresh: &std::ops::RangeInclusive<u64>) -> Option<View> {
     if camera_off() {
         return None;
@@ -434,11 +441,13 @@ pub(crate) fn reset_guides(keep_frame: Option<u64>) {
     gbuffer::reset(keep_frame);
     let _ = HIT.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(_, frame)| Some(*frame) != keep_frame);
     let _ = VIEW.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(_, frame)| Some(*frame) != keep_frame);
+    water::forget(|frame| Some(frame) != keep_frame);
 }
 
 pub(crate) fn release_guides() {
     reset_guides(None);
     convert::release_targets();
+    water::release();
 }
 
 pub(crate) fn eval_failed(code: u32) {
@@ -501,15 +510,42 @@ fn prepared_texture(
     Ok(tex.clone())
 }
 
+/// The `water` taken for this upscaling, for the conversion; `None` leaves every pixel as the
+/// G-buffer, bound in `frame`, has it.
+fn water_inputs(
+    graphics: bool,
+    water: Option<water::Taken>,
+    frame: u64,
+    render: [u32; 2],
+    flags: u32,
+    scene_depth: Option<&ID3D12Resource>,
+) -> Option<convert::Water> {
+    // The pass takes the larger depth for the nearer.
+    if !wants_water() || !graphics || flags & crate::dlss::FFX_DEPTH_INVERTED == 0 {
+        return None;
+    }
+    // The title draws its G-buffer first: older water is of a frame before.
+    let water::Taken { surface, depth, turn, .. } = water.filter(|water| water.frame >= frame)?;
+    let scene_depth = scene_depth?;
+    // SAFETY: live D3D12 resource.
+    let desc = unsafe { scene_depth.GetDesc() };
+    let view = water::depth_view(&desc).filter(|_| desc.Width >= u64::from(render[0]) && desc.Height >= render[1])?;
+    Some(convert::Water { surface, depth, turn, scene_depth: (scene_depth.clone(), view) })
+}
+
+/// `graphics`: `list` is a graphics list of the title's.
 pub(crate) fn gather(
     list: &HostList,
+    graphics: bool,
     render: [u32; 2],
     flags: u32,
     color: Option<&ID3D12Resource>,
+    depth: Option<&ID3D12Resource>,
 ) -> Option<Guides> {
     if !ready() {
         return None;
     }
+    let taken_water = water::take(render);
     let map = match map() {
         None => return fallback("LARP_RR_GBUFFER=none disables G-buffer detection"),
         Some(Err(why)) => return fallback(&format!("LARP_RR_GBUFFER invalid: {why}")),
@@ -590,7 +626,8 @@ pub(crate) fn gather(
             .specular_motion
             .and_then(|slot| slot_tex(slot, "specular motion vectors").ok())
             .filter(|t| matches!(unsafe { t.GetDesc() }.Format.0, 16 | 34));
-        let made = match convert::record(list, render, convert::Kinds::of(map), &inputs, hit_tex.as_ref(), color, view) {
+        let water = water_inputs(graphics, taken_water, bound.frame, render, flags, depth);
+        let made = match convert::record(list, render, convert::Kinds::of(map), &inputs, hit_tex.as_ref(), color, view, water.as_ref()) {
             Ok(m) => m,
             Err(why) => return fallback(&why),
         };

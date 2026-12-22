@@ -356,6 +356,16 @@ impl State {
         found
     }
 
+    /// Making a piece only reports overlaps. Fills and releases always need
+    /// the full set, even when the report is off.
+    fn overlaps_for_report(&self, system: usize, len: usize) -> Vec<u64> {
+        if cfg!(feature = "diagnostics") {
+            self.meeting(system, system + len.max(1))
+        } else {
+            Vec::new()
+        }
+    }
+
     /// What waited for submissions that have now finished is free again.
     /// Returns detached buffers/spans so the caller drops them outside `STATE`.
     fn settle(&mut self) -> Vec<SettledDrop> {
@@ -712,9 +722,8 @@ pub fn make(object: usize, vtable: usize, system: usize, len: usize, bind: u16) 
             s.release(old);
             add(REMADE, 1);
         }
-        let meeting = s.meeting(system, system + len.max(1));
-        let over = !meeting.is_empty();
-        if over {
+        let meeting = s.overlaps_for_report(system, len);
+        if !meeting.is_empty() {
             add(OVER_LIVE, 1);
             let twice: usize = meeting
                 .iter()

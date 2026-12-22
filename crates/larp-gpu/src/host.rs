@@ -8449,8 +8449,23 @@ impl Host {
         let mut buffers: Vec<std::sync::Arc<PooledUpload>> = Vec::new();
         let mut steps: Vec<MipsStep> = Vec::with_capacity(ops.len());
         let mut step_ops: Vec<usize> = Vec::with_capacity(ops.len());
+        // Parks into the PC's memory (`crate::mips` `ram`): recorded after
+        // every other copy of the list; the slabs its restores read here.
+        let mut parks: Vec<(usize, usize)> = Vec::new();
+        let mut restored_from: Vec<usize> = Vec::new();
         for (op_idx, op) in ops.iter().enumerate() {
             match op {
+                Op::Restore { into, buffer, .. } => {
+                    let Some(i) = find(&mut seen, &mut seen_idx, into) else { continue };
+                    restored_from.push(buffer.as_raw() as usize);
+                    steps.push(MipsStep::Upload(i));
+                    step_ops.push(op_idx);
+                }
+                Op::Park { from, .. } => {
+                    if let Some(i) = find(&mut seen, &mut seen_idx, from) {
+                        parks.push((op_idx, i));
+                    }
+                }
                 Op::Upload { into, buffer, .. } => {
                     push_unique_upload(&mut buffers, buffer);
                     let Some(i) = find(&mut seen, &mut seen_idx, into) else { continue };
@@ -8497,23 +8512,28 @@ impl Host {
                         );
                         list.ResourceBarrier(&barriers);
                     }
+                    let placed_copies = |into: usize, buf_res: &ID3D12Resource, copies: &[(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)]| {
+                        for &(subresource, footprint) in copies {
+                            let to = D3D12_TEXTURE_COPY_LOCATION {
+                                pResource: std::mem::transmute_copy(&seen[into].texture),
+                                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
+                            };
+                            let from = D3D12_TEXTURE_COPY_LOCATION {
+                                pResource: std::mem::transmute_copy(buf_res),
+                                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                            };
+                            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                        }
+                    };
                     for &step_i in wave_step_indices {
                         match (&steps[step_i], &ops[step_ops[step_i]]) {
                             (&MipsStep::Upload(into), Op::Upload { buffer, copies, .. }) => {
-                                let buf_res = buffer.resource();
-                                for &(subresource, footprint) in copies {
-                                    let to = D3D12_TEXTURE_COPY_LOCATION {
-                                        pResource: std::mem::transmute_copy(&seen[into].texture),
-                                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
-                                    };
-                                    let from = D3D12_TEXTURE_COPY_LOCATION {
-                                        pResource: std::mem::transmute_copy(buf_res),
-                                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
-                                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
-                                    };
-                                    list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
-                                }
+                                placed_copies(into, buffer.resource(), copies);
+                            }
+                            (&MipsStep::Upload(into), Op::Restore { buffer, copies, .. }) => {
+                                placed_copies(into, buffer, copies);
                             }
                             (&MipsStep::Copy { from: f, into }, Op::Copy { subresources, .. }) => {
                                 for &(source, destination) in subresources {
@@ -8535,6 +8555,48 @@ impl Host {
                     }
                 });
                 barriers.clear();
+                if !parks.is_empty() {
+                    for &(_, i) in &parks {
+                        if states[i] != D3D12_RESOURCE_STATE_COPY_SOURCE {
+                            barriers.push(transition(&seen[i].texture, states[i], D3D12_RESOURCE_STATE_COPY_SOURCE));
+                            states[i] = D3D12_RESOURCE_STATE_COPY_SOURCE;
+                        }
+                    }
+                    // A slab a restore of this list read is written after it
+                    // (never the other way round: `crate::mips` `ram` gives
+                    // out only parks whose submission has finished).
+                    let mut slabs_moved: Vec<usize> = Vec::new();
+                    for &(op_idx, _) in &parks {
+                        if let Op::Park { buffer, .. } = &ops[op_idx] {
+                            let raw = buffer.as_raw() as usize;
+                            if restored_from.contains(&raw) && !slabs_moved.contains(&raw) {
+                                slabs_moved.push(raw);
+                                barriers.push(transition(buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST));
+                            }
+                        }
+                    }
+                    if !barriers.is_empty() {
+                        list.ResourceBarrier(&barriers);
+                        barriers.clear();
+                    }
+                    for &(op_idx, i) in &parks {
+                        let Op::Park { buffer, copies, recorded, .. } = &ops[op_idx] else { continue };
+                        for &(subresource, footprint) in copies {
+                            let to = D3D12_TEXTURE_COPY_LOCATION {
+                                pResource: std::mem::transmute_copy(buffer),
+                                Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                            };
+                            let from = D3D12_TEXTURE_COPY_LOCATION {
+                                pResource: std::mem::transmute_copy(&seen[i].texture),
+                                Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                                Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: subresource },
+                            };
+                            list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                        }
+                        recorded.store(number, Ordering::Release);
+                    }
+                }
                 for i in 0..seen.len() {
                     let rest = seen[i].hosted.rest();
                     if states[i] != rest {
@@ -8593,6 +8655,35 @@ impl Host {
         crate::mips::remade(slots.len() as u64);
         for slot in slots {
             crate::descriptor::remake(slot, crate::descriptor::host::By::Drain);
+        }
+    }
+
+    /// For tests on a card: [`Host::mips_send`] as submission `number`, run
+    /// to its end.
+    #[cfg(test)]
+    pub(crate) fn mips_send_and_wait(&self, number: u64) {
+        let mut batch = Vec::new();
+        self.mips_send(number, &mut batch);
+        self.run_and_wait(&batch);
+        FINISHED.fetch_max(number, Ordering::AcqRel);
+    }
+
+    /// For tests on a card: `lists` on the graphics queue, run to their end.
+    #[cfg(test)]
+    pub(crate) fn run_and_wait(&self, lists: &[Option<ID3D12CommandList>]) {
+        // SAFETY: closed lists of the caller's, a fence of ours.
+        unsafe {
+            let queue = &self.queues[crate::queues::GRAPHICS];
+            if !lists.is_empty() {
+                queue.ExecuteCommandLists(lists);
+            }
+            let fence: ID3D12Fence = self.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            queue.Signal(&fence, 1).unwrap();
+            let began = std::time::Instant::now();
+            while fence.GetCompletedValue() < 1 {
+                assert!(began.elapsed().as_secs() < 20, "the card did not finish");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
         }
     }
 

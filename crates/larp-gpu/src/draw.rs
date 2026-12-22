@@ -32,10 +32,144 @@ enum Root {
     None,
     /// A descriptor table's first descriptor (an address in a heap).
     Table(u64),
+    /// Up to three and exactly four root constant words, in place (after LarpCity
+    /// PR #503, GPL-3.0-or-later): most writes are this short and take no memory.
+    Short { len: u32, words: [u32; 3] },
+    Four([u32; 4]),
     Constants(Vec<u32>),
     /// A root view's GPU address, and the size the engine's setter stored
     /// for it right before the bind (`crate::rootsize`; 0: none).
     View(u64, u64),
+}
+
+// The Vec niche leaves sixteen payload bytes in the other variants on x64.
+// Store a full four-word write without a separate length field.
+impl Root {
+    fn words(&self) -> &[u32] {
+        match self {
+            Self::Short { len, words } => &words[..*len as usize],
+            Self::Four(words) => words,
+            Self::Constants(words) => words,
+            _ => &[],
+        }
+    }
+
+    /// Whether writing `values` at `offset` changes it: it held no
+    /// constants, fewer of them, or others.
+    #[inline]
+    fn differs(&self, values: &[u32], offset: usize) -> bool {
+        !matches!(self, Self::Constants(_) | Self::Short { .. } | Self::Four(_))
+            || self.words().get(offset..offset + values.len()) != Some(values)
+    }
+
+    #[inline]
+    fn write_words(&mut self, values: &[u32], offset: usize) {
+        let end = offset + values.len();
+        if let Self::Constants(words) = self {
+            if words.len() < end {
+                words.resize(end, 0);
+            }
+            words[offset..end].copy_from_slice(values);
+            return;
+        }
+        if offset == 0 {
+            if let [a, b, c, d] = values {
+                *self = Self::Four([*a, *b, *c, *d]);
+                return;
+            }
+            if let ([value], Self::Short { len, words }) = (values, &mut *self) {
+                words[0] = *value;
+                *len = (*len).max(1);
+                return;
+            }
+        }
+        match self {
+            Self::Four(words) if end <= words.len() => words[offset..end].copy_from_slice(values),
+            Self::Short { len, words } if end <= words.len() => {
+                words[offset..end].copy_from_slice(values);
+                *len = (*len).max(end as u32);
+            }
+            _ if end < 4 => {
+                let mut words = [0; 3];
+                words[offset..end].copy_from_slice(values);
+                *self = Self::Short { len: end as u32, words };
+            }
+            _ if end == 4 => {
+                let mut words = [0; 4];
+                let prior = self.words();
+                words[..prior.len()].copy_from_slice(prior);
+                words[offset..end].copy_from_slice(values);
+                *self = Self::Four(words);
+            }
+            _ => {
+                let mut words = Vec::with_capacity(end);
+                words.extend_from_slice(self.words());
+                words.resize(end, 0);
+                words[offset..end].copy_from_slice(values);
+                *self = Self::Constants(words);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn root_words_keep_gaps_and_prior_values_when_growing() {
+    assert_eq!(size_of::<Root>(), size_of::<Vec<u32>>());
+    let mut root = Root::Table(42);
+    assert!(root.differs(&[], 0) && root.differs(&[5], 1));
+    root.write_words(&[5], 1);
+    assert!(!root.differs(&[5], 1) && root.differs(&[6], 1) && root.differs(&[5, 0], 1));
+    assert_eq!(root.words(), [0, 5]);
+    root.write_words(&[7], 3);
+    root.write_words(&[8], 0);
+    assert!(matches!(root, Root::Four(_)));
+    assert_eq!(root.words(), [8, 5, 0, 7]);
+    root.write_words(&[9], 6);
+    root.write_words(&[1, 2], 2);
+    assert_eq!(root.words(), [8, 5, 1, 2, 0, 0, 9]);
+    root = Root::View(12, 4);
+    root.write_words(&[], 3);
+    assert_eq!(root.words(), [0, 0, 0]);
+}
+
+/// cargo test --release -p larp-gpu --lib root_words_throughput -- --ignored --nocapture
+#[cfg(test)]
+#[test]
+#[ignore]
+fn root_words_throughput() {
+    use std::hint::black_box;
+    for width in [1, 4, 8] {
+        for reuse in [false, true] {
+            for inline in [false, true, true, false] {
+                let mut root = Root::None;
+                let start = std::time::Instant::now();
+                for i in 0..500_000u32 {
+                    if !reuse {
+                        root = Root::Table(u64::from(i));
+                    }
+                    let data = [i; 8];
+                    let values = black_box(&data[..width]);
+                    if inline {
+                        root.write_words(values, 0);
+                    } else {
+                        if !matches!(root, Root::Constants(_)) {
+                            root = Root::Constants(Vec::new());
+                        }
+                        if let Root::Constants(c) = &mut root {
+                            if c.len() < values.len() {
+                                c.resize(values.len(), 0);
+                            }
+                            c[..values.len()].copy_from_slice(values);
+                        }
+                    }
+                    black_box(&root);
+                }
+                println!("{width} words reuse={reuse} inline={inline} {:?}", start.elapsed());
+                assert_eq!(root.words(), vec![499_999; width]);
+            }
+        }
+    }
 }
 
 #[repr(C)]
@@ -3355,24 +3489,11 @@ impl State {
         let ci = usize::from(compute);
         let roots = self.roots(compute);
         let s = slot as usize;
-        let mut changed = false;
-        if !matches!(roots.get(s), Some(Root::Constants(_))) {
-            set(roots, slot, Root::Constants(Vec::new()));
-            changed = true;
+        if roots.len() <= s {
+            roots.resize(s + 1, Root::None);
         }
-        if let Root::Constants(c) = &mut roots[s] {
-            let start = offset as usize;
-            let end = start + values.len();
-            if c.len() < end {
-                c.resize(end, 0);
-                changed = true;
-            }
-            if c[start..end] != *values {
-                c[start..end].copy_from_slice(values);
-                changed = true;
-            }
-        }
-        if changed {
+        if roots[s].differs(values, offset as usize) {
+            roots[s].write_words(values, offset as usize);
             self.consts_gen[ci] = self.consts_gen[ci].wrapping_add(1);
         }
     }
@@ -3691,8 +3812,8 @@ impl State {
                     0
                 }
             },
-            (Some(Root::Constants(c)), RootType::Constants) => {
-                c.get(dword as usize).copied().unwrap_or(0)
+            (Some(c @ (Root::Constants(_) | Root::Short { .. } | Root::Four(_))), RootType::Constants) => {
+                c.words().get(dword as usize).copied().unwrap_or(0)
             }
             // The host's own ([`Self::host_word`]): no root argument.
             (_, RootType::Other(_)) => 0,
@@ -3806,7 +3927,7 @@ impl State {
         for root in self.roots_ref(compute) {
             match root {
                 Root::View(address, _) => addresses.push(*address),
-                Root::Constants(values) => constants.extend_from_slice(values),
+                Root::Constants(_) | Root::Short { .. } | Root::Four(_) => constants.extend_from_slice(root.words()),
                 _ => {}
             }
         }
@@ -4103,7 +4224,9 @@ impl State {
                             let cached = &mut c.stage_values[stage_i];
                             for &(idx, slot, dword) in &stage.const_user_data {
                                 cached[idx as usize] = match roots.get(usize::from(slot)) {
-                                    Some(Root::Constants(vals)) => vals.get(dword as usize).copied().unwrap_or(0),
+                                    Some(r @ (Root::Constants(_) | Root::Short { .. } | Root::Four(_))) => {
+                                        r.words().get(dword as usize).copied().unwrap_or(0)
+                                    }
                                     _ => 0,
                                 };
                             }
@@ -4513,7 +4636,8 @@ impl State {
                 Root::None => false,
                 Root::Table(addr) => *addr != 0,
                 Root::View(addr, _) => *addr != 0,
-                Root::Constants(vals) => {
+                Root::Constants(_) | Root::Short { .. } | Root::Four(_) => {
+                    let vals = r.words();
                     for &v in vals {
                         const_hash ^= u64::from(v);
                         const_hash = const_hash.wrapping_mul(0x0000_0100_0000_01b3);
@@ -5289,7 +5413,8 @@ impl State {
                     Root::Table(a) => {
                         let _ = write!(text, " {slot}=table {a:#x}");
                     }
-                    Root::Constants(v) => {
+                    Root::Constants(_) | Root::Short { .. } | Root::Four(_) => {
+                        let v = root.words();
                         let _ = write!(text, " {slot}=constants {:x?}", &v[..v.len().min(48)]);
                     }
                     Root::View(a, size) => {
@@ -6435,6 +6560,33 @@ impl State {
         {
             crate::rr::note_hit_distance(resource);
         }
+    }
+
+    /// Right after an indirect dispatch (the title makes no other of its water ray prepass): the
+    /// water that prepass read goes to Ray Reconstruction's guides ([`crate::rr::water`]).
+    /// `graphics`: `list` is a graphics list of the title's.
+    pub(crate) fn keep_rr_water(&mut self, list: &HostList, graphics: bool) {
+        if crate::rr::wants_water()
+            && crate::pipeline::host_pipeline(self.pipeline as This).is_some_and(|p| p.rr_water)
+            && let Some(bound) = self.rr_water_bound()
+            && crate::rr::water::keep(list, graphics, bound)
+        {
+            self.after_foreign(list);
+        }
+    }
+
+    /// The two textures the water ray prepass reads, each by its first mip and plane. Views of
+    /// memory are none of these.
+    fn rr_water_bound(&self) -> Option<crate::rr::water::Bound> {
+        let Some(&Root::Table(table)) = self.roots_ref(true).get(1) else {
+            return None;
+        };
+        let read = |offset: u64| match crate::descriptor::view(table + offset * 4)? {
+            View::Shader(r, None) => Some(r),
+            View::Shader(r, Some(d)) if d[1] == D3D12_SRV_DIMENSION_TEXTURE2D.0 as u32 && d[4] == 0 && d[6] == 0 => Some(r),
+            _ => None,
+        };
+        Some(crate::rr::water::Bound { surface: read(72)?, depth: read(24)? })
     }
 
     fn roots_ref(&self, compute: bool) -> &Vec<Root> {

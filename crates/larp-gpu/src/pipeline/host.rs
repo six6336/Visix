@@ -626,6 +626,8 @@ pub(crate) struct HostPipeline {
     pub(crate) indirect_split: Option<(u32, u32)>,
     /// The hair resolve, whose table names the colour textures (`crate::hairtables`).
     pub(crate) hair_resolve: bool,
+    /// The title's water ray prepass, without or with screen-space hits (`crate::rr::water`).
+    pub(crate) rr_water: bool,
     /// Its indirect draws read what the distant windows' culling dispatch wrote
     /// (`crate::barriers::Wait::WindowMask`).
     pub(crate) window_mask: bool,
@@ -1058,6 +1060,7 @@ impl HostPipeline {
                 group_base,
                 indirect_split,
                 hair_resolve: shaders.iter().any(|s| crate::hairtables::resolves(&s.hash)),
+                rr_water: shaders.iter().any(|s| matches!(s.hash.as_str(), "049459e0c78e0d50" | "11276d0c8bbe180a")),
                 window_mask: false,
                 fast_bind_const_only,
                 quad_stage: false,
@@ -1164,6 +1167,7 @@ impl HostPipeline {
                 group_base: None,
                 indirect_split: None,
                 hair_resolve: false,
+                rr_water: false,
                 window_mask: distant_windows(shaders),
                 fast_bind_const_only,
                 quad_stage: quad_stage.is_some(),
@@ -1313,6 +1317,7 @@ impl HostPipeline {
             group_base: None,
             indirect_split: None,
             hair_resolve: false,
+            rr_water: false,
             window_mask: distant_windows(shaders),
             fast_bind_const_only,
             quad_stage: quad_stage.is_some(),

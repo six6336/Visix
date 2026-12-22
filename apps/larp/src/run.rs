@@ -266,12 +266,15 @@ pub fn run(
         crate::hud_virtual::configure_live(image.base(), image.base() + mode.reset_request, output);
     }
     crate::hooks::view_pool_free(&hash, image.base());
+    crate::hooks::reflection_tiles(&hash, image.base());
     crate::hooks::stream_band_choice(&hash, image.base());
     crate::hooks::settings(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
     crate::hooks::q3_guard(&hash, image.base());
+    // SAFETY: the mapped title image of that hash; no title thread runs yet.
+    unsafe { crate::full_reflections::install(&hash, image.base()) };
     let weather_hooked = crate::weather::install(&hash, image.base());
     // The rain fix (F10's Rain fix row, LARP_RAIN_FIX): the title's rainy
     // weather kinds have dry presets, so rain clouds bring no rain; this gives

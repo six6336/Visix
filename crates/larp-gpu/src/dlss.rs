@@ -303,6 +303,10 @@ pub fn resetting() {
     crate::slotfree::frame_reset();
     let asked = asked_for();
     let was = TAKEN.swap(asked, Relaxed);
+    if upscaler_of(asked) != DLSS {
+        // Only a DLSS dispatch would let them go, and none comes now.
+        crate::rr::release_guides();
+    }
     if was != asked {
         tracing::info!(
             upscaler = name(upscaler_of(asked)),
@@ -365,7 +369,7 @@ const QUERY_GPU_MEMORY: u64 = 0x0001_0008;
 const FFX_HDR: u32 = 1 << 0;
 const FFX_DISPLAY_RESOLUTION_MV: u32 = 1 << 1;
 const FFX_MV_JITTERED: u32 = 1 << 2;
-const FFX_DEPTH_INVERTED: u32 = 1 << 3;
+pub(crate) const FFX_DEPTH_INVERTED: u32 = 1 << 3;
 const FFX_AUTO_EXPOSURE: u32 = 1 << 5;
 
 // NGX constants (`nvsdk_ngx_defs.h`).
@@ -1678,7 +1682,8 @@ fn reconstruct(
     ctx: &Context,
     list: &crate::host::HostList,
     state: &mut crate::draw::State,
-    title_color: This,
+    graphics: bool,
+    [title_color, title_depth]: [This; 2],
     reactive: This,
     reactive_state: u32,
     f: &Frame,
@@ -1694,7 +1699,9 @@ fn reconstruct(
         crate::rr::reset_guides(Some(crate::queue::presented() + 1));
     }
     let color = crate::resource::host_resource(title_color).cloned();
-    let guides = crate::rr::gather(list, f.render, ctx.flags, color.as_ref())?;
+    // The upscaling reads the title's depth as a shader does: noted as such by `input`.
+    let depth = crate::resource::host_resource(title_depth).cloned();
+    let guides = crate::rr::gather(list, graphics, f.render, ctx.flags, color.as_ref(), depth.as_ref())?;
     let raw = list.list.as_raw();
     let wanted = [ctx.max_render[0].max(f.render[0]), ctx.max_render[1].max(f.render[1])];
     let auto_exposure = upscaler_auto_exposure() && (ctx.flags & FFX_AUTO_EXPOSURE != 0 || f.exposure.is_none());
@@ -2119,7 +2126,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         // the frame is plain DLSS's, as without it.
         let mut by_rr = false;
         let (result, reset) = if let Some(reset) =
-            reconstruct(ngx, ctx, list, state, title_color, std::ptr::null_mut(), 0, &frame)
+            reconstruct(ngx, ctx, list, state, crate::list::graphics(title_list), [title_color, title_depth], std::ptr::null_mut(), 0, &frame)
         {
             by_rr = true;
             (NGX_SUCCESS, reset)

@@ -206,6 +206,14 @@ static RAIN_HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// The `weather_fix` option, read once before the title runs.
 static WEATHER_FIX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The `full_reflections` option, read once before the title runs.
+static FULL_REFLECTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether reflections are asked for at full detail at every quality level.
+pub fn full_reflections() -> bool {
+    FULL_REFLECTIONS.load(Ordering::Relaxed)
+}
+
 /// Whether the rain fix is asked for; `None`: left at default.
 pub fn rain_fix() -> Option<bool> {
     match RAIN_FIX.load(Ordering::Relaxed) {
@@ -351,7 +359,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t @ ("0" | "1" | "2" | "3") => t.parse::<f64>().ok(),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::TextureDetail | Target::FirstPerson | Target::RainFix | Target::WeatherFix | Target::ScreenEffect(_) | Target::PresentQueue => match text.trim() {
+        Target::TextureDetail | Target::FirstPerson | Target::RainFix | Target::WeatherFix | Target::FullReflections | Target::ScreenEffect(_) | Target::PresentQueue => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -413,6 +421,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v != 0.0 { 2 } else { 1 }), Ordering::Relaxed),
         Target::WeatherFix => WEATHER_FIX.store(value == Some(1.0), Ordering::Relaxed),
+        Target::FullReflections => FULL_REFLECTIONS.store(value == Some(1.0), Ordering::Relaxed),
         Target::TextureFiltering => larp_gpu::aniso::ask(value.map(|v| v as u32)),
         Target::PresentQueue => larp_gpu::ask_present_queue(value.map(|v| v != 0.0)),
         Target::ScreenEffect(larp_game::settings::ScreenEffect::Edges) => {
@@ -491,7 +500,7 @@ fn ours_status(target: Target) -> String {
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::RainFix if rain_fix() == Some(true) && !RAIN_HOOK.load(Ordering::Relaxed) => "not in effect on this build".into(),
-        Target::RainFix | Target::WeatherFix | Target::ScreenEffect(_) => String::new(),
+        Target::RainFix | Target::WeatherFix | Target::FullReflections | Target::ScreenEffect(_) => String::new(),
         Target::TextureFiltering => larp_gpu::aniso::status(),
         Target::PresentQueue => larp_gpu::present_queue_status(),
         Target::Language | Target::FirstPerson | Target::FirstPersonFov | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
@@ -922,6 +931,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::WeatherFix
             | Target::ScreenEffect(_)
             | Target::TextureFiltering
+            | Target::FullReflections
             | Target::PresentQueue
             | Target::RayReconstruction
             | Target::ReflectionClarity
@@ -978,6 +988,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::WeatherFix
             | Target::ScreenEffect(_)
             | Target::TextureFiltering
+            | Target::FullReflections
             | Target::PresentQueue
             | Target::RayReconstruction
             | Target::ReflectionClarity

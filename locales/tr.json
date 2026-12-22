@@ -266,6 +266,8 @@
         "setting.exposure.label": "Pozlama (EV)",
         "setting.first_person.about": "Karakterin gözünden görünüm, yürürken ve sürerken (oyunda var ama hiçbir kontrol açmıyor). F7 de değiştirir. Yalnızca oyun sürümü 1.0.2.1.",
         "setting.first_person.label": "Birinci şahıs görünümü",
+        "setting.full_reflections.about": "Işın izlemeli yansımalar her kalite seviyesinde her piksel için hesaplanır; oyun bunu yalnızca en yüksek seviyede yapar. Cam, su ve boyada daha net yansıma verir, kartı epey yorar. Sonraki açılışta geçerli olur.",
+        "setting.full_reflections.label": "Tam ayrıntılı yansımalar",
         "setting.heat_haze.about": "Kapalı: sıcak zeminin üstündeki dalgalanma yok; gökyüzü ve hava aynı kalır. Sonraki açılışta geçerli olur.",
         "setting.heat_haze.label": "Isı dalgası",
         "setting.present_queue.about": "Görüntü kendi kuyruğundan gösterilir; kare üretimi her sunumda kartın ana kuyruğunu bekletmez, sonraki kare daha erken başlar. Kapalı, eskisi gibi ana kuyruktan gösterir. Sonraki açılışta geçerli olur.",

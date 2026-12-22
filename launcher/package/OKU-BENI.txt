@@ -45,10 +45,19 @@ Yavaşsa sırayla dene
   - Grafik modu: Series S
   - F10 menüsünde Ray Reconstruction kapalı olsun
 
+6 GB ekran kartı (örneğin RTX 3060 Laptop)
+  Visix 6 GB kartta denenmedi. Başlangıç için öneri:
+  - Grafik modu: Series S (launcher 6 GB'ta bunu kendisi seçer)
+  - Çözünürlük 1920x1080, görüntü kalitesi: Dengeli. Hâlâ yavaşsa Performans.
+  - Kare üretimi kapalı. Normalde 40 kareyi geçiyorsan 2x dene.
+  - Kare hızı sınırı 30: oynanış daha düzgün olur.
+  - Ray Reconstruction, Tam ayrıntılı yansımalar ve GI Ultra kapalı kalsın.
+  - Oyundan önce tarayıcı gibi bellek yiyen programları kapat.
+
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatma. Zip'in SHA256 değerini paketi gönderen kişiden iste ve karşılaştır:
-    PowerShell'de:  Get-FileHash .\Visix-1.5.1.zip
+    PowerShell'de:  Get-FileHash .\Visix-1.6.zip
 
 Sorun olursa
   Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki larp-logs-....zip dosyasını

@@ -265,6 +265,8 @@
         "setting.exposure.label": "Exposição (EV)",
         "setting.first_person.about": "A visão dos olhos do personagem, a pé e dirigindo (o jogo tem essa vista, mas nenhum controle a alcança). F7 também alterna. Somente na build 1.0.2.1.",
         "setting.first_person.label": "Visão em primeira pessoa",
+        "setting.full_reflections.about": "Os reflexos com ray tracing são calculados para cada pixel em todos os níveis de qualidade, como o jogo só faz no mais alto. Reflexos mais nítidos em vidro, água e pintura; custa bastante da placa. Vale no próximo início.",
+        "setting.full_reflections.label": "Reflexos em detalhe total",
         "setting.heat_haze.about": "Desligado: sem distorção sobre o chão quente; o céu e o ar não mudam. Vale a partir do próximo início.",
         "setting.heat_haze.label": "Distorção por calor",
         "setting.present_queue.about": "A imagem é mostrada de uma fila própria, então a geração de quadros não segura a fila principal a cada apresentação: o próximo quadro começa antes. Desligado mostra pela fila principal, como antes. Vale no próximo início.",

@@ -265,6 +265,8 @@
         "setting.exposure.label": "Ekspozycja (EV)",
         "setting.first_person.about": "Widok oczami postaci, pieszo i w pojeździe (gra go zawiera, ale żadne jej sterowanie go nie włącza). F7 również go przełącza. Tylko wersja gry 1.0.2.1.",
         "setting.first_person.label": "Widok z pierwszej osoby",
+        "setting.full_reflections.about": "Odbicia ray tracingu są liczone dla każdego piksela na każdym poziomie jakości, co gra robi tylko na najwyższym. Ostrzejsze odbicia w szkle, wodzie i lakierze; wyraźnie obciąża kartę. Działa od następnego uruchomienia.",
+        "setting.full_reflections.label": "Odbicia w pełnej szczegółowości",
         "setting.heat_haze.about": "Wył.: bez falowania nad gorącym podłożem; niebo i powietrze bez zmian. Działa od następnego uruchomienia.",
         "setting.heat_haze.label": "Falowanie gorącego powietrza",
         "setting.present_queue.about": "Obraz jest wyświetlany z własnej kolejki, więc generowanie klatek nie wstrzymuje głównej kolejki przy każdej prezentacji: następna klatka zaczyna się wcześniej. Wył. wyświetla z głównej kolejki, jak dotąd. Działa od następnego uruchomienia.",

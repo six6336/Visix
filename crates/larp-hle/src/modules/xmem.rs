@@ -1026,6 +1026,36 @@ fn shown_already(physical: &Physical, base: usize, pages: &[usize]) -> bool {
     })
 }
 
+// Reuse the per-call `shown` snapshot instead of allocating a Vec for every
+// scatter mapping call. Keep scratch only for requests up to this limit so an
+// unusually large batch does not pin a large buffer for the thread lifetime.
+const SCATTER_SHOWN_RETAIN_LIMIT: usize = 1 << 17;
+thread_local! {
+    static SCATTER_SHOWN: std::cell::RefCell<Vec<bool>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with reusable per-thread storage for the scatter `shown` snapshot.
+/// A nested call falls back to temporary storage rather than panicking or
+/// overwriting the outer call's snapshot.
+fn with_scatter_shown<R>(n: usize, f: impl FnOnce(&mut Vec<bool>) -> R) -> R {
+    if n > SCATTER_SHOWN_RETAIN_LIMIT {
+        let mut shown = vec![false; n];
+        return f(&mut shown);
+    }
+    SCATTER_SHOWN.with(|scratch| match scratch.try_borrow_mut() {
+        Ok(mut shown) => {
+            shown.clear();
+            shown.resize(n, false);
+            f(&mut shown)
+        }
+        Err(_) => {
+            let mut shown = vec![false; n];
+            f(&mut shown)
+        }
+    })
+}
+
 /// One page at each address; null `pages`, or a page number 0, unmaps
 /// (the title passes 0 for addresses to clear).
 pub extern "system" fn XMemMapPhysicalPagesScatter(
@@ -1080,38 +1110,39 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
     // Pages shown already where the title maps them stay out of the runs
     // (a run with one of them inside would be taken away and mapped again
     // whole, a gap over a page that does not change).
-    let shown: Vec<bool> = {
-        let physical = physical();
-        (0..n)
-            .map(|i| {
-                // SAFETY: inside the title's `n` pages.
-                !clear(i) && shown_already(&physical, address(i) as usize, unsafe { std::slice::from_raw_parts(pages.add(i), 1) })
-            })
-            .collect()
-    };
-    let mut i = 0;
-    while i < n {
-        if shown[i] {
-            larp_gpu::mapping_note(3, 1);
-            i += 1;
-            continue;
-        }
-        let mut run = 1;
-        while i + run < n
-            && !shown[i + run]
-            && address(i + run) as usize == address(i) as usize + run * PAGE
-            && clear(i + run) == clear(i)
+    with_scatter_shown(n, |shown| {
         {
-            run += 1;
+            let physical = physical();
+            for (i, shown) in shown.iter_mut().enumerate() {
+                // SAFETY: inside the title's `n` pages.
+                *shown = !clear(i)
+                    && shown_already(&physical, address(i) as usize, unsafe { std::slice::from_raw_parts(pages.add(i), 1) });
+            }
         }
-        // SAFETY: inside the title's `n` pages.
-        let page = if clear(i) { std::ptr::null() } else { unsafe { pages.add(i) } };
-        if XMemMapPhysicalPages(address(i), run, page).is_null() {
-            return 0;
+        let mut i = 0;
+        while i < n {
+            if shown[i] {
+                larp_gpu::mapping_note(3, 1);
+                i += 1;
+                continue;
+            }
+            let mut run = 1;
+            while i + run < n
+                && !shown[i + run]
+                && address(i + run) as usize == address(i) as usize + run * PAGE
+                && clear(i + run) == clear(i)
+            {
+                run += 1;
+            }
+            // SAFETY: inside the title's `n` pages.
+            let page = if clear(i) { std::ptr::null() } else { unsafe { pages.add(i) } };
+            if XMemMapPhysicalPages(address(i), run, page).is_null() {
+                return 0;
+            }
+            i += run;
         }
-        i += run;
-    }
-    1
+        1
+    })
 }
 
 /// The most a view grows to by joining its neighbours ([`map_joined`]). A

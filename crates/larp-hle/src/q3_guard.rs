@@ -21,6 +21,10 @@
 //!    reset and at exit. The aliased pointers of the first array are cleared at the entry of
 //!    `sr_destroy` ([`before_destroy`]), where it frees a null pointer without a call.
 //!
+//! Parts 2 and 3 follow the size the reflections are traced at, not the tier alone: with
+//! `full_reflections` the tiers below Ultra trace them at the screen's size too
+//! ([`full_size_at_every_tier`]), and the upscaler, fed those, drew dark lines every 8 pixels.
+//!
 //! Strict fail-safe. Every address and byte of the table (`larp_game::hooks::Q3Guard`) is checked
 //! against the image before anything is written or placed ([`verify`]); the two hooks are placed
 //! before the first write; any difference or failure leaves all four parts off, with one log line
@@ -58,6 +62,18 @@ struct Armed {
 }
 
 static ARMED: OnceLock<Armed> = OnceLock::new();
+/// Reflections are traced at the screen's size below Ultra too (`full_reflections`).
+static FULL_SIZE: AtomicBool = AtomicBool::new(false);
+
+/// Whether the guard is armed: without it no tier but Ultra's own may trace at the screen's size.
+pub fn armed() -> bool {
+    ON.load(Ordering::Acquire) && ARMED.get().is_some()
+}
+
+/// The title's table has every tier trace reflections at the screen's size from now on.
+pub fn full_size_at_every_tier() {
+    FULL_SIZE.store(true, Ordering::Relaxed);
+}
 /// Cleared by [`disable`]: the hooks of an armed guard then do nothing.
 static ON: AtomicBool = AtomicBool::new(false);
 
@@ -239,19 +255,20 @@ pub enum Synced {
     OddTier(i32),
     /// The switch holds neither 0 nor 1: left alone.
     OddSwitch(u8),
-    /// At the tier (`ultra`: 3), the switch was written.
-    Wrote { ultra: bool, mode: u8 },
-    /// At the tier, nothing needed writing.
-    Kept { ultra: bool },
+    /// For the size traced at (`full`: the screen's), the switch was written.
+    Wrote { full: bool, mode: u8 },
+    /// For the size traced at, nothing needed writing.
+    Kept { full: bool },
 }
 
-/// One frame's step, on the image at `base`: at Ultra the switch is put to 0 (from 1), below it the
-/// layer's own 0 is taken back to 1, and the dispatch split follows the tier. One-byte and aligned
+/// One frame's step, on the image at `base`: at Ultra, and at every tier if `every_tier` is traced
+/// at the screen's size, the switch is put to 0 (from 1); else the layer's own 0 is taken back to
+/// 1. The dispatch split follows. One-byte and aligned
 /// four-byte atomic accesses.
 ///
 /// # Safety
 /// `base` is the mapped image `t` was verified for.
-unsafe fn sync_with(base: usize, t: &Q3Guard, state: &mut State) -> Synced {
+unsafe fn sync_with(base: usize, t: &Q3Guard, every_tier: bool, state: &mut State) -> Synced {
     // SAFETY: verified, 4-byte aligned address of the image's data.
     let tier = unsafe { AtomicI32::from_ptr((base + t.active_gi_tier) as *mut i32) }
         .load(Ordering::Relaxed);
@@ -261,26 +278,26 @@ unsafe fn sync_with(base: usize, t: &Q3Guard, state: &mut State) -> Synced {
     // SAFETY: a byte of the image's data.
     let mode = unsafe { AtomicU8::from_ptr((base + t.upscale_mode) as *mut u8) };
     let now = mode.load(Ordering::Relaxed);
-    let ultra = tier == 3;
-    larp_gpu::set_q3_indirect_split(ultra);
+    let full = tier == 3 || every_tier;
+    larp_gpu::set_q3_indirect_split(full);
     if now > 1 {
         return Synced::OddSwitch(now);
     }
-    if ultra {
+    if full {
         state.forced = true;
         if now != 0 {
             mode.store(0, Ordering::Relaxed);
-            return Synced::Wrote { ultra, mode: 0 };
+            return Synced::Wrote { full, mode: 0 };
         }
     } else if state.forced {
         // The title writes the switch each tick; this only covers the ticks until it does.
         state.forced = false;
         if now == 0 {
             mode.store(1, Ordering::Relaxed);
-            return Synced::Wrote { ultra, mode: 1 };
+            return Synced::Wrote { full, mode: 1 };
         }
     }
-    Synced::Kept { ultra }
+    Synced::Kept { full }
 }
 
 /// At each frame (the entry of `sr_frame_update`): [`sync_with`] for the armed image. Never waits
@@ -296,12 +313,12 @@ pub fn on_frame_update() {
         Err(TryLockError::WouldBlock) => return,
     };
     // SAFETY: `armed` holds the verified image and its table.
-    let step = unsafe { sync_with(armed.base, armed.table, &mut state) };
+    let step = unsafe { sync_with(armed.base, armed.table, FULL_SIZE.load(Ordering::Relaxed), &mut state) };
     match step {
-        Synced::Wrote { ultra, mode } if state.logged != Some(ultra) => {
-            state.logged = Some(ultra);
+        Synced::Wrote { full, mode } if state.logged != Some(full) => {
+            state.logged = Some(full);
             tracing::info!(
-                ultra,
+                full,
                 upscale_mode = mode,
                 "Q3 guard: the SR upscale switch put to {mode} (0 = full-resolution direct path, 1 = half-resolution upscaler)"
             );
@@ -611,13 +628,13 @@ mod tests {
         let mut m = Image::stock();
         let mut st = State::default();
         // SAFETY: the buffer is the image.
-        let step = |m: &Image, st: &mut State| unsafe { sync_with(m.base(), &TABLE, st) };
+        let step = |m: &Image, st: &mut State| unsafe { sync_with(m.base(), &TABLE, false, st) };
         // Below Ultra with a switch the layer never wrote: no writes, whatever its value.
         for tier in 0..=2i32 {
             for mode in [0u8, 1] {
                 m.put(TABLE.active_gi_tier, tier);
                 m.put(TABLE.upscale_mode, mode);
-                assert_eq!(step(&m, &mut st), Synced::Kept { ultra: false });
+                assert_eq!(step(&m, &mut st), Synced::Kept { full: false });
                 assert_eq!(m.get::<u8>(TABLE.upscale_mode), mode);
                 assert!(!larp_gpu::q3_indirect_split());
             }
@@ -628,19 +645,19 @@ mod tests {
         assert_eq!(
             step(&m, &mut st),
             Synced::Wrote {
-                ultra: true,
+                full: true,
                 mode: 0
             }
         );
         assert_eq!(m.get::<u8>(TABLE.upscale_mode), 0);
         assert!(larp_gpu::q3_indirect_split());
-        assert_eq!(step(&m, &mut st), Synced::Kept { ultra: true });
+        assert_eq!(step(&m, &mut st), Synced::Kept { full: true });
         // The title's tick writes 1 again: put back at the next frame.
         m.put(TABLE.upscale_mode, 1u8);
         assert_eq!(
             step(&m, &mut st),
             Synced::Wrote {
-                ultra: true,
+                full: true,
                 mode: 0
             }
         );
@@ -649,13 +666,13 @@ mod tests {
         assert_eq!(
             step(&m, &mut st),
             Synced::Wrote {
-                ultra: false,
+                full: false,
                 mode: 1
             }
         );
         assert!(!larp_gpu::q3_indirect_split());
         m.put(TABLE.upscale_mode, 0u8); // the title's own 0 now: not ours
-        assert_eq!(step(&m, &mut st), Synced::Kept { ultra: false });
+        assert_eq!(step(&m, &mut st), Synced::Kept { full: false });
         assert_eq!(m.get::<u8>(TABLE.upscale_mode), 0);
         // An odd tier or switch changes nothing (in this test, as the dispatch split is global).
         let mut m = Image::stock();
@@ -669,6 +686,19 @@ mod tests {
         m.put(TABLE.upscale_mode, 7u8);
         assert_eq!(step(&m, &mut st), Synced::OddSwitch(7));
         assert_eq!(m.get::<u8>(TABLE.upscale_mode), 7);
+        // Every tier traced at the screen's size: each is treated as Ultra.
+        let mut m = Image::stock();
+        let mut st = State::default();
+        for tier in 0..=3i32 {
+            m.put(TABLE.active_gi_tier, tier);
+            m.put(TABLE.upscale_mode, 1u8);
+            // SAFETY: the buffer is the image.
+            let mut step = || unsafe { sync_with(m.base(), &TABLE, true, &mut st) };
+            assert_eq!(step(), Synced::Wrote { full: true, mode: 0 }, "tier {tier}");
+            assert_eq!(step(), Synced::Kept { full: true });
+            assert_eq!(m.get::<u8>(TABLE.upscale_mode), 0);
+            assert!(larp_gpu::q3_indirect_split());
+        }
         larp_gpu::set_q3_indirect_split(false);
     }
 

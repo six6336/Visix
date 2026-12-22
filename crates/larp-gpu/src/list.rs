@@ -635,6 +635,23 @@ pub(crate) fn cut_list(this: This) -> bool {
 /// the order those run in.
 pub(crate) type Parts = Vec<(Vec<ValueWait>, Vec<Detached>, Vec<usize>)>;
 
+// Linear lookup wins for small wait-cut batches; index only large ones.
+// The indexed lookup pays for a hash table allocation and hashing each probe.
+// The synthetic submission benchmark shows linear lookup is faster through
+// 128 lists, while indexed lookup wins from 192 lists onward.
+const SEEN_INDEX_THRESHOLD: usize = 192;
+
+fn seen_index<T>(
+    seen: &[(This, T)],
+    by_list: Option<&std::collections::HashMap<This, usize>>,
+    this: This,
+) -> Option<usize> {
+    match by_list {
+        Some(by_list) => by_list.get(&this).copied(),
+        None => seen.iter().position(|(t, _)| *t == this),
+    }
+}
+
 /// Takes the host sides of the submitted `lists`, part by part ([`cut`]),
 /// and leaves each list a closed host list for its next reset, as
 /// [`detach`] does. What comes back is in the order the queue runs it: a
@@ -650,11 +667,14 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
     // The lists taken: where its host lists are (entry, places), or none
     // for a list with a wait.
     let mut seen: Vec<(This, Option<(usize, Vec<usize>)>)> = Vec::new();
+    let mut seen_by_list = (lists.len() >= SEEN_INDEX_THRESHOLD)
+        .then(|| std::collections::HashMap::with_capacity(lists.len()));
     for &this in lists {
         if this.is_null() {
             continue;
         }
-        if let Some((_, at)) = seen.iter().find(|(t, _)| *t == this) {
+        if let Some(index) = seen_index(&seen, seen_by_list.as_ref(), this) {
+            let (_, at) = &seen[index];
             match at {
                 Some((entry, places)) if entry + 1 == parts.len() => parts[*entry].2.extend_from_slice(places),
                 _ => {
@@ -719,6 +739,9 @@ pub(crate) fn detach_parts(lists: &[This]) -> Parts {
             places.push(place);
         }
         seen.push((this, single.then(|| (parts.len() - 1, places))));
+        if let Some(by_list) = &mut seen_by_list {
+            by_list.insert(this, seen.len() - 1);
+        }
     }
     // (The first entry is empty if the first list begins with a wait.)
     parts.retain(|(_, taken, _)| !taken.is_empty());
@@ -948,6 +971,10 @@ extern "system" fn list_query(this: This, iid: *const Iid, out: *mut This) -> HR
 }
 extern "system" fn list_release(this: This) -> u32 {
     object::release_boxed::<List>(this)
+}
+/// Whether `this`, a list of ours, was made for the title's graphics queue.
+pub(crate) fn graphics(this: This) -> bool {
+    list_type(this) == 0
 }
 extern "system" fn list_type(this: This) -> u32 {
     // SAFETY: `this` is one of our lists.
@@ -2554,6 +2581,8 @@ extern "system" fn execute_indirect(
             ran = s.execute_indirect(list, (kind, stride, max), address, counter);
             if kind != DISPATCH {
                 s.queried(list, ran);
+            } else if ran {
+                s.keep_rr_water(list, graphics(this));
             }
         });
     } else {
