@@ -88,6 +88,9 @@ pub enum Target {
     /// The anisotropic level of the title's surface texture samplers (`larp_gpu::aniso`): 0 the
     /// title's own, else 2 to 16.
     TextureFiltering,
+    /// Ray-traced reflections traced on the full grid at every quality level (`apps/larp`
+    /// `full_reflections`): 0 the title's own, 1 full.
+    FullReflections,
     /// Whether the swap chain presents from a queue of its own (`larp_gpu::host::present_queue_wanted`).
     PresentQueue,
     /// DLSS Ray Reconstruction in place of DLSS (`larp-gpu` `rr`).
@@ -130,6 +133,7 @@ impl Target {
             Target::WeatherFix => Some("off"),
             Target::ScreenEffect(_) => Some("on"),
             Target::TextureFiltering => Some("off"),
+            Target::FullReflections => Some("off"),
             Target::PresentQueue => Some("on"),
             Target::RayReconstruction => Some("off"),
             Target::ReflectionClarity => Some("off"),
@@ -160,6 +164,7 @@ impl Target {
             | Target::WeatherFix
             | Target::ScreenEffect(_)
             | Target::TextureFiltering
+            | Target::FullReflections
             | Target::PresentQueue
             | Target::RayReconstruction
             | Target::ReflectionClarity
@@ -581,6 +586,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("2x", 2.0), c("4x", 4.0), c("8x", 8.0), c("16x", 16.0)],
         when: When::Start("textures take their filtering as the game loads them"),
         env: Some("LARP_TEXTURE_FILTERING"),
+    },
+    Setting {
+        key: "full_reflections",
+        page: Page::Picture,
+        label: "Full-detail reflections",
+        about: "Ray-traced reflections are traced for every pixel at every quality level, as the title does only at its highest. Sharper reflections in glass, water and paint; costs the card a good deal. Takes effect at the next start.",
+        target: Target::FullReflections,
+        choices: SWITCH,
+        when: When::Start("the title's quality table is changed before it starts"),
+        env: Some("LARP_FULL_REFLECTIONS"),
     },
     Setting {
         key: "present_queue",

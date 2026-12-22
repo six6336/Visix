@@ -145,3 +145,20 @@ The notes below are that contribution's own, kept as written.
   missing (eeaa45fe); holes in the texture heaps not counted as free on cards under 16 GB (5b2118a4); DLSS's jitter count
   rounded up (4896cdb9).
 - The way they sit in this source (the thin recorder's copy with its rows, the masks' part apart from Ray Reconstruction) is ours.
+
+## Kept textures, small processor savings, reflections and water (22 December 2026)
+
+- `LARP_KEPT_AGAIN` (`crates/larp-gpu/src/keptagain.rs`): dilih/larp-dilih #61 (GPL-3.0-or-later).
+- `LARP_KEPT_RAM_MB` (`crates/larp-gpu/src/mips/ram.rs`): JonathanMXO/Vespera 1.2.1 (GPL-3.0-or-later). Its counterpart for
+  geometry is not here: this source reaches streamed geometry through standing views that never ask for a parked piece again.
+- Small processor savings from **LarpCity** (larpcity/larp, vanya890, GPL-3.0): c3208d14, b8703711 with 34c4de4d, ec54dc1e,
+  a14db0e1, 9a19ae4c, 49a3c743, a215cb74, 582ab3f6, 44045d79, 8fa73d35, 549ef71a, eb62e889 whole; 5e081e50 and d1f425d1 in
+  part. In `draw.rs` the check that a write changes the constants, and in `rt.rs` the refit notes, are this source's own.
+- `full_reflections` (`apps/larp/src/full_reflections.rs`) and the reflections' two tile lists (`reflection_tiles`,
+  `apps/larp/src/hooks.rs`): **Vodka** 0.9.0 (skuzadev, GPL-3.0-or-later), f00685b for the second, with @HabibX34 and
+  @man4red; the quality table's switches were found by Beer, by way of larp-more-better and @freyandere.
+- `LARP_RR_WATER` (`crates/larp-gpu/src/rr/water.rs`, `rr/convert.rs`): Vodka 0.9.0 (a7faaf5, f00685b), after
+  larp-more-better's water guide. How a list is told to be a graphics list is ours: both host queues here are direct ones.
+
+- A mirror's filter weights handed to the part of the split lighting that resolves it (`apps/larp/src/subrender.rs`):
+  **Vodka** (skuzadev, GPL-3.0-or-later), 7fc1ea0, its #3543 by @CHampppppppp.

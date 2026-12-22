@@ -269,6 +269,8 @@
         "setting.exposure.label": "Belichtung (EV)",
         "setting.first_person.about": "Sicht aus den Augen der Figur, zu Fuß und im Fahrzeug (im Spiel vorhanden, aber ohne Taste). F7 schaltet sie ebenfalls um. Nur Spielversion 1.0.2.1.",
         "setting.first_person.label": "Ego-Perspektive",
+        "setting.full_reflections.about": "Raytracing-Spiegelungen werden auf jeder Qualitätsstufe für jeden Pixel berechnet, wie es das Spiel nur auf der höchsten tut. Schärfere Spiegelungen in Glas, Wasser und Lack; kostet deutlich Grafikleistung. Wirkt beim nächsten Start.",
+        "setting.full_reflections.label": "Spiegelungen in voller Auflösung",
         "setting.heat_haze.about": "Aus: kein Flimmern über heißem Boden; Himmel und Luft bleiben gleich. Gilt ab dem nächsten Start.",
         "setting.heat_haze.label": "Hitzeflimmern",
         "setting.present_queue.about": "Das Bild wird aus einer eigenen Warteschlange gezeigt, damit die Bildgenerierung die Hauptwarteschlange nicht bei jedem Present aufhält: Das nächste Bild beginnt früher. Aus zeigt es wie bisher aus der Hauptwarteschlange. Wirkt beim nächsten Start.",

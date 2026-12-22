@@ -238,6 +238,8 @@ use windows::Win32::Graphics::Direct3D12::*;
 use crate::descriptor::View;
 use crate::texevents::{Hosted, Shape};
 
+mod ram;
+
 /// The bit every handle has set and no address has.
 pub const HANDLE: u64 = 1 << 62;
 
@@ -371,6 +373,10 @@ struct Change {
     /// the texture's hashes.
     found: bool,
     found_hashes: Option<Arc<Hashes>>,
+    /// Its texture is new and copied from one parked in the PC's memory
+    /// (`ram`; `found` too: it reads nothing): it holds every level from
+    /// `first` once that copy has run.
+    restored: bool,
     /// With [`kept_check`]: the hashes of the pieces its reads brought.
     hashes: Hashes,
 }
@@ -660,6 +666,17 @@ pub(crate) enum Op {
     /// this go ahead of the submission whose drain has it, and the slots
     /// showing the handle are made again after them.
     Shows { handle: u64, hosted: Arc<Hosted> },
+    /// A kept texture the card's budget dropped, copied into a slab of the
+    /// PC's memory (`ram`): per subresource of `from`, its footprint in
+    /// `buffer`; `recorded` takes the number of the submission that records it.
+    Park {
+        from: Arc<Hosted>,
+        buffer: ID3D12Resource,
+        copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)>,
+        recorded: ram::Recorded,
+    },
+    /// A parked texture back from its slab into a change's new one (`ram`).
+    Restore { into: Arc<Hosted>, buffer: ID3D12Resource, copies: Vec<(u32, D3D12_PLACED_SUBRESOURCE_FOOTPRINT)> },
 }
 // SAFETY: D3D12 resources are free-threaded.
 unsafe impl Send for Op {}
@@ -708,6 +725,17 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         Some((hosted, hashes)) => (Some(hosted), true, hashes),
         None => (shape.as_deref().and_then(Hosted::for_handle), false, None),
     };
+    // Not on the card: parked in the PC's memory, the new texture is copied
+    // from there ahead of the change's exchange.
+    let restore = match (found, name, &hosted) {
+        (false, Some(name), Some(hosted)) => store.ram.take(name, &r.key, hosted),
+        _ => None,
+    };
+    let restored = restore.is_some();
+    let found = found || restored;
+    if restored {
+        queue(restore);
+    }
     if shape.is_none() {
         premise(PLACE, || {
             format!(
@@ -732,6 +760,7 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
         name,
         found,
         found_hashes,
+        restored,
         hashes: Hashes::new(),
     });
 }
@@ -765,10 +794,19 @@ pub fn hand_out(range: &Range) -> u64 {
         loaded: None,
     };
     let mips = levels_of(&record);
-    with_mips(|m| {
+    let (handle, restored) = with_mips(|m| {
         open_change(&mut m.store, &mut record, range.first, (range.first, mips.max(range.first)));
-        insert(m, record)
-    })
+        let restored = restoring(&record);
+        (insert(m, record), restored)
+    });
+    ram::make_ahead(restored);
+    handle
+}
+
+/// The texture of the change just opened, if it is copied back from the PC's
+/// memory: made ahead of the drain that copies into it ([`ram::make_ahead`]).
+fn restoring(r: &Record) -> Option<Arc<Hosted>> {
+    r.changes.back().filter(|c| c.restored).and_then(|c| c.hosted.clone())
 }
 
 /// `record` under a handle of its own: [`HANDLE`] (no record's) when every
@@ -818,16 +856,19 @@ fn free(m: &mut Mips, handle: u64) {
 /// opened while an earlier one of the handle still waits for its reads: they
 /// complete in the order they were opened.
 pub fn set_levels(handle: u64, first: u32) {
-    with_mips(|m| {
+    let restored = with_mips(|m| {
         if let Err(kind) = mip_record(m, handle).map(|_| ()) {
-            return premise(kind, || format!("set_levels({handle:#x}, {first})"));
+            premise(kind, || format!("set_levels({handle:#x}, {first})"));
+            return None;
         }
-        let Ok(r) = record_in(&mut m.slots, handle) else { return };
+        let r = record_in(&mut m.slots, handle).ok()?;
         let before = r.target;
         add(if first < before { GROWN } else { SHRUNK }, 1);
         let new = level_delta(r, first);
         open_change(&mut m.store, r, first, new);
+        restoring(r)
     });
+    ram::make_ahead(restored);
 }
 
 /// The levels a change to the levels from `first` on brings: those the last
@@ -1143,11 +1184,20 @@ pub fn destination(at: usize, len: usize) -> Destination {
 /// start to end), joined with those it meets or touches: the bytes it adds
 /// to those covered, and whether it meets bytes already landed.
 fn cover(landed: &mut BTreeMap<usize, usize>, from: usize, to: usize) -> (usize, bool) {
-    let joined: Vec<(usize, usize)> =
-        landed.range(..=to).rev().take_while(|&(_, &end)| end >= from).map(|(&s, &e)| (s, e)).collect();
+    // If even the rightmost candidate ends before the new range,
+    // no interval touches it and there is nothing to extract.
+    if landed.range(..=to).next_back().is_none_or(|(_, &end)| end < from) {
+        landed.insert(from, to);
+        return (to - from, false);
+    }
+    // Only the immediate predecessor can reach the left boundary.
+    let first = landed
+        .range(..from)
+        .next_back()
+        .filter(|&(_, &e)| e >= from)
+        .map_or(from, |(&s, _)| s);
     let (mut start, mut end, mut before, mut twice) = (from, to, 0, false);
-    for (s, e) in joined {
-        landed.remove(&s);
+    for (s, e) in landed.extract_if(first..=to, |_, _| true) {
         twice |= s < to && e > from;
         before += e - s;
         start = start.min(s);
@@ -1155,6 +1205,19 @@ fn cover(landed: &mut BTreeMap<usize, usize>, from: usize, to: usize) -> (usize,
     }
     landed.insert(start, end);
     (end - start - before, twice)
+}
+
+#[test]
+fn cover_inserts_sparse_ranges_and_merges_exact_touch() {
+    let mut landed = BTreeMap::from([(0, 4), (16, 20)]);
+    assert_eq!(cover(&mut landed, 8, 12), (4, false));
+    assert_eq!(landed, BTreeMap::from([(0, 4), (8, 12), (16, 20)]));
+    assert_eq!(cover(&mut landed, 4, 8), (4, false));
+    assert_eq!(landed, BTreeMap::from([(0, 12), (16, 20)]));
+    assert_eq!(cover(&mut landed, 11, 17), (4, true));
+    assert_eq!(landed, BTreeMap::from([(0, 20)]));
+    assert_eq!(cover(&mut landed, 20, 24), (4, false));
+    assert_eq!(landed, BTreeMap::from([(0, 24)]));
 }
 
 /// A storage request into `into` ended, `ok` or failed (`larp_hle`
@@ -1623,6 +1686,18 @@ fn advance(store: &mut Store, handle: u64, r: &mut Record) {
 /// no copy (module comment, "Kept textures": the order).
 fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     let (Some(shape), Some(hosted)) = (c.shape, c.hosted) else { return };
+    if c.restored {
+        // Every level from its first, copied from the PC's memory: shown,
+        // and the store's as a texture read whole.
+        exchange(handle, r.key, c.first, shape.clone(), hosted.clone(), Vec::new());
+        let indexed = c.name.filter(|&name| store.enter(name, r.key, &hosted, None));
+        if let (Some(old_name), Some((_, _, old))) = (r.shown_name, &r.shown) {
+            store.release(old_name, old);
+        }
+        r.shown = Some((c.first, shape, hosted));
+        (r.shown_name, r.shown_whole, r.shown_hashes) = (indexed, true, None);
+        return;
+    }
     if c.found {
         let Some(name) = c.name else { return };
         // The texture it shows already: the change's hold is let go.
@@ -1804,6 +1879,18 @@ struct Store {
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
+    /// `LARP_KEPT_AGAIN=1` (`crate::keptagain`): the names dropped lately and
+    /// the protected ones, and this frame's passes over (the frame, how many).
+    again: crate::keptagain::Guard,
+    passes: (u64, usize),
+    /// Kept textures dropped, parked in the PC's memory.
+    ram: ram::Ram,
+}
+
+impl Name {
+    fn guard_key(self) -> crate::keptagain::Key {
+        (self.path, self.index, self.first)
+    }
 }
 
 impl Store {
@@ -1813,6 +1900,10 @@ impl Store {
     fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(Arc<Hosted>, Option<Arc<Hashes>>)> {
         let Some(s) = self.by_name.get_mut(&name) else {
             add(NOT_FOUND, 1);
+            if crate::keptagain::on() {
+                let limit = crate::keptagain::limit(self.kept.len());
+                self.again.asked(name.guard_key(), crate::keptagain::now_ms(), limit);
+            }
             return None;
         };
         if s.key != *key {
@@ -1835,6 +1926,9 @@ impl Store {
             add(FROM_SHOWN, 1);
         }
         s.users += 1;
+        if crate::keptagain::on() {
+            self.again.found(name.guard_key(), crate::keptagain::now_ms());
+        }
         Some((s.hosted.clone(), s.hashes.clone()))
     }
 
@@ -1894,6 +1988,9 @@ impl Store {
             return;
         }
         self.looked = Some(frame);
+        if crate::keptagain::on() {
+            crate::keptagain::HOLDING.store(self.again.holding() as u64, Relaxed);
+        }
         let finished = crate::host::finished();
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let Some(f) = crate::cardmem::figures() else {
@@ -1944,16 +2041,50 @@ impl Store {
     }
 
     /// The least recently kept texture leaves the store (counted): its
-    /// bytes, none with nothing kept.
+    /// bytes, none with nothing kept. With `LARP_KEPT_AGAIN=1` a protected
+    /// one is passed over ([`Store::pass_over`]).
     fn drop_oldest(&mut self, frame: u64) -> Option<u64> {
-        let (_, name) = self.kept.pop_first()?;
-        self.take_named(frame, name).map(|s| s.bytes)
+        loop {
+            let (_, name) = self.kept.pop_first()?;
+            if !crate::keptagain::on() || !self.pass_over(name, frame, crate::keptagain::now_ms()) {
+                return self.take_named(frame, name).map(|s| s.bytes);
+            }
+        }
+    }
+
+    /// Whether the texture `name`, just taken from the kept side to be dropped
+    /// in `frame`, is protected (`crate::keptagain`): it is then kept again as
+    /// if just kept, at the newest end. At most one pass over per kept texture
+    /// a frame, so a store of protected textures still drops what the budget
+    /// asks.
+    fn pass_over(&mut self, name: Name, frame: u64, now: u64) -> bool {
+        if self.passes.0 != frame {
+            self.passes = (frame, 0);
+        }
+        if self.passes.1 >= self.kept.len() {
+            return false;
+        }
+        let Some(s) = self.by_name.get_mut(&name) else { return false };
+        if !self.again.pass_over(name.guard_key(), s.bytes, now) {
+            return false;
+        }
+        self.passes.1 += 1;
+        self.tick += 1;
+        s.since = self.tick;
+        self.kept.insert(self.tick, name);
+        true
     }
 
     fn take_named(&mut self, frame: u64, name: Name) -> Option<Stored> {
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going.push_back((crate::host::started(), frame, s.bytes));
+        if let Some(park) = self.ram.park(name, s.key, &s.hosted, frame) {
+            queue([park]);
+        }
+        if crate::keptagain::on() {
+            self.again.dropped(name.guard_key(), crate::keptagain::now_ms());
+        }
         add(DROPPED, 1);
         add(DROPPED_BYTES, s.bytes);
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED, 1);
@@ -3554,6 +3685,8 @@ pub(crate) fn remade(n: u64) {
 /// premises found wrong since the start, when one of the counts moved since
 /// the line last said them.
 pub(crate) fn line(frames: f64) {
+    crate::keptagain::second();
+    ram::line();
     #[cfg(feature = "diagnostics")]
     {
         let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);

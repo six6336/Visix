@@ -441,11 +441,18 @@ impl Order {
     /// stamp is already below every live list's serial.
     fn retire_batch(&mut self, ended: impl IntoIterator<Item = Ended>) -> Vec<Ended> {
         let stamp = self.serial;
-        for ended in ended {
+        let ended = ended.into_iter().inspect(|ended| {
             count(match ended {
                 Ended::Kept(_) => N::EndedViews,
                 Ended::Set(_) => N::EndedSets,
             });
+        });
+        // Nothing can hold this batch back or precede it. Collecting directly
+        // also lets a sweep hand its Vec through without copying the views.
+        if self.live.is_empty() && self.ended.is_empty() && stamp < u64::MAX {
+            return ended.collect();
+        }
+        for ended in ended {
             self.ended.push_back((stamp, ended));
         }
         self.ready()
@@ -455,13 +462,19 @@ impl Order {
     /// live list's serial (no list that could have found it is live).
     fn ready(&mut self) -> Vec<Ended> {
         let oldest = self.live.first().copied().unwrap_or(u64::MAX);
-        let mut ready = Vec::new();
-        while self.ended.front().is_some_and(|(stamp, _)| *stamp < oldest) {
-            if let Some((_, ended)) = self.ended.pop_front() {
-                ready.push(ended);
-            }
+        if self.ended.front().is_none_or(|(stamp, _)| *stamp >= oldest) {
+            return Vec::new();
         }
-        ready
+        // Stamps are ordered. Drain an exact-sized prefix so even a whole
+        // sweep needs only one allocation while ORDER is held.
+        let n = if self.ended.back().is_some_and(|(stamp, _)| *stamp < oldest) {
+            self.ended.len()
+        } else if self.ended.get(1).is_some_and(|(stamp, _)| *stamp >= oldest) {
+            1
+        } else {
+            self.ended.partition_point(|(stamp, _)| *stamp < oldest)
+        };
+        self.ended.drain(..n).map(|(_, ended)| ended).collect()
     }
 }
 
@@ -1061,9 +1074,8 @@ fn named(key: u64, place: u64) -> Option<(u32, u32)> {
 pub(crate) fn left(start: u64, end: u64) {
     let mut named = NAMED.lock().unwrap_or_else(|e| e.into_inner());
     let Some(named) = named.as_mut() else { return };
-    let places: Vec<u64> = named.by_place.range(start..end).map(|(place, _)| *place).collect();
-    for place in places {
-        for (i, key) in named.by_place.remove(&place).unwrap_or_default() {
+    for (_, records) in named.by_place.extract_if(start..end, |_, _| true) {
+        for (i, key) in records {
             named.by_record.remove(&key);
             if let Some(e) = PLACED_TABLE.made(i) {
                 // The generation first: a making that stores its view after
@@ -2674,4 +2686,27 @@ pub(crate) fn line(frames: f64) {
         per(N::EndedSets.into()),
     );
     ways::line(frames);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_ended_waits_for_every_list_that_was_live() {
+        let mut order = Order { serial: 1, live: BTreeSet::new(), ended: VecDeque::new() };
+        let sets = |n: usize| (0..n).map(|_| Ended::Set(SetInner::default())).collect::<Vec<_>>();
+        assert_eq!(order.retire_batch(sets(1)).len(), 1, "no list is live");
+        order.live.insert(1);
+        assert!(order.retire_batch(sets(3)).is_empty());
+        order.serial = 2;
+        order.live.insert(2);
+        assert!(order.retire_batch(sets(1)).is_empty());
+        order.live.remove(&1);
+        assert_eq!(order.ready().len(), 3, "the one stamped 2 waits for list 2");
+        assert!(order.ready().is_empty());
+        order.live.remove(&2);
+        assert_eq!(order.retire_batch(sets(2)).len(), 3, "what waited goes with them");
+        assert!(order.ended.is_empty());
+    }
 }

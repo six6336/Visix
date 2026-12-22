@@ -71,6 +71,7 @@ section	look.section.detail
 picture	taa	setting.taa.label	setting.taa.about	look.default.title_name	reset		0=0|1=1|2=2
 picture	texture_detail	setting.texture_detail.label	setting.texture_detail.about	look.default.layer_name	now	LARP_TEXTURE_DETAIL	full=menu.choice.full|1 level down=menu.choice.1_level_down|2 levels down=menu.choice.2_levels_down
 picture	reflection_clarity	setting.reflection_clarity.label	setting.reflection_clarity.about	look.default.layer_name	now	LARP_RT_CLARITY	off=menu.choice.off|crisp=crisp|raw=raw|auto=menu.choice.auto
+picture	full_reflections	setting.full_reflections.label	setting.full_reflections.about	look.default.layer_name	start	LARP_FULL_REFLECTIONS	off=menu.choice.off|on=menu.choice.on
 menu	graphics_preset	look.start.graphics_preset.label	look.start.graphics_preset.about	=performance	start		performance=menu.choice.performance|restore=look.preset.performance.restore
 tab	look.tab.frames
 section	look.section.generation

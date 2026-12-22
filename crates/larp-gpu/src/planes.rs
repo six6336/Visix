@@ -151,6 +151,48 @@ fn pass(device: &ID3D12Device) -> Option<&'static Pass> {
     .as_ref()
 }
 
+/// Return the cached value, retrying initialization after an error.
+fn cached_try_init<'a, T, E>(
+    cache: &'a OnceLock<T>,
+    init_lock: &Mutex<()>,
+    init: impl FnOnce() -> Result<T, E>,
+) -> Result<&'a T, E> {
+    if let Some(value) = cache.get() {
+        return Ok(value);
+    }
+    let _guard = init_lock.lock().unwrap_or_else(|error| error.into_inner());
+    if let Some(value) = cache.get() {
+        return Ok(value);
+    }
+    let value = init()?;
+    let _ = cache.set(value);
+    Ok(cache.get().expect("successful initializer sets the cache"))
+}
+
+/// The bytecode does not depend on the target format or blend state. Compile
+/// each entry point once and borrow the same bytes for every plane PSO.
+fn shader_bytecode() -> windows::core::Result<&'static (Vec<u8>, Vec<u8>)> {
+    static BYTECODE: OnceLock<(Vec<u8>, Vec<u8>)> = OnceLock::new();
+    static BYTECODE_INIT: Mutex<()> = Mutex::new(());
+
+    cached_try_init(&BYTECODE, &BYTECODE_INIT, || {
+        let vertex = crate::host::compile(
+            SOURCE,
+            windows::core::s!("corner"),
+            windows::core::s!("vs_5_1"),
+        )
+        .map_err(|error| error.code())?;
+        let pixel = crate::host::compile(
+            SOURCE,
+            windows::core::s!("texel"),
+            windows::core::s!("ps_5_1"),
+        )
+        .map_err(|error| error.code())?;
+        Ok((vertex, pixel))
+    })
+    .map_err(|code| windows::core::Error::new(code, "plane shader bytecode compilation failed"))
+}
+
 impl Pass {
     fn new(device: &ID3D12Device) -> windows::core::Result<Pass> {
         let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
@@ -246,9 +288,7 @@ impl Pass {
     }
 
     fn make(&self, device: &ID3D12Device, format: DXGI_FORMAT, blend: bool) -> windows::core::Result<ID3D12PipelineState> {
-        use windows::core::s;
-        let vs = crate::host::compile(SOURCE, s!("corner"), s!("vs_5_1"))?;
-        let ps = crate::host::compile(SOURCE, s!("texel"), s!("ps_5_1"))?;
+        let (vs, ps) = shader_bytecode()?;
         let code = |bytes: &[u8]| D3D12_SHADER_BYTECODE { pShaderBytecode: bytes.as_ptr().cast(), BytecodeLength: bytes.len() };
         let mut blending = D3D12_BLEND_DESC::default();
         blending.RenderTarget[0] = D3D12_RENDER_TARGET_BLEND_DESC {

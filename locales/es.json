@@ -267,6 +267,8 @@
         "setting.exposure.label": "Exposición (EV)",
         "setting.first_person.about": "La vista desde los ojos del personaje, a pie y conduciendo (el título la tiene, pero ningún control la alcanza). F7 también la activa. Solo build 1.0.2.1.",
         "setting.first_person.label": "Vista en primera persona",
+        "setting.full_reflections.about": "Los reflejos con trazado de rayos se calculan para cada píxel en todos los niveles de calidad, como el juego solo hace en el más alto. Reflejos más nítidos en cristal, agua y pintura; cuesta bastante a la tarjeta. Se aplica en el siguiente inicio.",
+        "setting.full_reflections.label": "Reflejos a detalle completo",
         "setting.heat_haze.about": "Desactivado: sin distorsión sobre el suelo caliente; el cielo y el aire no cambian. Se aplica en el próximo inicio.",
         "setting.heat_haze.label": "Distorsión por calor",
         "setting.present_queue.about": "La imagen se muestra desde una cola propia, así la generación de fotogramas no retiene la cola principal en cada presentación: el siguiente fotograma empieza antes. Desactivado la muestra desde la cola principal, como antes. Se aplica en el siguiente inicio.",

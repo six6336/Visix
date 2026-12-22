@@ -269,6 +269,8 @@
         "setting.exposure.label": "Exposition (EV)",
         "setting.first_person.about": "Vue depuis les yeux du personnage, à pied et en conduisant (présente dans le jeu, sans commande pour l'activer). F7 la bascule aussi. Version du jeu 1.0.2.1 uniquement.",
         "setting.first_person.label": "Vue à la première personne",
+        "setting.full_reflections.about": "Les reflets en ray tracing sont calculés pour chaque pixel à tous les niveaux de qualité, ce que le jeu ne fait qu'au plus élevé. Reflets plus nets sur le verre, l'eau et la peinture ; coûte nettement plus à la carte. Prend effet au prochain démarrage.",
+        "setting.full_reflections.label": "Reflets en pleine résolution",
         "setting.heat_haze.about": "Désactivé : pas de distorsion au-dessus du sol chaud ; le ciel et l’air ne changent pas. Prend effet au prochain démarrage.",
         "setting.heat_haze.label": "Brume de chaleur",
         "setting.present_queue.about": "L'image est affichée depuis une file à elle, la génération d'images ne bloque donc pas la file principale à chaque présentation : l'image suivante commence plus tôt. Désactivé l'affiche depuis la file principale, comme avant. Prend effet au prochain démarrage.",

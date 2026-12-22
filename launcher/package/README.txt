@@ -45,11 +45,20 @@ If it is slow, try in this order
   - Graphics mode: Series S
   - Ray Reconstruction off in the F10 menu
 
+6 GB graphics card (for example RTX 3060 Laptop)
+  Visix was not tested on a 6 GB card. A suggested start:
+  - Graphics mode: Series S (the launcher picks it by itself on 6 GB)
+  - Resolution 1920x1080, image quality: Balanced. Performance if it is still slow.
+  - Frame generation off. If you get more than 40 frames without it, try 2x.
+  - Frame rate limit 30: steadier play.
+  - Keep Ray Reconstruction, Full-detail reflections and Ultra GI off.
+  - Close programs that use much memory, such as the browser, before playing.
+
 Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person who sent you the package for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-1.5.1.zip
+    In PowerShell:  Get-FileHash .\Visix-1.6.zip
 
 If something goes wrong
   Press "Make a problem report" in the launcher and send the larp-logs-....zip file in the logs

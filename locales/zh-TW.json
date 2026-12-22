@@ -268,6 +268,8 @@
         "setting.exposure.label": "曝光 (EV)",
         "setting.first_person.about": "以角色視角觀看，步行和駕駛時皆可（遊戲內建但沒有按鍵可開啟）。也可按 F7 切換。僅限遊戲版本 1.0.2.1。",
         "setting.first_person.label": "第一人稱視角",
+        "setting.full_reflections.about": "在所有畫質等級下都為每個像素計算光線追蹤反射，遊戲本身僅在最高等級這樣做。玻璃、水面與車漆的反射更清晰；會明顯佔用顯示卡效能。下次啟動生效。",
+        "setting.full_reflections.label": "全細節反射",
         "setting.heat_haze.about": "關閉：高溫地面上方沒有熱浪扭曲；天空和空氣保持不變。下次啟動時生效。",
         "setting.heat_haze.label": "熱浪扭曲",
         "setting.present_queue.about": "畫面從獨立佇列呈現，影格生成不會在每次呈現時佔住顯示卡主佇列：下一個影格更早開始。關閉則像以前一樣從主佇列呈現。下次啟動生效。",

@@ -2958,10 +2958,9 @@ fn release(start: u64, len: u64, why: usize) -> u64 {
                 }
             }
         }
-        let addresses: Vec<u64> = r.by_address.range(start..end).map(|(a, _)| *a).collect();
         let mut unbind = Vec::new();
-        for a in addresses {
-            for (handle, hosted) in r.by_address.remove(&a).unwrap_or_default() {
+        for (_, bindings) in r.by_address.extract_if(start..end, |_, _| true) {
+            for (handle, hosted) in bindings {
                 if let Some(shown) = r.by_handle.remove(&handle) {
                     r.lingering.insert(handle, (shown, hosted.clone()));
                 }

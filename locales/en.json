@@ -266,6 +266,8 @@
         "setting.exposure.label": "Exposure (EV)",
         "setting.first_person.about": "The view from the character's eyes, on foot and driving (the title has it, no control of its reaches it). F7 switches it too. Game build 1.0.2.1 only.",
         "setting.first_person.label": "First-person view",
+        "setting.full_reflections.about": "Ray-traced reflections are traced for every pixel at every quality level, as the game does only at its highest. Sharper reflections in glass, water and paint; costs the card a good deal. Takes effect at the next start.",
+        "setting.full_reflections.label": "Full-detail reflections",
         "setting.heat_haze.about": "Off: no shimmer over hot ground; the sky and the air stay as they are. Takes effect at the next start.",
         "setting.heat_haze.label": "Heat haze",
         "setting.present_queue.about": "The picture is shown from a queue of its own, so frame generation does not hold the card's main queue at each present: the next frame starts sooner. Off shows it from the main queue, as before. Takes effect at the next start.",

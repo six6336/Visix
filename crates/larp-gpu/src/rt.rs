@@ -1217,6 +1217,19 @@ fn gone(m: &mut BTreeMap<u64, Structure>, at: u64) -> Option<Structure> {
     old
 }
 
+/// Takes the structures mapped in `range` out, as [`gone`] does one.
+fn take_structures(m: &mut BTreeMap<u64, Structure>, range: std::ops::Range<u64>) -> Vec<(u64, Structure)> {
+    m.extract_if(range, |_, _| true)
+        .inspect(|(at, s)| {
+            refit_note(*at, None);
+            if !s.top {
+                mark_bottom_dirty(*at);
+                BOTTOMS.fetch_add(1, Ordering::Release);
+            }
+        })
+        .collect()
+}
+
 /// 4 MiB address buckets for incremental `Live` BLAS table assembly (`LARP_RT_LIVE_CHUNKED`).
 const LIVE_CHUNK_SHIFT: u32 = 22;
 
@@ -1830,8 +1843,7 @@ pub(crate) fn released(at: usize, len: usize) {
     let ended_here: Vec<(u64, Structure)> = {
         let mut m = map();
         let Some(m) = m.as_mut() else { return };
-        let names: Vec<u64> = m.range(from..to).map(|(&a, _)| a).collect();
-        names.into_iter().filter_map(|a| gone(m, a).map(|s| (a, s))).collect()
+        take_structures(m, from..to)
     };
     for (name, s) in ended_here {
         C[C_ENDED_WITH_MEMORY].fetch_add(1, Ordering::Relaxed);
@@ -2210,10 +2222,7 @@ pub(crate) fn freed(at: u64) -> bool {
     if let Some(block) = block {
         let ended_here: Vec<(u64, Structure)> = {
             let mut m = map();
-            m.as_mut().map_or_else(Vec::new, |m| {
-                let names: Vec<u64> = m.range(at..at + block.len).map(|(&a, _)| a).collect();
-                names.into_iter().filter_map(|a| gone(m, a).map(|s| (a, s))).collect()
-            })
+            m.as_mut().map_or_else(Vec::new, |m| take_structures(m, at..at + block.len))
         };
         for (name, s) in ended_here {
             ended(name, Some(s));
@@ -5238,8 +5247,7 @@ fn arrays() -> std::sync::MutexGuard<'static, BTreeMap<u64, Arc<Range>>> {
 fn arrays_end(at: u64, len: u64) {
     let ended: Vec<Arc<Range>> = {
         let mut a = arrays();
-        let names: Vec<u64> = a.range(at..at + len.max(1)).map(|(&n, _)| n).collect();
-        names.into_iter().filter_map(|n| a.remove(&n)).collect()
+        a.extract_if(at..at + len.max(1), |_, _| true).map(|(_, array)| array).collect()
     };
     drop(ended);
 }
