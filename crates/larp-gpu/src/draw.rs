@@ -958,6 +958,18 @@ impl Drop for State {
     }
 }
 
+/// `LARP_WINDOW_FENCE=0` leaves the distant windows to the title's barriers
+/// (`crate::barriers::Wait::WindowMask`).
+#[cold]
+fn window_fence_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var("LARP_WINDOW_FENCE").map_or(true, |v| v.trim() != "0");
+        tracing::info!(on, "distant windows: barrier before their indirect draws (LARP_WINDOW_FENCE)");
+        on
+    })
+}
+
 impl State {
     /// Flushes this list's local draw/dispatch tallies into the global atomic
     /// counters (`DRAWN` / `DISPATCHED`), called at list close, clear, and drop.
@@ -6389,10 +6401,26 @@ impl State {
         }
     }
 
+    /// The hair resolve names the two colour textures in its first table.
+    fn note_hair_tables(&self) {
+        if let Some(&Root::Table(first)) = self.compute.first() {
+            crate::hairtables::note_with(|| {
+                crate::hairtables::VIEWS_AT.map(|at| {
+                    let handle = first.checked_add(at)?;
+                    self.heap_of(handle)?;
+                    crate::descriptor::view(handle)
+                })
+            });
+        }
+    }
+
     /// What Ray Reconstruction (`crate::rr`) takes from a dispatch of the
     /// title's: the camera and the reflections' hit distance, by the
     /// shaders that read them.
     fn observe_rr_dispatch(&self, p: &HostPipeline) {
+        if p.hair_resolve {
+            self.note_hair_tables();
+        }
         if !crate::rr::ready() {
             return;
         }
@@ -8367,6 +8395,10 @@ impl State {
             .zip(split_n)
             .zip(host_signature(DISPATCH, crate::indirect::PART_BYTES as u32));
         let (clamped, at) = {
+            // The distant windows' culling dispatch wrote what this draw fetches and reads.
+            if p.window_mask && window_fence_enabled() {
+                crate::barriers::wait(list, crate::barriers::Wait::WindowMask);
+            }
             args.refresh(list, arguments, len, Ask::sized(Who::Indirect, len));
             if let Some((s, at)) = &counter {
                 s.refresh(list, *at, 4, Ask::sized(Who::Indirect, 4));

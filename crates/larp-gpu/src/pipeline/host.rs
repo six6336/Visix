@@ -620,10 +620,15 @@ pub(crate) struct HostPipeline {
     pub(crate) sample_mask: u32,
     /// Cached compute `USER_GROUP_BASE` `(root_param, dword_index)` for indirect
     /// dispatch, and `Some` when this compute shader requires indirect split clamping
-    /// (`!indirect::bounded`). Avoids `Shader::translated()` + linear scan on every
+    /// (`indirect::may_split`). Avoids `Shader::translated()` + linear scan on every
     /// `ExecuteIndirect`.
     pub(crate) group_base: Option<(u32, u32)>,
     pub(crate) indirect_split: Option<(u32, u32)>,
+    /// The hair resolve, whose table names the colour textures (`crate::hairtables`).
+    pub(crate) hair_resolve: bool,
+    /// Its indirect draws read what the distant windows' culling dispatch wrote
+    /// (`crate::barriers::Wait::WindowMask`).
+    pub(crate) window_mask: bool,
     /// True when consecutive binds with only `Root::Constants` changes can
     /// safely skip descriptor table / root view resolution.
     pub(crate) fast_bind_const_only: bool,
@@ -647,6 +652,13 @@ fn refuse(reason: &'static str, shaders: &[Arc<Shader>]) -> Option<HostPipeline>
         tracing::warn!(?shaders, "host pipeline: none for this pipeline, {reason}");
     }
     None
+}
+
+/// Whether `shaders` are the distant windows' emissive mask
+/// (`PS_DistantWindowEmissivesDeferred`): its indirect draws read arguments and
+/// instances the windows' culling dispatch wrote.
+fn distant_windows(shaders: &[Arc<Shader>]) -> bool {
+    shaders.iter().any(|s| s.stage == "pixel" && s.hash == "a09dcf112c9345a7")
 }
 
 impl HostPipeline {
@@ -1018,10 +1030,8 @@ impl HostPipeline {
                 Some((param, word.index))
             });
             let indirect_split = group_base.filter(|_| {
-                bound
-                    .first()
-                    .and_then(|stage| crate::indirect::bounded(stage.shader.hash.as_str()))
-                    .is_none()
+                // (With GI Ultra's: they are split or not as the tier is at the dispatch.)
+                bound.first().is_none_or(|stage| crate::indirect::may_split(stage.shader.hash.as_str()))
             });
             let fast_bind_const_only = bound.iter().all(|s| {
                 !s.plan.memory
@@ -1047,6 +1057,8 @@ impl HostPipeline {
                 sample_mask: u32::MAX,
                 group_base,
                 indirect_split,
+                hair_resolve: shaders.iter().any(|s| crate::hairtables::resolves(&s.hash)),
+                window_mask: false,
                 fast_bind_const_only,
                 quad_stage: false,
                 exposure_wait: shaders.iter().any(|s| s.hash == "214cae4f6e1ef745"),
@@ -1151,6 +1163,8 @@ impl HostPipeline {
                 sample_mask: g.sample_mask,
                 group_base: None,
                 indirect_split: None,
+                hair_resolve: false,
+                window_mask: distant_windows(shaders),
                 fast_bind_const_only,
                 quad_stage: quad_stage.is_some(),
                 exposure_wait: false,
@@ -1298,6 +1312,8 @@ impl HostPipeline {
             sample_mask: g.sample_mask,
             group_base: None,
             indirect_split: None,
+            hair_resolve: false,
+            window_mask: distant_windows(shaders),
             fast_bind_const_only,
             quad_stage: quad_stage.is_some(),
             exposure_wait: false,

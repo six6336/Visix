@@ -54,6 +54,9 @@ use windows::core::Interface;
 
 use crate::object::This;
 
+mod lease;
+mod mask;
+
 /// The title's upscaler is answered by DLSS or FSR where the host has one
 /// (checked when the title loads; with neither, the title keeps its own).
 /// `LARP_UPSCALER=off` (or `0`, its number) leaves the title's own, unhooked.
@@ -1418,13 +1421,24 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
         QUERY_PHASE_COUNT => {
             QUERIES[0].fetch_add(1, Relaxed);
             let render: u32 = read(desc, 0x10);
-            let display: u32 = read(desc, 0x14);
+            let output: u32 = read(desc, 0x14);
             let out: *mut i32 = read(desc, 0x18);
             if render == 0 || out.is_null() {
                 return FFX_PARAMETER;
             }
-            // As FSR: 8 times the ratio of pixel areas.
-            let count = (8.0f32 * (display as f32 / render as f32).powf(2.0)) as i32;
+            // DLSS's own context (NGX loads on NVIDIA cards alone); FSR and XeSS keep FSR's count.
+            // SAFETY: made by `create_context`, alive until the title destroys it.
+            let dlss = NGX.get().is_some() && !ctx.is_null() && unsafe {
+                let c = &*ctx.cast::<Context>();
+                c.fsr.is_none() && c.xess.is_none()
+            };
+            let count = phase_count(render, output, dlss);
+            if dlss {
+                static SAID: AtomicBool = AtomicBool::new(false);
+                if !SAID.swap(true, Relaxed) {
+                    tracing::info!(render, output, count, "DLSS: jitter phases rounded up to a whole count (said once)");
+                }
+            }
             // SAFETY: the title's out pointer.
             unsafe { out.write(count) };
             FFX_OK
@@ -1464,6 +1478,17 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
             FFX_UNKNOWN_DESCTYPE
         }
     }
+}
+
+/// The jitter cycle length for a render and a display width: 8 times the ratio of pixel areas, cut
+/// to a whole number as FSR counts it, or for DLSS (`round_up`) rounded up, as NVIDIA's DLSS guide
+/// asks (Balanced is 24 phases, not 23).
+fn phase_count(render: u32, display: u32, round_up: bool) -> i32 {
+    if !round_up {
+        return (8.0f32 * (display as f32 / render as f32).powf(2.0)) as i32;
+    }
+    let (render, display) = (u128::from(render), u128::from(display));
+    i32::try_from((8 * display * display).div_ceil(render * render)).unwrap_or(i32::MAX)
 }
 
 fn once_unknown(call: &str, kind: u64) {
@@ -1896,10 +1921,10 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
     let resource = |offset: usize| read::<usize>(desc, offset) as This;
     let (color, depth, vectors, exposure, out) =
         (resource(0x18), resource(0x48), resource(0x78), resource(0xA8), resource(0x138));
-    // The title's FSR reactive mask (fog, particles) and the state it names for it
-    // (after the Atlas Package's Loom, GPL-3.0-or-later). `LARP_DLSS_REACTIVE=0`: not passed.
-    let reactive = if reactive_on() { resource(0xD8) } else { std::ptr::null_mut() };
-    let reactive_state: u32 = read(desc, 0xD8 + 0x28);
+    // The title's optional masks (fog, glass, particles, lights), each with the state it names for
+    // it: reactive, then transparency and composition. Drawn since `apps/larp` `upscaler_masks`.
+    let stated = |at: usize| (resource(at), read::<u32>(desc, at + 0x28));
+    let masks = [stated(0xD8), stated(0x108)];
     let mut jitter: [f32; 2] = [read(desc, 0x168), read(desc, 0x16C)];
     // Sanitize non-finite inputs before DLSS evaluation so a single NaN/Inf
     // cannot poison temporal history (pink/white artifact blobs).
@@ -2088,11 +2113,15 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             dispatch,
             reset,
         };
+        // Ray Reconstruction keeps the reactive mask it makes from the picture
+        // (`crate::rr::convert`), as before the title drew its own.
         // Ray Reconstruction first, where it is on and has its guides; else
         // the frame is plain DLSS's, as without it.
+        let mut by_rr = false;
         let (result, reset) = if let Some(reset) =
-            reconstruct(ngx, ctx, list, state, title_color, reactive, reactive_state, &frame)
+            reconstruct(ngx, ctx, list, state, title_color, std::ptr::null_mut(), 0, &frame)
         {
+            by_rr = true;
             (NGX_SUCCESS, reset)
         } else {
         let wanted_render = [ctx.max_render[0].max(render[0]), ctx.max_render[1].max(render[1])];
@@ -2144,24 +2173,9 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             return;
         };
         crate::cardzones::own(list, "layer: upscaler (DLSS)");
-        // The reactive mask readable for the evaluation. After the early returns above,
-        // so a transition is never left behind.
-        let reactive_moved = (!reactive.is_null()
-            && crate::resource::host_side(reactive).is_some()
-            && reactive_state & crate::ffx::STATE_COMPUTE_READ == 0)
-            .then(|| {
-                let from = crate::fsr::legacy_state(reactive_state);
-                let to = crate::fsr::legacy_state(crate::ffx::STATE_COMPUTE_READ);
-                crate::barriers::title_transition(list, reactive as usize, u32::MAX, from, to);
-                (from, to)
-            });
-        let mask = input(list, reactive);
-        {
-            static GIVEN: AtomicBool = AtomicBool::new(false);
-            if mask.is_some() && !GIVEN.swap(true, Relaxed) {
-                tracing::info!("DLSS: the title's reactive mask is passed on (LARP_DLSS_REACTIVE=0 turns it off)");
-            }
-        }
+        // After the early returns above: the pass leaves the list to NGX. The title's masks are
+        // back in their states when it returns.
+        let bias = mask::prepare(list, masks, render);
         let map = Map { params: feature.params as *mut Params, layout: ngx.layout };
         crate::cardzones::own(list, CARD_UPSCALING);
         let (result, reset) = {
@@ -2182,7 +2196,7 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             map.set_resource(c"Depth", depth);
             map.set_resource(c"MotionVectors", vectors);
             map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
-            map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", mask.unwrap_or(std::ptr::null_mut()));
+            map.set_resource(c"DLSS.Input.Bias.Current.Color.Mask", bias);
             map.set_f32(c"Jitter.Offset.X", jitter[0]);
             map.set_f32(c"Jitter.Offset.Y", jitter[1]);
             map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
@@ -2199,10 +2213,6 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             feature.history.evaluated(dispatch, result);
             (result, reset)
         };
-        // The mask back to the title's state.
-        if let Some((from, to)) = reactive_moved {
-            crate::barriers::title_transition(list, reactive as usize, u32::MAX, to, from);
-        }
         // NGX left the list in a state of its own.
         state.after_foreign(list);
         // The list's run needs the feature: released only after it.
@@ -2216,7 +2226,29 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             EVALUATED.fetch_add(1, Relaxed);
             RESETS.fetch_add(u64::from(reset), Relaxed);
             code = FFX_OK;
-            crate::sharpen::record(list, state, out, ctx.flags & FFX_HDR != 0);
+            let hdr = ctx.flags & FFX_HDR != 0;
+            if by_rr {
+                // Not for ray reconstruction's picture; the stabiliser's
+                // history starts again behind it.
+                crate::stabilise::skipped();
+            } else {
+                crate::stabilise::record(
+                    list,
+                    state,
+                    &crate::stabilise::Frame {
+                        output: out,
+                        vectors,
+                        render,
+                        upscale,
+                        vectors_scale: scale.map(|s| if s == 0.0 { 1.0 } else { s }),
+                        vectors_at_output: ctx.flags & FFX_DISPLAY_RESOLUTION_MV != 0,
+                        vectors_jittered: ctx.flags & FFX_MV_JITTERED != 0,
+                        hdr,
+                        reset,
+                    },
+                );
+            }
+            crate::sharpen::record(list, state, out, hdr);
             // The frame's depth, motion vectors and camera, for the frame
             // generated at its present.
             crate::dlssfg::dispatched(
@@ -2254,6 +2286,24 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         }
     }
     code
+}
+
+#[cfg(test)]
+#[test]
+fn dlss_counts_whole_jitter_phases_as_nvidia_s_guide_does() {
+    // NVIDIA's DLSS guide: Quality 18, Balanced 24, Performance 32, Ultra Performance 72.
+    assert_eq!(phase_count(1707, 2560, true), 18);
+    assert_eq!(phase_count(1485, 2560, true), 24);
+    assert_eq!(phase_count(1280, 2560, true), 32);
+    assert_eq!(phase_count(1280, 3840, true), 72);
+    assert_eq!(phase_count(2560, 2560, true), 8);
+    // A ratio a hair over a whole count goes to the next one.
+    assert_eq!(phase_count(1478, 2560, true), 25);
+    assert_eq!(phase_count(1, u32::MAX, true), i32::MAX);
+    // Other upscalers keep FSR's count, cut to a whole number.
+    assert_eq!(phase_count(1707, 2560, false), 17);
+    assert_eq!(phase_count(1485, 2560, false), 23);
+    assert_eq!(phase_count(1280, 2560, false), 32);
 }
 
 #[cfg(test)]

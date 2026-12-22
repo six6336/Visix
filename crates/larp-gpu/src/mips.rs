@@ -167,7 +167,10 @@
 //! use does not fall at once, and dropping while it is above a limit
 //! emptied the store (in a driven run with a limit of 15 GB, 3.4 GB of kept
 //! textures went in six seconds with the use unchanged, and nothing was
-//! kept after). Looked
+//! kept after). On a card under 16 GB the holes do not count (only the
+//! bytes on their way out do, `counted_free`): there a store kept whole
+//! while the card stayed over its budget paged textures and stalled, which
+//! costs more than reading dropped ones again. Looked
 //! at once a frame, where a texture is kept or a submission is sent
 //! ([`submission`]); the bytes dropped count as free until their textures
 //! can have gone. Nothing a user holds is dropped. The title's pool count never holds a kept texture: the release
@@ -822,8 +825,63 @@ pub fn set_levels(handle: u64, first: u32) {
         let Ok(r) = record_in(&mut m.slots, handle) else { return };
         let before = r.target;
         add(if first < before { GROWN } else { SHRUNK }, 1);
-        open_change(&mut m.store, r, first, (first, before.max(first)));
+        let new = level_delta(r, first);
+        open_change(&mut m.store, r, first, new);
     });
+}
+
+/// The levels a change to the levels from `first` on brings: those the last
+/// change did not hold. A volume is only ever read whole, so where the texture
+/// shown may not hold the levels up to that change (a growth held back, or one
+/// still waiting), its read brings every level from `first` on.
+fn level_delta(r: &Record, first: u32) -> (u32, u32) {
+    let before = r.target;
+    if first < before
+        && r.key[0] == D3D12_RESOURCE_DIMENSION_TEXTURE3D.0 as u32
+        && (!r.shown_whole
+            || r.shown.as_ref().is_none_or(|(base, ..)| *base > before)
+            || r.changes.iter().any(|c| c.first > before))
+    {
+        return (first, levels_of(r).max(first));
+    }
+    (first, before.max(first))
+}
+
+/// The levels a read of `len` bytes at `offset` brings for the change `c`:
+/// its own, or, for a read of a whole in-place 2D texture where the texture
+/// shown cannot give the levels `c` keeps, every level from `c.first` on, so
+/// that read makes the texture whole again.
+fn read_levels(r: &Record, c: &Change, shape: &Shape, offset: u64, len: u64) -> (u32, u32) {
+    let layout = shape.layout();
+    if offset == 0
+        && len >= layout.size
+        && r.range.kind == Kind::InPlace
+        && !r.range.shifted
+        && !c.found
+        && c.new.0 < c.new.1
+        && c.new.1 < layout.desc.mips
+        && layout.desc.dimension == larp_formats::texture::Dimension::Tex2d
+        && (!r.shown_whole
+            || r.shown.as_ref().is_none_or(|(base, ..)| *base > c.new.1)
+            || r.changes.front().is_some_and(|front| front.id != c.id))
+    {
+        return (c.first, layout.desc.mips);
+    }
+    c.new
+}
+
+/// The (level, slice) pieces of the levels `[first, end)` not in `done`.
+fn missing_pieces(done: &BTreeSet<(u32, u32)>, (first, end): (u32, u32), slices: u32) -> usize {
+    (first..end).flat_map(|level| (0..slices).map(move |slice| (level, slice))).filter(|p| !done.contains(p)).count()
+}
+
+/// `pieces` of `c` landed from a read that brought the levels `new`; `c`
+/// brings the wider `new` only once every piece of it has landed.
+fn record_pieces(c: &mut Change, new: (u32, u32), slices: u32, pieces: Vec<(u32, u32)>) {
+    c.done.extend(pieces);
+    if new.1 > c.new.1 && missing_pieces(&c.done, new, slices) == 0 {
+        c.new = new;
+    }
 }
 
 /// Whether the front end makes the storage reads of the handle's open
@@ -1173,13 +1231,15 @@ pub fn landed(into: Destination, ok: bool) {
         let id = b.change?;
         let cpu = r.range.cpu_read;
         let origin = (r.range.kind, r.range.shifted);
-        let c = r.changes.iter_mut().find(|c| c.id == id)?;
+        let i = r.changes.iter().position(|c| c.id == id)?;
+        let c = &r.changes[i];
         if let (Some(shape), Some(hosted), false) = (c.shape.clone(), c.hosted.clone(), b.failed) {
             let image = (r.range.shifted && c.first > 0).then(|| (shifted_layout(&r.key, c.first), c.first));
-            return Some((b, Work::Change { id, shape, hosted, new: c.new, cpu, image, origin }));
+            let new = read_levels(r, c, &shape, b.offset, b.memory.len as u64);
+            return Some((b, Work::Change { id, shape, hosted, new, cpu, image, origin }));
         }
         // (Nothing to detile: the change goes on without it.)
-        c.open -= 1;
+        r.changes[i].open -= 1;
         advance(&mut m.store, handle, r);
         None
     });
@@ -1252,7 +1312,9 @@ pub fn landed(into: Destination, ok: bool) {
             r.cpu_image = cpu_image_of(r, &shape);
         }
         let Some(c) = r.changes.iter_mut().find(|c| c.id == id) else { return };
-        c.done.extend(d.done);
+        let layout = shape.layout();
+        let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
+        record_pieces(c, new, slices, d.done);
         c.hashes.extend(d.hashes.into_iter().map(|(piece, hash)| (piece, (hash, origin.0, origin.1))));
         c.open -= 1;
         advance(&mut m.store, handle, r);
@@ -1578,10 +1640,7 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     let layout = shape.layout();
     let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
-    let missing = (c.new.0..c.new.1.min(layout.desc.mips))
-        .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
-        .filter(|p| !c.done.contains(p))
-        .count();
+    let missing = missing_pieces(&c.done, (c.new.0, c.new.1.min(layout.desc.mips)), slices);
     if missing > 0 {
         premise(PLACE, || {
             format!(
@@ -1639,6 +1698,9 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
             }
         }
     }
+    if holds_back(r.shown_whole, whole, c.first, layout.desc.mips) {
+        return;
+    }
     exchange(handle, r.key, c.first, shape.clone(), hosted.clone(), ops);
     let hashes = kept_check().then(|| Arc::new(hashes));
     let indexed = match c.name {
@@ -1650,6 +1712,14 @@ fn complete(store: &mut Store, handle: u64, r: &mut Record, c: Change) {
     }
     r.shown = Some((c.first, shape, hosted));
     (r.shown_name, r.shown_whole, r.shown_hashes) = (indexed, whole, hashes);
+}
+
+/// Whether a change that leaves the handle's texture short of pieces (or of
+/// levels) is not shown: while the texture shown holds every piece of its
+/// levels, a coarser whole texture looks better than one with holes, and the
+/// later copies of kept levels still find them all.
+fn holds_back(shown_whole: bool, whole: bool, first: u32, mips: u32) -> bool {
+    shown_whole && (!whole || first >= mips)
 }
 
 /// `hosted` (of `shape`, from title level `first`) is `handle`'s texture
@@ -1839,8 +1909,8 @@ impl Store {
         if asked == 0 {
             return;
         }
-        let Some([heaps, taken]) = crate::texheap::bytes() else { return };
-        let mut free = heaps.saturating_sub(taken) + going;
+        let card = crate::host::host_if_initialized().map_or(0, |h| h.adapter_memory());
+        let Some(mut free) = counted_free(card, going, crate::texheap::bytes) else { return };
         let floor = kept_floor().min(self.limit);
         while free < asked && self.kept_bytes > floor {
             let Some(bytes) = self.drop_oldest(frame) else { break };
@@ -1890,6 +1960,22 @@ impl Store {
         crate::cardmem::add(crate::cardmem::KEPT_DROPPED_BYTES, s.bytes);
         Some(s)
     }
+}
+
+/// Cards from this much memory on count the holes in the texture heaps as free
+/// (a 16 GB card reports a little less than 16 GiB).
+const HOLES_COUNT_FROM: u64 = 15 << 30;
+
+/// The bytes counted as free of the kept textures' heaps: on a smaller card only
+/// those on their way out (`going`), as a hole between textures seldom fits the
+/// next one and the card then goes over its budget. After Vilocity 5b2118a4
+/// (GPL-3.0-or-later). `card` 0: not known.
+fn counted_free(card: u64, going: u64, heaps: impl FnOnce() -> Option<[u64; 2]>) -> Option<u64> {
+    if card != 0 && card < HOLES_COUNT_FROM {
+        return Some(going);
+    }
+    let [heaps, taken] = heaps()?;
+    Some(heaps.saturating_sub(taken) + going)
 }
 
 /// An explicit launch limit takes precedence over the target-based ceiling.
@@ -1953,8 +2039,108 @@ fn parse_kept_floor(value: Option<&str>) -> u64 {
 }
 
 #[cfg(test)]
+mod growth_tests {
+    use super::*;
+
+    /// An in-place RGBA8 texture of seven levels and `slices` slices, holding
+    /// the levels from 2 on.
+    fn texture(slices: u32) -> Record {
+        let key = [3, 0, 0, 0, 64, 0, 64, (7 << 16) | slices, 28, 1, 0, 0x109, 0, 0];
+        let layout = crate::resource::placed_layout(&key).unwrap();
+        Record {
+            range: Range {
+                kind: Kind::InPlace,
+                texinfo: 0,
+                class: 0,
+                desc: key,
+                first: 2,
+                size: layout.size,
+                cpu_read: false,
+                shifted: false,
+                content: Some(Content { path: 3, index: 2 }),
+            },
+            key,
+            shown: None,
+            shown_name: None,
+            shown_whole: false,
+            shown_hashes: None,
+            target: 2,
+            changes: VecDeque::new(),
+            next_change: 0,
+            cpu_slices: BTreeMap::new(),
+            cpu_image: None,
+            loaded: None,
+        }
+    }
+
+    #[test]
+    fn a_whole_read_makes_a_texture_with_holes_whole_again() {
+        for slices in [1, 2] {
+            let mut store = Store::default();
+            let mut r = texture(slices);
+            let levels = levels_of(&r);
+            assert_eq!(levels, 7);
+            // The texture shown lacks a piece: the next growth's whole read brings every level.
+            let delta = level_delta(&r, 0);
+            assert_eq!(delta, (0, 2));
+            open_change(&mut store, &mut r, 0, delta);
+            let c = r.changes.front().unwrap();
+            let shape = c.shape.clone().unwrap();
+            let size = shape.layout().size;
+            assert_eq!(read_levels(&r, c, &shape, 0, size - 1), delta);
+            assert_eq!(read_levels(&r, c, &shape, 1, size), delta);
+            let new = read_levels(&r, c, &shape, 0, size);
+            assert_eq!(new, (0, levels));
+
+            let mut pieces: Vec<_> = (0..levels).flat_map(|l| (0..slices).map(move |s| (l, s))).collect();
+            let last = pieces.pop().unwrap();
+            let c = r.changes.front_mut().unwrap();
+            record_pieces(c, new, slices, pieces);
+            assert_eq!(c.new, delta);
+            record_pieces(c, new, slices, vec![last]);
+            assert_eq!(c.new, new);
+            assert_eq!(missing_pieces(&c.done, c.new, slices), 0);
+        }
+    }
+
+    #[test]
+    fn a_growth_with_holes_never_replaces_a_whole_texture() {
+        // Over a whole texture: held back when short of a piece or of every level.
+        assert!(holds_back(true, false, 1, 7));
+        assert!(holds_back(true, true, 7, 7));
+        assert!(!holds_back(true, true, 1, 7));
+        // Nothing whole to keep (the first upload, or a texture with holes already): shown.
+        assert!(!holds_back(false, false, 1, 7));
+        assert!(!holds_back(false, true, 1, 7));
+    }
+}
+
+#[cfg(test)]
 mod kept_cap_tests {
     use super::{kept_limit, parse_kept_cap, parse_kept_floor, parse_precreate_flag};
+
+    #[test]
+    fn holes_in_the_texture_heaps_count_as_free_only_on_a_16_gb_card() {
+        use super::counted_free;
+        const GIB: u64 = 1 << 30;
+        const MIB: u64 = 1 << 20;
+        // Heaps of 512 MiB, 448 MiB of them in pieces taken: 64 MiB of holes.
+        let heaps = || Some([512 * MIB, 448 * MIB]);
+        // A 16 GB card as Windows reports it, and a larger one: the holes count, as before.
+        assert_eq!(counted_free(16 * GIB - 300 * MIB, 8 * MIB, heaps), Some(72 * MIB));
+        assert_eq!(counted_free(24 * GIB, 8 * MIB, heaps), Some(72 * MIB));
+        // 8 and 12 GB cards: a hole in a heap still in use frees nothing the
+        // budget sees, so only what is on its way out counts.
+        assert_eq!(counted_free(12 * GIB - 200 * MIB, 8 * MIB, heaps), Some(8 * MIB));
+        assert_eq!(counted_free(8 * GIB, 0, heaps), Some(0));
+        assert_eq!(counted_free(15 * GIB - 1, 8 * MIB, heaps), Some(8 * MIB));
+        // The card's size unknown: as before.
+        assert_eq!(counted_free(0, 8 * MIB, heaps), Some(72 * MIB));
+        // No heaps yet: a 16 GB card waits for them as before; a small card
+        // needs no holes to judge by.
+        assert_eq!(counted_free(16 * GIB, 8 * MIB, || None), None);
+        assert_eq!(counted_free(8 * GIB, 8 * MIB, || None), Some(8 * MIB));
+    }
 
     #[test]
     fn kept_floor_defaults_to_384_mib_and_allows_zero() {

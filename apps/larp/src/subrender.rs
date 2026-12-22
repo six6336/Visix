@@ -946,6 +946,16 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                     if let (Some(p), Some(c)) = (task_of(producer), task_of((&raw const PART_C_PHASE) as usize)) {
                         order_producer(&mut out[..count], p, c);
                     }
+                    // C waits for A1's exit too. A rotation keeps A2 ahead of C.
+                    if let Some(a1) = part_c_a1()
+                        && let Some(task) = task_of(a1)
+                        && let Some(at) = out[..count].iter().position(|&t| t == task)
+                        && let Some(c) = task_of((&raw const PART_C_PHASE) as usize)
+                            .and_then(|c| out[..count].iter().position(|&t| t == c))
+                        && c < at
+                    {
+                        out[..=at].rotate_right(1);
+                    }
                 }
 
                 for j in 0..count {
@@ -1102,6 +1112,8 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         let (head_ready, head_w) = lpt_eval_phase(head_phase, base, use_ema);
 
         let producer = part_c_producer();
+        let a1 = part_c_a1();
+        let mut a1_j = None;
         let mut producer_j = None;
         let mut best_phase = 0usize;
         let mut best_j = 0usize;
@@ -1117,6 +1129,9 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
             if ready && producer == Some(phase) {
                 producer_j = Some(j);
             }
+            if ready && a1 == Some(phase) {
+                a1_j = Some(j);
+            }
             if ready && w > best_w {
                 best_w = w;
                 best_j = j;
@@ -1130,6 +1145,15 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
         }
         if let Some(producer) = producer {
             best_j = pick_producer_first(head_ready.then_some(head_phase), best_phase, best_j, producer, producer_j);
+        }
+        if let Some(a1) = a1 {
+            let head = head_ready.then_some(head_phase);
+            let picked = if best_j == 0 {
+                head
+            } else {
+                Some((ring.add((read_idx + 1 + best_j) & 127).read() as *const usize).read())
+            };
+            best_j = pick_a1_first(head, picked, best_j, a1, a1_j);
         }
         if best_j > 0 {
             let best_ptr = ring.add((read_idx + 1 + best_j) & 127).read();
@@ -1321,6 +1345,37 @@ fn pick_producer_first(
     producer_j.unwrap_or(pick)
 }
 
+/// `LARP_LIGHTING_A1_SYNC` (on unless `0`): in the 4-way split Part C starts
+/// after Part A1 has left the title ([`light_wait_part_c_for`]).
+fn lighting_a1_sync_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        lighting_3way_sync() != ThreeWaySync::None
+            && !matches!(
+                std::env::var("LARP_LIGHTING_A1_SYNC").ok().as_deref().map(str::trim),
+                Some("0" | "false" | "off" | "no")
+            )
+    })
+}
+
+/// Part A1 of a 4-way frame that Part C waits for: taken before C too.
+fn part_c_a1() -> Option<usize> {
+    let source = LIGHT_SRC_PHASE.load(Ordering::Acquire);
+    (SPLIT_4WAY_ACTIVE_THIS_FRAME.load(Ordering::Acquire)
+        && source != 0
+        && !PART_A1_DONE_FAST.load(Ordering::Acquire))
+    .then_some(source)
+}
+
+/// The worker's `pick` once more: never Part C while its Part A1 (`a1`) is at
+/// the head or still queued at `a1_j`.
+fn pick_a1_first(head: Option<usize>, picked: Option<usize>, pick: usize, a1: usize, a1_j: Option<usize>) -> usize {
+    if picked != Some((&raw const PART_C_PHASE) as usize) {
+        return pick;
+    }
+    if head == Some(a1) { 0 } else { a1_j.unwrap_or(pick) }
+}
+
 fn lighting_prof_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
@@ -1414,9 +1469,16 @@ static PAST_46_FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 static PAST_47_FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static PART_A_DONE_FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static PART_B_DONE_FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-// (epoch, past_46, past_47, part_a_done, part_b_done)
-static LIGHT_SYNC: (std::sync::Mutex<(u64, bool, bool, bool, bool)>, std::sync::Condvar) =
-    (std::sync::Mutex::new((0, true, true, true, true)), std::sync::Condvar::new());
+/// Part A1 (4-way) has left the title, epilog included. Stays true in a set
+/// that has no A1 or does not wait for it (`LARP_LIGHTING_A1_SYNC=0`).
+static PART_A1_DONE_FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+// (epoch, past_46, past_47, part_a_done, part_b_done, part_a1_done)
+static LIGHT_SYNC: (std::sync::Mutex<(u64, bool, bool, bool, bool, bool)>, std::sync::Condvar) =
+    (std::sync::Mutex::new((0, true, true, true, true, true)), std::sync::Condvar::new());
+/// The longest Part C waits for Part A1 alone. A1 signals when it leaves
+/// `subrender_exec_task`, so the cap only ends a wait whose A1 never ran.
+const A1_WAIT_CAP: std::time::Duration = std::time::Duration::from_millis(100);
+static A1_WAIT_TIMEOUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 static ORIG_FREE_PHASE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_MARKER_369A50: AtomicUsize = AtomicUsize::new(0);
@@ -1476,19 +1538,23 @@ unsafe fn read_tls_base() -> usize {
     }
 }
 
-fn light_sync_reset() -> u64 {
+/// Starts a split set's sync state. `wait_for_a1`: the set has a Part A1
+/// that Part C must not overtake (4-way with `LARP_LIGHTING_A1_SYNC`).
+fn light_sync_reset(wait_for_a1: bool) -> u64 {
     let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
     g.0 = g.0.wrapping_add(1);
     g.1 = false;
     g.2 = false;
     g.3 = false;
     g.4 = false;
+    g.5 = !wait_for_a1;
     let epoch = g.0;
     SPLIT_EPOCH.store(epoch, Ordering::Release);
     PAST_46_FAST.store(false, Ordering::Release);
     PAST_47_FAST.store(false, Ordering::Release);
     PART_A_DONE_FAST.store(false, Ordering::Release);
     PART_B_DONE_FAST.store(false, Ordering::Release);
+    PART_A1_DONE_FAST.store(!wait_for_a1, Ordering::Release);
     epoch
 }
 
@@ -1548,37 +1614,87 @@ fn light_wait_past_46() {
     }
 }
 
+/// Part A1 (4-way) left `subrender_exec_task`: its depth copy, `UnlockRT` and
+/// epilog are done, so Part C may take the render target lock.
+fn light_signal_part_a1_done() {
+    if PART_A1_DONE_FAST.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
+    g.5 = true;
+    LIGHT_SYNC.1.notify_all();
+}
+
 fn light_wait_part_c() {
     let mode = lighting_3way_sync();
     if mode == ThreeWaySync::None {
         return;
     }
     let t0 = light_prof_now_us();
-    let ready_fast = || match mode {
-        ThreeWaySync::None => true,
-        ThreeWaySync::Past46 => PAST_46_FAST.load(Ordering::Acquire),
-        ThreeWaySync::Past47 => PAST_47_FAST.load(Ordering::Acquire),
-        ThreeWaySync::Full => PART_A_DONE_FAST.load(Ordering::Acquire) && PART_B_DONE_FAST.load(Ordering::Acquire),
-    };
-    if !ready_fast() {
-        let my_epoch = TLS_LIGHT_EPOCH.with(|c| c.get());
-        let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
-        while g.0 == my_epoch
-            && !match mode {
-                ThreeWaySync::None => true,
-                ThreeWaySync::Past46 => g.1,
-                ThreeWaySync::Past47 => g.2,
-                ThreeWaySync::Full => g.3 && g.4,
-            }
-        {
-            g = LIGHT_SYNC.1.wait(g).unwrap_or_else(|e| e.into_inner());
-        }
-    }
+    light_wait_part_c_for(mode, A1_WAIT_CAP);
     if t0 != 0 {
         let waited = light_prof_now_us().saturating_sub(t0);
         TLS_C_WAITED_US.with(|c| c.set(c.get() + waited));
         LIGHT_PROF_C_WAIT_US.fetch_add(waited, Ordering::Relaxed);
     }
+}
+
+/// Holds Part C until the configured sync point of A / A2 and, in a set that
+/// waits for it, until Part A1 has left the title. Part A1 unlocks the render
+/// targets (`0x15b511b`) that Part C locks again right after this wait
+/// (`0x15b63b4`), and both go through the title's shared lock state: a C that
+/// overtook A1 showed as flickering shadows. The wait for A1 alone ends after
+/// `a1_cap`, so a set whose A1 never signals costs one late frame and no hang.
+/// False on that timeout. Adapts Vodka a3d61e3 (its #3666) and
+/// `larp-more-better` #245 (@iPixzl, @ZakME).
+fn light_wait_part_c_for(mode: ThreeWaySync, a1_cap: std::time::Duration) -> bool {
+    let ready_fast = PART_A1_DONE_FAST.load(Ordering::Acquire)
+        && match mode {
+            ThreeWaySync::None => true,
+            ThreeWaySync::Past46 => PAST_46_FAST.load(Ordering::Acquire),
+            ThreeWaySync::Past47 => PAST_47_FAST.load(Ordering::Acquire),
+            ThreeWaySync::Full => PART_A_DONE_FAST.load(Ordering::Acquire) && PART_B_DONE_FAST.load(Ordering::Acquire),
+        };
+    if ready_fast {
+        return true;
+    }
+    let my_epoch = TLS_LIGHT_EPOCH.with(|c| c.get());
+    let mut a1_deadline = None;
+    let mut timed_out = false;
+    let mut g = LIGHT_SYNC.0.lock().unwrap_or_else(|e| e.into_inner());
+    while g.0 == my_epoch {
+        let synced = match mode {
+            ThreeWaySync::None => true,
+            ThreeWaySync::Past46 => g.1,
+            ThreeWaySync::Past47 => g.2,
+            ThreeWaySync::Full => g.3 && g.4,
+        };
+        if !synced {
+            g = LIGHT_SYNC.1.wait(g).unwrap_or_else(|e| e.into_inner());
+        } else if g.5 {
+            break;
+        } else {
+            // Only A1 is outstanding. The cap runs from here.
+            let now = std::time::Instant::now();
+            let deadline = *a1_deadline.get_or_insert(now + a1_cap);
+            if now >= deadline {
+                timed_out = true;
+                break;
+            }
+            g = LIGHT_SYNC.1.wait_timeout(g, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+    drop(g);
+    if timed_out {
+        let n = A1_WAIT_TIMEOUTS.fetch_add(1, Ordering::Relaxed) + 1;
+        if n == 1 || (n >= 64 && n.is_power_of_two()) {
+            tracing::warn!(
+                "lighting split: Part C went on after {} ms without Part A1's exit (timeouts={n})",
+                a1_cap.as_millis(),
+            );
+        }
+    }
+    !timed_out
 }
 
 fn light_wait_at_4e(role: u8) {
@@ -1765,7 +1881,7 @@ fn inject_lighting_split(list: usize, base: usize) -> (bool, bool, bool) {
         write_ptr.write(((write_idx + add_n) % 128) as u32);
         count_ptr.write((count + add_n) as u32);
 
-        light_sync_reset();
+        light_sync_reset(want_4way && lighting_a1_sync_enabled());
         (true, want_3way, want_4way)
     }
 }
@@ -2454,6 +2570,10 @@ extern "system" fn lpt_exec_task(task: usize, gctx: usize, async_ctx: usize) -> 
         } else if light_kind == 2 {
             light_signal_part_b_done();
         }
+        if light_kind == 1 && is_4way {
+            // Only here: A1 is past its epilog by whatever path it left.
+            light_signal_part_a1_done();
+        }
         TLS_LIGHT_ROLE.with(|c| c.set(0));
         if parity_phase_id() == 1 {
             larp_core::phase::parity_set_role(0, 0);
@@ -2637,10 +2757,11 @@ fn install_lpt_scheduler(s: &Subrender, base: usize) {
                             SPLIT_4WAY_INSTALLED.store(true, Ordering::Release);
                         }
                         tracing::info!(
-                            "lighting split: installed (3-way={} 4-way={} sync={:?}: A1=0x3e..0x15b511b, A2=0x15b5120..0x48, B=0x49..0x4b, C=0x15b63ab..0x53)",
+                            "lighting split: installed (3-way={} 4-way={} sync={:?} a1_sync={}: A1=0x3e..0x15b511b, A2=0x15b5120..0x48, B=0x49..0x4b, C=0x15b63ab..0x53)",
                             lighting_split_3way_enabled(),
                             h8.is_ok() && lighting_split_4way_enabled(),
-                            lighting_3way_sync()
+                            lighting_3way_sync(),
+                            lighting_a1_sync_enabled()
                         );
                     } else {
                         tracing::warn!("lighting split: 3-way hooks failed ({h6:?}, {h7:?}); falling back to 2-way");
@@ -3261,6 +3382,60 @@ mod lighting_order_tests {
         assert_eq!(pick_producer_first(Some(99), c, 1, a2, None), 1, "the producer runs already");
         assert_eq!(pick_producer_first(Some(99), 5, 3, a2, Some(2)), 3, "not about C");
         assert_eq!(pick_producer_first(None, 0, 0, a2, Some(2)), 0, "a head not ready, nothing ready behind it");
+    }
+
+    /// The sync state is one for the process: its tests take turns.
+    static SYNC_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a1_is_taken_before_part_c() {
+        let c = (&raw const PART_C_PHASE) as usize;
+        assert_eq!(pick_a1_first(Some(99), Some(c), 1, 12, Some(3)), 3, "C the heaviest");
+        assert_eq!(pick_a1_first(Some(c), Some(c), 0, 12, Some(3)), 3, "C at the head");
+        assert_eq!(pick_a1_first(Some(12), Some(c), 2, 12, None), 0, "A1 at the head");
+        assert_eq!(pick_a1_first(Some(99), Some(c), 2, 12, None), 2, "A1 runs already");
+        assert_eq!(pick_a1_first(Some(99), Some(77), 1, 12, Some(3)), 1, "not about C");
+    }
+
+    #[test]
+    fn part_c_is_held_until_a1_and_the_sync_point_in_either_order() {
+        let _turn = SYNC_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let pause = std::time::Duration::from_millis(20);
+        let orders: [[fn(); 2]; 2] = [
+            [light_signal_part_a1_done, light_signal_past_46],
+            [light_signal_past_46, light_signal_part_a1_done],
+        ];
+        for [first, second] in orders {
+            let epoch = light_sync_reset(true);
+            let c = std::thread::spawn(move || {
+                TLS_LIGHT_EPOCH.with(|c| c.set(epoch));
+                light_wait_part_c_for(ThreeWaySync::Past46, std::time::Duration::from_secs(60))
+            });
+            std::thread::sleep(pause);
+            assert!(!c.is_finished());
+            first();
+            std::thread::sleep(pause);
+            assert!(!c.is_finished(), "one signal alone released Part C");
+            second();
+            assert!(c.join().unwrap());
+        }
+    }
+
+    #[test]
+    fn a_set_without_a1_does_not_wait_and_a_lost_a1_ends_at_the_cap() {
+        let _turn = SYNC_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let epoch = light_sync_reset(false);
+        TLS_LIGHT_EPOCH.with(|c| c.set(epoch));
+        light_signal_past_46();
+        assert!(light_wait_part_c_for(ThreeWaySync::Past46, std::time::Duration::ZERO));
+
+        let epoch = light_sync_reset(true);
+        TLS_LIGHT_EPOCH.with(|c| c.set(epoch));
+        light_signal_past_46();
+        assert!(!light_wait_part_c_for(ThreeWaySync::Past46, std::time::Duration::from_millis(20)));
+        light_signal_part_a1_done();
+        assert!(light_wait_part_c_for(ThreeWaySync::Past46, std::time::Duration::ZERO));
+        light_sync_reset(false);
     }
 
     #[test]

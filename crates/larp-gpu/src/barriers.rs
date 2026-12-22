@@ -453,12 +453,14 @@ fn layout_sync_access(layout: u32) -> (u32, u32) {
 
 /// The two barriers that take the subresources `sub` of `texture` from
 /// `layout` to the layout of `access` ([`ACCESS_COPY_SOURCE`],
-/// [`ACCESS_COPY_DEST`] or [`ACCESS_SHADER_RESOURCE`]) and back.
+/// [`ACCESS_COPY_DEST`], [`ACCESS_SHADER_RESOURCE`] or, for a compute shader
+/// of the layer's that writes it, [`ACCESS_UNORDERED_ACCESS`]) and back.
 pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, access: u32) -> [Texture; 2] {
     use windows::core::Interface;
     let (to, used) = match access {
         ACCESS_COPY_DEST => (LAYOUT_COPY_DEST, SYNC_COPY),
         ACCESS_SHADER_RESOURCE => (LAYOUT_SHADER_RESOURCE, SYNC_ALL_SHADING),
+        ACCESS_UNORDERED_ACCESS => (LAYOUT_UNORDERED_ACCESS, SYNC_COMPUTE_SHADING),
         _ => (LAYOUT_COPY_SOURCE, SYNC_COPY),
     };
     let resource = texture.as_raw();
@@ -469,6 +471,25 @@ pub(crate) fn around(texture: &ID3D12Resource, sub: [u32; 6], layout: u32, acces
         Texture { sync: [sync, used], access: [held, access], layout: [layout, to], resource, sub, flags: 0 },
         Texture { sync: [used, sync], access: [access, held], layout: [to, layout], resource, sub, flags: 0 },
     ]
+}
+
+/// The global barriers ahead of and behind a dispatch of the layer's that
+/// reads title textures in layouts that hold the read. The read is named by
+/// its sync alone in the first: D3D12 takes no access but any after any.
+pub(crate) fn global_compute_read() -> [Global; 2] {
+    [
+        Global { sync: [SYNC_ALL, SYNC_COMPUTE_SHADING], access: [ACCESS_COMMON, ACCESS_COMMON] },
+        Global { sync: [SYNC_COMPUTE_SHADING, SYNC_ALL], access: [ACCESS_SHADER_RESOURCE, ACCESS_COMMON] },
+    ]
+}
+
+/// One `Barrier` call of `global` (none is fine) and `textures` into
+/// `list`, behind the title's own barriers still held back ([`flush`]).
+pub(crate) fn record_global(list: &HostList, global: Option<&Global>, textures: &[Texture]) {
+    flush(list);
+    #[cfg(feature = "diagnostics")]
+    other_barrier(list);
+    record(&list.list7, global.map_or(&[], std::slice::from_ref), textures);
 }
 
 /// Transitions all subresources of a `LAYOUT_SHADER_RESOURCE` texture into
@@ -1293,6 +1314,12 @@ pub(crate) enum Wait {
     CopyAfter,
     /// After a buffer-only copy on the card.
     BufferCopyAfter,
+    /// Before an indirect draw of the distant windows' emissive mask
+    /// (`PS_DistantWindowEmissivesDeferred`, `LARP_WINDOW_FENCE`): its culling
+    /// dispatch wrote both the arguments and what the shaders read, and the
+    /// title's own barriers left the windows white or flashing at night (Vodka
+    /// ae22008; @BUZZARDGTA, @Obuk0).
+    WindowMask,
     /// Before the byte dump's copies (`LARP_DUMP_DRAW_BYTES`).
     #[cfg(feature = "diagnostics")]
     Dump,
@@ -1343,6 +1370,10 @@ impl Wait {
             Wait::CopyAfter | Wait::BufferCopyAfter => {
                 Global { sync: [SYNC_COPY, SYNC_ALL], access: [ACCESS_COPY_SOURCE | ACCESS_COPY_DEST, ACCESS_COMMON] }
             }
+            Wait::WindowMask => Global {
+                sync: [SYNC_COMPUTE_SHADING, SYNC_EXECUTE_INDIRECT | SYNC_ALL_SHADING],
+                access: [ACCESS_UNORDERED_ACCESS, ACCESS_INDIRECT_ARGUMENT | ACCESS_SHADER_RESOURCE],
+            },
             #[cfg(feature = "diagnostics")]
             Wait::Dump => Global { sync: [SYNC_ALL, SYNC_COPY], access: [ACCESS_COMMON, ACCESS_COMMON] },
         }
@@ -1356,6 +1387,7 @@ impl Wait {
             Wait::CopyBetween => "between the copies through a list buffer",
             Wait::CopyAfter => "after a copy on the card",
             Wait::BufferCopyAfter => "after a buffer copy on the card",
+            Wait::WindowMask => "before a distant window draw",
             Wait::Dump => "before the dump's copies of the draw above",
         }
     }
@@ -1366,6 +1398,7 @@ impl Wait {
             Wait::CopyBefore | Wait::BufferCopyBefore => stats::SITE_COPY_BEFORE,
             Wait::CopyBetween => stats::SITE_COPY_BETWEEN,
             Wait::CopyAfter | Wait::BufferCopyAfter => stats::SITE_COPY_AFTER,
+            Wait::WindowMask => stats::SITE_WINDOW_MASK,
             Wait::Dump => stats::SITE_DUMP,
         }
     }
@@ -2125,17 +2158,64 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
 /// title entry is ([`title_groups`]). A title texture is driven by
 /// enhanced barriers alone.
 pub(crate) fn title_transition(list: &HostList, resource: usize, subresource: u32, before: u32, after: u32) {
-    let record = TextureRecord {
-        sync: [SYNC_ALL, SYNC_ALL],
-        access: [ACCESS_COMMON, ACCESS_COMMON],
-        layout: [state_layout(before), state_layout(after)],
-        resource,
-        sub: [subresource, 0, 0, 0, 0, 0],
-        flags: 0,
-        _pad: 0,
-    };
-    let group = Group { kind: GROUP_TEXTURE, count: 1, records: std::ptr::from_ref(&record).cast() };
-    title_groups(list, 1, std::ptr::from_ref(&group).cast());
+    title_transitions(list, &[(resource, subresource, before, after)]);
+}
+
+/// [`title_transition`] for each of `each` (resource, subresource, state
+/// before, state after), the transitions of one barrier call of the title's,
+/// in one group where one host barrier call a transition made the card drain
+/// at each. A texture named again in the call starts a group of its own, as
+/// the entries of a group have no order. After yotikz c665af6 (GPL-3.0).
+pub(crate) fn title_transitions(list: &HostList, each: &[(usize, u32, u32, u32)]) {
+    for run in transition_runs(each) {
+        let records: smallvec::SmallVec<[TextureRecord; 4]> = run
+            .iter()
+            .map(|&(resource, subresource, before, after)| TextureRecord {
+                sync: [SYNC_ALL, SYNC_ALL],
+                access: [ACCESS_COMMON, ACCESS_COMMON],
+                layout: [state_layout(before), state_layout(after)],
+                resource,
+                sub: [subresource, 0, 0, 0, 0, 0],
+                flags: 0,
+                _pad: 0,
+            })
+            .collect();
+        let group = Group { kind: GROUP_TEXTURE, count: records.len() as u32, records: records.as_ptr().cast() };
+        title_groups(list, 1, std::ptr::from_ref(&group).cast());
+    }
+}
+
+/// `each` cut, in order, so that no run names one place of a texture twice.
+fn transition_runs(each: &[(usize, u32, u32, u32)]) -> impl Iterator<Item = &[(usize, u32, u32, u32)]> {
+    let mut rest = each;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let again = |i: &usize| {
+            let (resource, sub, ..) = rest[*i];
+            rest[..*i].iter().any(|&(r, s, ..)| r == resource && (s == sub || s == u32::MAX || sub == u32::MAX))
+        };
+        let end = (1..rest.len()).find(again).unwrap_or(rest.len());
+        let (run, after) = rest.split_at(end);
+        rest = after;
+        Some(run)
+    })
+}
+
+#[cfg(test)]
+mod transition_run_tests {
+    use super::transition_runs;
+
+    #[test]
+    fn a_texture_named_again_starts_a_new_run_and_the_order_stays() {
+        let t = |r: usize, s: u32| (r, s, 1, 2);
+        let runs = |e: &[(usize, u32, u32, u32)]| transition_runs(e).map(<[_]>::len).collect::<Vec<_>>();
+        assert!(runs(&[]).is_empty());
+        assert_eq!(runs(&[t(1, 0), t(2, 0), t(1, 1)]), [3]);
+        assert_eq!(runs(&[t(1, 0), t(2, 0), t(1, 0), t(3, 0)]), [2, 2]);
+        assert_eq!(runs(&[t(1, 0), t(1, u32::MAX), t(1, 3)]), [1, 1, 1]);
+    }
 }
 
 /// The title's wait for earlier work (pipeline sync 0x420) on `list`: a
@@ -2475,7 +2555,8 @@ pub(crate) mod stats {
     pub(crate) const TWINS_IN: usize = 31;
     pub(crate) const TWINS_OUT: usize = 32;
     pub(crate) const TWINS_NOT: usize = 33;
-    const COUNTERS: usize = 34;
+    pub(crate) const SITE_WINDOW_MASK: usize = 34;
+    const COUNTERS: usize = 35;
 
     static COUNT: [AtomicU64; COUNTERS] = [const { AtomicU64::new(0) }; COUNTERS];
     /// Entries by their four values (all read, kept or not).

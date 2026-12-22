@@ -121,3 +121,27 @@ The notes below are that contribution's own, kept as written.
   console's own opacity test), the bodies' first instructions, the candidates' missing barycentrics, and the bottom
   structure's header +60 and the triangle's order byte, listed as the order byte and a base. Its third walk (the third
   view's, whose body keeps the nearest front face) is ours.
+
+## Card memory reservation, barriers, DLSS stabiliser and GI Ultra (December 2026)
+
+- `LARP_VRAM_RESERVE` (`crates/larp-gpu/src/cardmem.rs`): larpcity/larp 76fd0edd (GPL-3.0).
+- One barrier group for the texture transitions of a title barrier call (`title_transitions`, `crates/larp-gpu/src/barriers.rs`):
+  after yotikz c665af6 (GPL-3.0); the runs that keep a texture named twice in order are ours.
+- `LARP_DLSS_STABILISE` (`crates/larp-gpu/src/stabilise.rs`, `stabilise.hlsl`, `ring.rs`): larpcity/larp cf241908 (#675), from
+  Clancy 34b4b6b95 (GPL-3.0).
+- `LARP_GI_ULTRA_REFLECT_FIX`: zeldapkmn/larp-RT 60d5d4a16, by way of RicerBoy/DropItLikeItsHot 3cce948 and Legend 1d9684a
+  (GPL-3.0-or-later). `LARP_RT_Q3_NAN_GUARD` (`crates/larp-hle/src/q3_guard.rs`) and the splits in `indirect.rs`: Legend 1d9684a and
+  1fcedc3 (fixafail, GPL-3.0-or-later), after sov87's Ultra RT 2.0. `LARP_GI_ULTRA_PROBE_FIX`
+  (`crates/larp-shader/src/emit/by_hash/gi_ultra_probes.rs`): Legend[FAC] (FiXaFAiL) c85b4d8, https://github.com/fixafail/Legend.
+
+## Eight fixes from Vodka 0.9.0 and Vilocity (22 December 2026)
+
+- From **Vodka** 0.9.0 (skuzadev, GPL-3.0-or-later): the local ray-traced shadows' nine samples averaged (951bb66, after
+  @Zedjones); `LARP_WINDOW_FENCE` (ae22008, @BUZZARDGTA, the barrier's design by @Obuk0); the hair colour tables read at the
+  recording (`crates/larp-gpu/src/hairtables.rs`, 31c12b6 and 2d2073b, @sanleesam, @pedrovl97-netizen, @fromthemoonx,
+  @1tsethan); `LARP_LIGHTING_A1_SYNC` (a3d61e3, @iPixzl, @ZakME).
+- From **Vilocity** (Voidopcode, GPL-3.0-or-later): the title's upscaler masks (`apps/larp/src/upscaler_masks.rs`, 1d92b50c)
+  and DLSS's bias mask from them (`crates/larp-gpu/src/dlss/`, a29dc515); a whole texture kept in place of one with pieces
+  missing (eeaa45fe); holes in the texture heaps not counted as free on cards under 16 GB (5b2118a4); DLSS's jitter count
+  rounded up (4896cdb9).
+- The way they sit in this source (the thin recorder's copy with its rows, the masks' part apart from Ray Reconstruction) is ours.

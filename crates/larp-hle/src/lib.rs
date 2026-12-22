@@ -35,6 +35,7 @@ pub mod joinwake;
 pub mod mousehook;
 pub mod modules;
 mod registry;
+pub mod q3_guard;
 pub mod rainrange;
 pub mod recguard;
 pub mod rt_clarity;

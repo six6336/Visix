@@ -549,6 +549,9 @@ fn split_parts_for(kind: OverKind, width: u32, height: u32) -> u32 {
 /// the clamp compute dispatch, clamp barrier, and extra `ExecuteIndirect`
 /// calls are elided completely.
 pub(crate) fn split_parts(hash: &str) -> Option<u32> {
+    if q3_split() && OVER_Q3.binary_search(&hash).is_ok() {
+        return Some(SPLIT);
+    }
     let idx = OVER.binary_search_by_key(&hash, |&(h, _)| h).ok()?;
     if !crate::perf_flags::smart_split() {
         return Some(SPLIT);
@@ -564,6 +567,41 @@ pub(crate) fn split_parts(hash: &str) -> Option<u32> {
         SMART_SPLIT_STATS[1].fetch_add(u64::from(SPLIT - n), std::sync::atomic::Ordering::Relaxed);
     }
     Some(n)
+}
+
+/// Programs of GI Ultra's (the title's fourth RT quality tier) full-resolution reflections and
+/// ray binning, whose indirect dispatches can pass [`PART`] groups in x only there: their writers
+/// count tiles or rays of a render that is four times as large as the lower tiers' (half-resolution
+/// reflections). They are executed in parts only while the guard of `larp_hle::q3_guard` has found
+/// Ultra active ([`set_q3_split`]), so every other tier pays no clamp pass and no barrier for
+/// them. By hash, in order. (The two spatial filters are also in [`BOUNDED`] as `Screen` below
+/// Ultra: that bound holds for the half-resolution list the title writes there.)
+const OVER_Q3: &[&str] = &[
+    "03e3e26783a5799b", // CS_RayBudgeting_Cull_RayBinning
+    "0873f80dd84a3c5c", // CS_RaytraceShadows_Mixed: 116,177 at 2160p (Legend 1fcedc3, as the next two and f41afb81)
+    "09a73f5bcb3ee2e8", // CS_RayBudgeting_Fill: 80,172 at 2160p
+    "4031c6c05fa7ec48", // CS_TemporalResolveOpaque_FrameStatistics: 80,172 at 2160p
+    "63381c3250b287fa", // CS_SpatialFilter_Std
+    "6d7fe7745ab9c6d8", // RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar
+    "7168dd781ca7efb9", // CS_RayPrePass_Opaque_SSR
+    "d2b169b82f67ec5b", // CS_RayPrePass_Alpha
+    "dd411d22d78b3625", // CS_GenerateRayBins
+    "f22a76fcb967ee59", // ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar
+    "f41afb810c1e29c6", // CS_GenerateShaderBins_Tiled: 66,360 at 1440p, 160,344 at 2160p
+    "ff6fdf23ce0b9048", // CS_SpatialFilter
+];
+
+/// Armed by `larp_hle::q3_guard` while GI Ultra is the active tier.
+static Q3_SPLIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Arms or disarms the execution of [`OVER_Q3`] in parts.
+pub(crate) fn set_q3_split(on: bool) {
+    Q3_SPLIT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether [`OVER_Q3`] is executed in parts now.
+pub(crate) fn q3_split() -> bool {
+    Q3_SPLIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The programs whose record's bound is read ([`Bound`]), by hash, in
@@ -655,9 +693,24 @@ const BOUNDED: &[(&str, Bound)] = &[
 ];
 
 /// Whether an indirect dispatch of program `hash` is executed as the title
-/// made it, and why: every program but those of [`OVER`].
+/// made it, and why: every program but those of [`OVER`] (and [`OVER_Q3`] while Ultra is active).
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
+    bounded_at(hash, q3_split())
+}
+
+/// Whether `hash` is executed in parts at some setting: every program of
+/// [`OVER`] and [`OVER_Q3`]. What a pipeline keeps of it for its life, where
+/// [`split_parts`] and [`bounded`] answer for the moment.
+pub(crate) fn may_split(hash: &str) -> bool {
+    bounded_at(hash, true).is_none()
+}
+
+/// [`bounded`] with [`OVER_Q3`] in parts or not (`q3`).
+fn bounded_at(hash: &str, q3: bool) -> Option<Bound> {
     if OVER.binary_search_by_key(&hash, |&(h, _)| h).is_ok() {
+        return None;
+    }
+    if q3 && OVER_Q3.binary_search(&hash).is_ok() {
         return None;
     }
     Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
@@ -842,6 +895,32 @@ fn record_passes(c: &Clamp, l: &ID3D12GraphicsCommandList, budget: u64, passes: 
 mod tests {
     use super::*;
 
+
+    /// [`OVER_Q3`] is sorted, apart from [`OVER`], and split only while armed.
+    #[test]
+    fn over_q3_is_sorted_disjoint_from_over_and_gated() {
+        assert!(OVER_Q3.windows(2).all(|w| w[0] < w[1]), "OVER_Q3 must stay sorted");
+        assert!(BOUNDED.windows(2).all(|w| w[0].0 < w[1].0), "BOUNDED must stay sorted");
+        assert_eq!(OVER_Q3.len(), 12);
+        for &h in OVER_Q3 {
+            assert!(OVER.binary_search_by_key(&h, |&(o, _)| o).is_err(), "{h} is already in OVER");
+            assert_ne!(bounded_at(h, false), None, "{h} is not split below Ultra");
+            assert_eq!(bounded_at(h, true), None, "{h} is split at Ultra");
+            assert!(may_split(h), "{h}: its pipeline keeps the place of the group base");
+        }
+        assert_eq!(bounded_at("63381c3250b287fa", false), Some(Bound::Screen));
+        assert_eq!(bounded_at("ff6fdf23ce0b9048", false), Some(Bound::Screen));
+        for &(h, _) in BOUNDED.iter().filter(|(h, _)| OVER_Q3.binary_search(h).is_err()) {
+            assert_eq!(bounded_at(h, true), bounded_at(h, false), "{h}");
+        }
+        assert!(!may_split("0000000000000000"));
+        assert!(!q3_split());
+        assert_eq!(split_parts("ff6fdf23ce0b9048"), None);
+        set_q3_split(true);
+        assert_eq!(split_parts("ff6fdf23ce0b9048"), Some(SPLIT));
+        set_q3_split(false);
+        assert_eq!(split_parts("ff6fdf23ce0b9048"), None);
+    }
     #[test]
     fn c53_smart_split_resolution_bounds() {
         assert!(OVER.windows(2).all(|w| w[0].0 < w[1].0));

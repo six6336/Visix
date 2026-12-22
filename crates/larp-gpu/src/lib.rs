@@ -98,6 +98,7 @@ mod finals;
 pub mod cardzones;
 mod fillclose;
 mod formatviews;
+mod hairtables;
 mod halves;
 pub mod hdr;
 pub(crate) mod hudless;
@@ -128,7 +129,9 @@ mod rt;
 mod sampler;
 pub mod shader_cache;
 pub mod shader_replace;
+mod ring;
 pub mod sharpen;
+pub mod stabilise;
 mod memory;
 mod shadow;
 mod safecopy;
@@ -157,6 +160,18 @@ pub mod wcheap;
 pub mod wcdemand;
 #[cfg(feature = "diagnostics")]
 mod writers;
+
+/// Arms or disarms the execution of the indirect dispatches of GI Ultra's full-resolution
+/// reflection and ray binning programs in parts (`larp_hle::q3_guard`, while Ultra is the active
+/// tier; off otherwise, so no other tier pays for it).
+pub fn set_q3_indirect_split(on: bool) {
+    indirect::set_q3_split(on);
+}
+
+/// Whether [`set_q3_indirect_split`] armed it (for the log and tests).
+pub fn q3_indirect_split() -> bool {
+    indirect::q3_split()
+}
 
 pub use host::{alt_enter, on_alt_enter, on_every_report, on_failure, on_frame_present, on_frame_thread, on_report, set_borderless};
 pub use output_mode::{set_default_present_cap, set_present_size};

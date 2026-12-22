@@ -27,6 +27,7 @@ mod run;
 mod shader;
 mod subrender;
 mod translate;
+mod upscaler_masks;
 mod vehfree;
 mod weather;
 mod ziplogs;

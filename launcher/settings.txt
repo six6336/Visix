@@ -65,6 +65,7 @@ section	look.section.upscaler
 picture	upscaler	setting.upscaler.label	setting.upscaler.about	look.default.layer_name	reset	LARP_UPSCALER	off=menu.choice.off|dlss=dlss|fsr=fsr|dittosr=dittosr|xess=xess
 picture	scaling_mode	setting.scaling_mode.label	setting.scaling_mode.about	look.default.title_name	reset		1/1=1/1|1/2=1/2|2/3=2/3|3/4=3/4|4/5=4/5|5/6=5/6|7/8=7/8|9/10=9/10|11/12=11/12|14/15=14/15|29/30=29/30
 picture	upscaler_mode	setting.upscaler_mode.label	setting.upscaler_mode.about	look.default.layer_name	reset	LARP_UPSCALER_SCALE	native=menu.choice.native|ultra quality=menu.choice.ultra_quality|quality=menu.choice.quality|balanced=menu.choice.balanced|performance=menu.choice.performance|ultra performance=menu.choice.ultra_performance
+picture	upscaler_stabilise	setting.upscaler_stabilise.label	setting.upscaler_stabilise.about	look.default.layer_name	now	LARP_DLSS_STABILISE	off=menu.choice.off|notch=notch|temporal=temporal|on=menu.choice.on|strong=strong
 picture	upscaler_sharpening	setting.upscaler_sharpening.label	setting.upscaler_sharpening.about	look.default.layer_name	now	LARP_SHARPENING	off=menu.choice.off|0.1=0.1|0.2=0.2|0.3=0.3|0.4=0.4|0.5=0.5|0.6=0.6|0.7=0.7|0.8=0.8|0.9=0.9|1=1
 section	look.section.detail
 picture	taa	setting.taa.label	setting.taa.about	look.default.title_name	reset		0=0|1=1|2=2
@@ -87,7 +88,7 @@ picture	motion_blur_scale	setting.motion_blur_scale.label	setting.motion_blur_sc
 tab	look.tab.quality
 section	look.section.untested
 untested	desired_fps	setting.desired_fps.label	setting.desired_fps.about	look.default.title_name	now		30=30|40=40|60=60
-untested	global_illumination_quality	setting.global_illumination_quality.label	setting.global_illumination_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	global_illumination_quality	setting.global_illumination_quality.label	setting.global_illumination_quality.about	look.default.title_name	start		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	graphics_quality_preset	setting.graphics_quality_preset.label	setting.graphics_quality_preset.about	look.default.title_name	now		0=0|1=1|2=2|3=3
 untested	lighting_quality	setting.lighting_quality.label	setting.lighting_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	mirror_quality	setting.mirror_quality.label	setting.mirror_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra

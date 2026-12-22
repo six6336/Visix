@@ -976,6 +976,9 @@ const TABLE: u64 = after(17);
 const ROOT_VIEW: u64 = after(18);
 /// The recording thread's mark for the heap pass changes ([`Front::note_thread`]).
 const DEFER_HEAP: u64 = after(22);
+/// [`COPY_TEXTURE`] with the source's bytes in the stream, as they were at the
+/// recording (`super::hair_rows`).
+const COPY_ROWS: u64 = after(23);
 // after(19) .. after(21): UAV clears and discards, recorded where the list has them (not in this line:
 // its list table leaves those methods unimplemented, so they are not written down).
 
@@ -1296,9 +1299,18 @@ extern "system" fn copy_texture_region(
     let boxed = !source_box.is_null();
     let f = front(this);
     // SAFETY: not null, the title's locations.
-    unsafe {
+    let rows = unsafe {
         f.retain((*dst).resource);
         f.retain((*src).resource);
+        super::hair_rows(&*dst, &*src)
+    };
+    if let Some(rows) = rows {
+        f.put_with(
+            COPY_ROWS,
+            &[u64::from(x) | u64::from(y) << 32, u64::from(z) | u64::from(boxed) << 32, rows.len() as u64],
+            &[bytes_of(dst, 1), bytes_of(src, 1), bytes_of(source_box, usize::from(boxed)), &rows],
+        );
+        return;
     }
     f.put_with(
         COPY_TEXTURE,
@@ -1450,6 +1462,21 @@ fn translate(list: This, stream: &[u64], abandoned: &AtomicBool) -> (u64, bool) 
                     w[1] as u32,
                     at_or(w, 2 + step),
                     at(w, 2 + 2 * step, boxed),
+                );
+            }
+            COPY_ROWS => {
+                let step = size_of::<CopyLocation>().div_ceil(8);
+                let boxed = (w[1] >> 32) as usize;
+                let from = 3 + 2 * step + boxed * size_of::<[u32; 6]>().div_ceil(8);
+                // SAFETY: `copy_texture_region` wrote that many bytes there.
+                let rows = unsafe { std::slice::from_raw_parts(at_or::<u8>(w, from), w[2] as usize) };
+                super::copy_texture_region_of(
+                    list,
+                    at_or(w, 3),
+                    [w[0] as u32, (w[0] >> 32) as u32, w[1] as u32],
+                    at_or(w, 3 + step),
+                    at(w, 3 + 2 * step, boxed),
+                    Some(rows),
                 );
             }
             _ => {}
