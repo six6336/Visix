@@ -257,6 +257,7 @@ pub fn run(
     crate::hooks::descriptor_tables(&hash, image.base());
     crate::hooks::wcheap_final(&hash, image.base());
     dlss(&hash, &image)?;
+    crate::upscaler_masks::install(&hash, image.base());
     if larp_hle::modules::d3d12x::virtual_hud()
         && let Some(mode) = larp_game::hooks::hooks(&hash).and_then(|hooks| hooks.upscaler_mode)
         && let Some(&output) = larp_core::NATIVE_OUTPUT.get()
@@ -270,6 +271,7 @@ pub fn run(
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
     crate::hooks::rain_height_range(&hash, image.base());
+    crate::hooks::q3_guard(&hash, image.base());
     let weather_hooked = crate::weather::install(&hash, image.base());
     // The rain fix (F10's Rain fix row, LARP_RAIN_FIX): the title's rainy
     // weather kinds have dry presets, so rain clouds bring no rain; this gives

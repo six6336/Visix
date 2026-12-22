@@ -87,6 +87,11 @@ pub(crate) fn ready() -> bool {
     asked() && crate::dlss::rr_available() && !GIVEN_UP.load(Relaxed)
 }
 
+/// Whether ray reconstruction upscales the frames, by the last upscaling.
+pub(crate) fn running() -> bool {
+    ready() && USED.load(Relaxed) > 0
+}
+
 pub fn status() -> String {
     if !crate::dlss::rr_available() {
         return "Unavailable (NGX SuperSamplingDenoising missing; check bin/dlss/nvngx_dlssd.dll).".to_owned();

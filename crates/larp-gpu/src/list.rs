@@ -1013,9 +1013,13 @@ pub(crate) struct Barrier {
 
 /// The barrier on host resources, or `None` if it names a resource the host
 /// GPU does not have (buffers so far), or is a transition of a texture:
-/// recorded here as the texture barrier it stands for
-/// (`crate::barriers::title_transition`).
-fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
+/// given to `moved`, for the texture barriers the call's transitions stand
+/// for (`crate::barriers::title_transitions`).
+fn host_barrier(
+    list: &crate::host::HostList,
+    b: &Barrier,
+    moved: &mut smallvec::SmallVec<[(usize, u32, u32, u32); 8]>,
+) -> Option<Barrier> {
     use windows::Win32::Graphics::Direct3D12::ID3D12Resource;
     use windows::core::Interface;
     // A title texture's host texture is named by enhanced barriers alone
@@ -1037,7 +1041,7 @@ fn host_barrier(list: &crate::host::HostList, b: &Barrier) -> Option<Barrier> {
             }
             if crate::resource::host_side(b.first).is_some() {
                 let (subresource, before) = (b.second as u32, (b.second >> 32) as u32);
-                crate::barriers::title_transition(list, b.first as usize, subresource, before, b.last as u32);
+                moved.push((b.first as usize, subresource, before, b.last as u32));
             }
             None
         }
@@ -1101,10 +1105,12 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const Barrier) -> 
     {
         // SAFETY: the title passes `count` barriers.
         let barriers = unsafe { std::slice::from_raw_parts(barriers, count as usize) };
+        let mut moved = smallvec::SmallVec::new();
         let mut host: Vec<Barrier> = barriers
             .iter()
-            .filter_map(|b| host_barrier(list, b))
+            .filter_map(|b| host_barrier(list, b, &mut moved))
             .collect();
+        crate::barriers::title_transitions(list, &moved);
         // Buffers have host copies, not resources the barrier can name:
         // a barrier on one waits for every shader write before it.
         if barriers.iter().any(|b| {
@@ -1343,6 +1349,31 @@ pub(crate) struct CopyLocation {
     footprint: crate::resource::PlacedFootprint,
 }
 
+const COPY_FOOTPRINT: u32 = 1;
+
+/// The bytes of a copy into a hair colour table as they are now, on the
+/// recording thread: a list written down is translated later, when the title
+/// may have written the next frame's rows there (`crate::hairtables`). `None`
+/// for every other copy, and where the bytes are the card's.
+pub(super) fn hair_rows(dst: &CopyLocation, src: &CopyLocation) -> Option<Vec<u8>> {
+    if src.kind != COPY_FOOTPRINT
+        || !crate::hairtables::read_at_recording(dst.kind == COPY_FOOTPRINT, dst.resource as usize)
+    {
+        return None;
+    }
+    let bytes = src.footprint.bytes()?;
+    let len = usize::try_from(bytes).ok()?;
+    let data = buffer_range(src.resource, src.footprint.offset, bytes)?;
+    if crate::regions::owned(data as usize, len) {
+        return None;
+    }
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(len).ok()?;
+    rows.resize(len, 0);
+    crate::host::fill_at_recording(rows.as_mut_ptr(), data, len);
+    Some(rows)
+}
+
 /// Texture to texture on the GPU; buffer to texture through an upload
 /// buffer filled at submission. Texture to buffer (read back) is not done
 /// yet.
@@ -1355,10 +1386,23 @@ extern "system" fn copy_texture_region(
     src: *const CopyLocation,
     source_box: *const [u32; 6],
 ) {
+    copy_texture_region_of(this, dst, [x, y, z], src, source_box, None);
+}
+
+/// [`copy_texture_region`], the source's bytes those of `rows` where they were
+/// read at the recording ([`hair_rows`]).
+pub(super) fn copy_texture_region_of(
+    this: This,
+    dst: *const CopyLocation,
+    [x, y, z]: [u32; 3],
+    src: *const CopyLocation,
+    source_box: *const [u32; 6],
+    rows: Option<&[u8]>,
+) {
     let _zone = larp_tracy::zone_fine!("list: copy texture region");
     use windows::Win32::Graphics::Direct3D12::{D3D12_BOX, D3D12_TEXTURE_COPY_LOCATION};
     use windows::core::Interface;
-    const FOOTPRINT: u32 = 1;
+    const FOOTPRINT: u32 = COPY_FOOTPRINT;
     // SAFETY: the title passes both locations (null is tolerated).
     let (Some(list), Some(&dst), Some(&src)) = (host_list(this), unsafe { dst.as_ref() }, unsafe {
         src.as_ref()
@@ -1424,7 +1468,15 @@ extern "system" fn copy_texture_region(
             };
             // The list owns this mapped D3D12 upload buffer. Wine can report
             // its address as MEM_FREE, so use the host-upload path.
-            list.defer_fill(staging, data, bytes as usize, crate::host::StepFrom::FillFootprint);
+            if let Some(rows) = rows.filter(|r| r.len() as u64 == bytes) {
+                // SAFETY: the list's upload memory of `bytes` bytes, apart from `rows`.
+                unsafe { std::ptr::copy_nonoverlapping(rows.as_ptr(), staging, rows.len()) };
+            } else if crate::hairtables::read_at_recording(dst.kind == FOOTPRINT, dst.resource as usize) {
+                // The title may write the next frame's rows there before the submission.
+                crate::host::fill_at_recording(staging, data, bytes as usize);
+            } else {
+                list.defer_fill(staging, data, bytes as usize, crate::host::StepFrom::FillFootprint);
+            }
             (buffer, 0)
         };
         from.resource = buffer.as_raw().cast_const().cast();

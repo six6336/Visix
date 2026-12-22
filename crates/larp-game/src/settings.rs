@@ -54,6 +54,10 @@ pub enum Target {
     /// The upscaled picture's sharpening (`larp_gpu::sharpen`): 0 off
     /// to 1.
     Sharpening,
+    /// The stabiliser of DLSS super resolution's picture
+    /// (`larp_gpu::stabilise`): 0 off, 1 the notch, 2 the temporal part,
+    /// 3 both, 4 both with looser thresholds.
+    Stabilise,
     /// Live exposure brightness offset in EV (`larp_gpu::planes`): -2.0 to +2.0.
     Exposure,
     HudPlacement,
@@ -109,6 +113,7 @@ impl Target {
             Target::Upscaler => Some("DLSS where the card has it, else FSR"),
             Target::UpscalerScale => Some("performance"),
             Target::Sharpening => Some("off"),
+            Target::Stabilise => Some("on"),
             Target::Exposure => Some("0.0 EV"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
@@ -141,6 +146,7 @@ impl Target {
             | Target::Reflex2
             | Target::Upscaler
             | Target::Sharpening
+            | Target::Stabilise
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
@@ -359,6 +365,16 @@ pub const SETTINGS: &[Setting] = &[
         ],
         when: When::Reset,
         env: Some("LARP_UPSCALER_SCALE"),
+    },
+    Setting {
+        key: "upscaler_stabilise",
+        page: Page::Picture,
+        label: "DLSS stabiliser",
+        about: "Takes the fine shimmer that half-size ray-traced reflections and shadows leave out of DLSS's picture: notch takes out patterns that alternate every pixel (native render size only), temporal steadies pixels that flicker with the last frames, on does both, strong does both with looser thresholds and on moving pixels too. Not for Ray Reconstruction, FSR or DittoSR.",
+        target: Target::Stabilise,
+        choices: &[c("off", 0.0), c("notch", 1.0), c("temporal", 2.0), c("on", 3.0), c("strong", 4.0)],
+        when: When::Now,
+        env: Some("LARP_DLSS_STABILISE"),
     },
     Setting {
         key: "upscaler_sharpening",
@@ -708,7 +724,9 @@ pub const SETTINGS: &[Setting] = &[
     },
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),
-    untested("global_illumination_quality", "Global illumination quality", "Quality of the global illumination.", 0x4a8, Kind::I32, QUALITY, When::Reset),
+    // Not When::Reset: the title keeps the least GI probe spacing it has had for the whole session
+    // (min of the two), so after Ultra a lower tier is not clean before a new start (Legend 8562474).
+    untested("global_illumination_quality", "Global illumination quality", "Quality of the global illumination.", 0x4a8, Kind::I32, QUALITY, When::Start("the title keeps its smallest GI probe spacing for the whole session")),
     untested("graphics_quality_preset", "Graphics quality preset", "The title's graphics preset number; no reader of it was found.", 0x4ac, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
     untested("lighting_quality", "Lighting quality", "Quality of the lighting.", 0x4b4, Kind::I32, QUALITY, When::Now),
     untested("local_shadow_quality", "Local shadow quality", "Quality of the shadows of local lights.", 0x4b8, Kind::I32, QUALITY, When::Reset),
