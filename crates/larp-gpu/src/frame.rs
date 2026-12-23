@@ -12,7 +12,7 @@
 
 use std::cell::RefCell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::object::{HRESULT, S_FALSE, S_OK, This};
@@ -142,17 +142,165 @@ static FRAME: AtomicU64 = AtomicU64::new(0);
 /// When the last frame began, for even pacing ([`even_pacing`]).
 static LAST_BEGIN: Mutex<Option<Instant>> = Mutex::new(None);
 
-/// `LARP_EVEN_PACING=1`: frames begin at least one interval apart, never
-/// sooner to catch up (see [`wait`]). Off unless set. (Zelbrad/VIda-LARP 6426a77.)
-fn even_pacing() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = std::env::var("LARP_EVEN_PACING").is_ok_and(|v| v.trim() == "1");
-        if on {
-            tracing::info!("frame pacing: even (a frame begins at least one interval after the last, never sooner to catch up)");
+/// How the title's frames are spaced (`LARP_FRAME_PACING`, the menu's `frame_pacing`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PacingMode {
+    /// On the clock's grid: a late frame is followed by one begun at once.
+    Cap = 0,
+    /// The interval follows the last frames' times, slowly (LARPing Man Bad).
+    Smooth = 1,
+    /// One interval after the last deadline, moved on when a frame is late (LARPing Man Bad).
+    Static = 2,
+    /// A frame begins at least one interval after the last, never sooner to catch up
+    /// (Zelbrad/VIda-LARP 6426a77). The default.
+    Even = 3,
+}
+
+impl PacingMode {
+    /// By its name; the default for any other text.
+    pub fn of(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "cap" => Self::Cap,
+            "smooth" => Self::Smooth,
+            "static" => Self::Static,
+            _ => Self::Even,
         }
-        on
-    })
+    }
+}
+
+/// The mode, or `UNREAD` until the environment is read.
+static PACING: AtomicU8 = AtomicU8::new(UNREAD);
+const UNREAD: u8 = u8::MAX;
+
+/// `LARP_FRAME_PACING`; without it `LARP_EVEN_PACING=0` is `cap`.
+fn pacing() -> PacingMode {
+    match PACING.load(Ordering::Relaxed) {
+        0 => PacingMode::Cap,
+        1 => PacingMode::Smooth,
+        2 => PacingMode::Static,
+        3 => PacingMode::Even,
+        _ => {
+            let mode = match std::env::var("LARP_FRAME_PACING") {
+                Ok(v) => PacingMode::of(&v),
+                Err(_) if std::env::var("LARP_EVEN_PACING").is_ok_and(|v| v.trim() == "0") => PacingMode::Cap,
+                Err(_) => PacingMode::Even,
+            };
+            tracing::info!(?mode, "frame pacing");
+            PACING.store(mode as u8, Ordering::Relaxed);
+            mode
+        }
+    }
+}
+
+/// The mode changed while the title runs.
+pub fn set_pacing(mode: PacingMode) {
+    PACING.store(mode as u8, Ordering::Relaxed);
+    *PACER.lock().unwrap_or_else(|e| e.into_inner()) = Pacer::NEW;
+    *LAST_BEGIN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    tracing::info!(?mode, "frame pacing: changed");
+}
+
+/// The state of [`PacingMode::Smooth`] and [`PacingMode::Static`], which space the title's
+/// blocking wait before each present. (LARPing Man Bad 0.8.1, `frame.rs`.)
+struct Pacer {
+    deadline: Option<Instant>,
+    last: Option<Instant>,
+    target_us: f64,
+}
+
+static PACER: Mutex<Pacer> = Mutex::new(Pacer::NEW);
+
+impl Pacer {
+    const NEW: Self = Self { deadline: None, last: None, target_us: 0.0 };
+
+    /// How long to wait at `now`, at most `limit`.
+    fn pace(&mut self, mode: PacingMode, now: Instant, cap: Duration, limit: Duration) -> Duration {
+        let cap = cap.max(Duration::from_millis(1));
+        if mode == PacingMode::Smooth {
+            let wait = self.smooth(now, cap).min(limit);
+            self.last = Some(now + wait);
+            wait
+        } else {
+            // A late frame moves the deadlines on: no frames begun at once after it.
+            let wait = self.deadline.map_or(Duration::ZERO, |d| d.saturating_duration_since(now)).min(limit);
+            self.deadline = Some(now + wait + cap);
+            wait
+        }
+    }
+
+    /// The interval rises faster than it falls, both by a bounded step; a halt of over a quarter
+    /// of a second (a loading screen) is left out.
+    fn smooth(&mut self, now: Instant, cap: Duration) -> Duration {
+        let min = cap.as_nanos() as f64 / 1_000.0;
+        let max = min.max(100_000.0);
+        self.target_us = self.target_us.clamp(min, max);
+        let Some(work) = self.last.map(|l| now.saturating_duration_since(l)) else {
+            return Duration::ZERO;
+        };
+        if work > Duration::from_millis(250) {
+            return Duration::ZERO;
+        }
+        let work = work.as_nanos() as f64 / 1_000.0;
+        let off = work.clamp(min, max) - self.target_us;
+        self.target_us += if off > 0.0 { (off * 0.25).min(2_000.0) } else { (off * 0.08).max(-500.0) };
+        Duration::from_nanos(((self.target_us - work).max(0.0) * 1_000.0) as u64)
+    }
+}
+
+/// The least time between frames while no window of ours is in front, in microseconds (0: as
+/// in front); `u64::MAX` until the environment is read.
+static UNFOCUSED_US: AtomicU64 = AtomicU64::new(u64::MAX);
+/// The last frame let go in the background: its number and when.
+static UNFOCUSED_LAST: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+
+/// The frame rate in the background (`LARP_UNFOCUSED_FPS`, the menu's `background_fps`); 0: as
+/// in front.
+pub fn set_unfocused_fps(fps: u32) {
+    UNFOCUSED_US.store(1_000_000u64.checked_div(u64::from(fps.min(1_000))).unwrap_or(0), Ordering::Relaxed);
+}
+
+fn unfocused_interval() -> Option<Duration> {
+    if UNFOCUSED_US.load(Ordering::Relaxed) == u64::MAX {
+        set_unfocused_fps(std::env::var("LARP_UNFOCUSED_FPS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0));
+    }
+    match UNFOCUSED_US.load(Ordering::Relaxed) {
+        0 => None,
+        us => Some(Duration::from_micros(us)),
+    }
+}
+
+fn in_front() -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut of = 0;
+    // SAFETY: a window handle asked for just now (or null, answered with 0) and our own out value.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut of) };
+    of == std::process::id()
+}
+
+/// What is left of the background's interval for frame `frame` at `now`: once a frame.
+fn unfocused_rest(last: &mut Option<(u64, Instant)>, frame: u64, now: Instant, interval: Duration) -> Duration {
+    let rest = match *last {
+        Some((of, _)) if of == frame => return Duration::ZERO,
+        Some((_, at)) => (at + interval).saturating_duration_since(now),
+        None => Duration::ZERO,
+    };
+    *last = Some((frame, now + rest));
+    rest
+}
+
+/// In the background, holds the frame about to be presented until the rate chosen for it.
+fn hold_in_background() {
+    let Some(interval) = unfocused_interval() else { return };
+    if in_front() {
+        return;
+    }
+    let rest = {
+        let mut last = UNFOCUSED_LAST.lock().unwrap_or_else(|e| e.into_inner());
+        unfocused_rest(&mut last, current(), Instant::now(), interval)
+    };
+    // No spinning: nobody watches the evenness, and the processor is to rest.
+    std::thread::sleep(rest);
 }
 
 /// Live `frame_rate` override from F10 (`larp_hle::settings::asking`, issue #219):
@@ -308,15 +456,19 @@ pub(crate) extern "system" fn wait(
     // tick that passed: sleeping on to the next one cost 17 ms of every
     // 730 ms frame (one run: "2.0 frame waits sleeping 16.8 ms"). Polls (a
     // time-out shorter than a tick) answer as before.
-    let even = origin && even_pacing() && limit >= clock_interval();
+    let blocking = limit >= clock_interval();
+    let mode = pacing();
+    let even = origin && mode == PacingMode::Even && blocking;
     if even {
-        // Even pacing (`LARP_EVEN_PACING=1`): a frame begins one interval after the last one
+        // Even pacing: a frame begins one interval after the last one
         // began, or at once if it is late, but never sooner. On the grid a late frame is
         // followed by one begun at once to catch up (presents 14 ms apart after 45 ms ones at a
         // 33 ms cap), which frame generation shows as a judder.
         let begun = *LAST_BEGIN.lock().unwrap_or_else(|e| e.into_inner());
         let now = Instant::now();
         wait = begun.map_or(Duration::ZERO, |b| (b + clock_interval()).saturating_duration_since(now));
+    } else if !origin && blocking && matches!(mode, PacingMode::Smooth | PacingMode::Static) {
+        wait = PACER.lock().unwrap_or_else(|e| e.into_inner()).pace(mode, Instant::now(), clock_interval(), limit);
     } else if limit >= wait
         && tick > last(kind).load(Ordering::Relaxed) + 1
     {
@@ -340,6 +492,9 @@ pub(crate) extern "system" fn wait(
         }
         S_OK
     };
+    if !origin && blocking {
+        hold_in_background();
+    }
     #[cfg(feature = "diagnostics")]
     {
         use crate::copystat::{C, add};
@@ -409,6 +564,45 @@ mod tests {
         sleep_precise(target);
         let elapsed = t.elapsed();
         assert!(elapsed >= target, "woke early: {elapsed:?} < {target:?}");
+    }
+
+    #[test]
+    fn a_late_frame_is_not_caught_up_and_a_loading_screen_is_left_out() {
+        let ms = Duration::from_millis;
+        let (cap, limit, start) = (ms(10), ms(1000), Instant::now());
+        let mut p = Pacer::NEW;
+        assert_eq!(p.pace(PacingMode::Static, start, cap, limit), ms(0));
+        assert_eq!(p.pace(PacingMode::Static, start + ms(4), cap, limit), ms(6));
+        assert_eq!(p.pace(PacingMode::Static, start + ms(45), cap, limit), ms(0));
+        assert_eq!(p.pace(PacingMode::Static, start + ms(47), cap, limit), ms(8), "a whole interval after the late one");
+        assert_eq!(p.pace(PacingMode::Static, start + ms(56), cap, ms(3)), ms(3), "never over the title's own limit");
+        let mut p = Pacer::NEW;
+        let mut now = start;
+        assert_eq!(p.pace(PacingMode::Smooth, now, cap, limit), ms(0));
+        for _ in 0..200 {
+            now += ms(20);
+            now += p.pace(PacingMode::Smooth, now, cap, limit);
+        }
+        assert!((p.target_us - 20_000.0).abs() < 200.0, "{}", p.target_us);
+        now += ms(12);
+        let wait = p.pace(PacingMode::Smooth, now, cap, limit);
+        assert!(wait > ms(6) && wait < ms(8), "a quick frame is held near the others: {wait:?}");
+        assert_eq!(p.pace(PacingMode::Smooth, now + ms(900), cap, limit), ms(0));
+        assert!(p.target_us > 15_000.0);
+    }
+
+    #[test]
+    fn the_background_rate_holds_each_frame_once() {
+        let ms = Duration::from_millis;
+        let (every, start) = (ms(50), Instant::now());
+        let mut last = None;
+        assert_eq!(unfocused_rest(&mut last, 1, start, every), ms(0));
+        assert_eq!(unfocused_rest(&mut last, 1, start + ms(5), every), ms(0), "its second wait");
+        assert_eq!(unfocused_rest(&mut last, 2, start + ms(10), every), ms(40));
+        assert_eq!(unfocused_rest(&mut last, 3, start + ms(60), every), ms(40));
+        assert_eq!(unfocused_rest(&mut last, 4, start + ms(500), every), ms(0));
+        assert_eq!(PacingMode::of("static"), PacingMode::Static);
+        assert_eq!(PacingMode::of(""), PacingMode::Even);
     }
 
     #[test]

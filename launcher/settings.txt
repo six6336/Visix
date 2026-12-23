@@ -2,17 +2,20 @@
 tab	look.tab.display
 section	look.section.output
 menu	display_mode	look.start.display_mode.label	look.start.display_mode.about	=windowed	start	LARP_DISPLAY_MODE	windowed=look.display.windowed|borderless=look.display.borderless
-picture	resolution	setting.resolution.label	setting.resolution.about	look.default.title_name	start	LARP_RESOLUTION	3840x2160=3840x2160|5120x1440=5120x1440|3440x1440=3440x1440|2560x1440=2560x1440|1920x1080=1920x1080|1664x936=1664x936|1280x720=1280x720
-picture	frame_rate	setting.frame_rate.label	setting.frame_rate.about	look.default.title_name	now	LARP_FRAME_RATE	25=25|30=30|40=40|60=60|120=120|240=240|unlimited=unlimited
-picture	sync_interval	setting.sync_interval.label	setting.sync_interval.about	look.default.title_name	reset		1=1|2=2|3=3|4=4
+picture	resolution	setting.resolution.label	setting.resolution.about	game	start	LARP_RESOLUTION	3840x2160=3840x2160|5120x1440=5120x1440|3440x1440=3440x1440|2560x1440=2560x1440|1920x1080=1920x1080|1664x936=1664x936|1280x720=1280x720
+picture	frame_rate	setting.frame_rate.label	setting.frame_rate.about	game	now	LARP_FRAME_RATE	25=25|30=30|40=40|60=60|120=120|240=240|unlimited=menu.choice.unlimited
+picture	sync_interval	setting.sync_interval.label	setting.sync_interval.about	game	reset		1=1|2=2|3=3|4=4
+menu	frame_pacing	look.start.frame_pacing.label	look.start.frame_pacing.about	=even	start	LARP_FRAME_PACING	even=look.pacing.even|cap=look.pacing.cap|smooth=look.pacing.smooth|static=look.pacing.static
+menu	background_fps	look.start.background_fps.label	look.start.background_fps.about	=0	start	LARP_UNFOCUSED_FPS	0=menu.choice.off|10=10|15=15|20=20|30=30|45=45|60=60|90=90|120=120
 section	look.section.image
-picture	gamma	setting.gamma.label	setting.gamma.about	look.default.title_name	now		0=0|1=1|2=2|3=3|4=4|5=5|6=6|7=7|8=8|9=9|10=10|11=11|12=12|13=13|14=14|15=15|16=16|17=17|18=18|19=19|20=20|21=21|22=22|23=23|24=24|25=25|26=26|27=27|28=28|29=29|30=30
+picture	gamma	setting.gamma.label	setting.gamma.about	game	now		0=0|1=1|2=2|3=3|4=4|5=5|6=6|7=7|8=8|9=9|10=10|11=11|12=12|13=13|14=14|15=15|16=16|17=17|18=18|19=19|20=20|21=21|22=22|23=23|24=24|25=25|26=26|27=27|28=28|29=29|30=30
 picture	exposure	setting.exposure.label	setting.exposure.about	*0.0	now	LARP_EXPOSURE	-2.0=-2.0|-1.5=-1.5|-1.0=-1.0|-0.75=-0.75|-0.5=-0.5|-0.25=-0.25|0.0=0.0|+0.25=+0.25|+0.5=+0.5|+0.75=+0.75|+1.0=+1.0|+1.5=+1.5|+2.0=+2.0
 picture	depth_of_field	setting.depth_of_field.label	setting.depth_of_field.about	*on	start	LARP_DEPTH_OF_FIELD	off=menu.choice.off|on=menu.choice.on
 picture	vignette	setting.vignette.label	setting.vignette.about	*on	start	LARP_VIGNETTE	off=menu.choice.off|on=menu.choice.on
 picture	heat_haze	setting.heat_haze.label	setting.heat_haze.about	*on	start	LARP_HEAT_HAZE	off=menu.choice.off|on=menu.choice.on
-picture	screen_edges	setting.screen_edges.label	setting.screen_edges.about	*on	now	LARP_SCREEN_EDGES	off=menu.choice.off|on=menu.choice.on
+picture	screen_edges	setting.screen_edges.label	setting.screen_edges.about	*on	now	LARP_SCREEN_EDGES	off=menu.choice.off|still=menu.choice.still|on=menu.choice.on
 picture	texture_filtering	setting.texture_filtering.label	setting.texture_filtering.about	*off	start	LARP_TEXTURE_FILTERING	off=menu.choice.off|2x=2x|4x=4x|8x=8x|16x=16x
+picture	hair_tile_shadows	setting.hair_tile_shadows.label	setting.hair_tile_shadows.about	*off	start	LARP_HAIR_TILE_SHADOWS	off=menu.choice.off|on=menu.choice.on
 picture	present_queue	setting.present_queue.label	setting.present_queue.about	*on	start	LARP_PRESENT_QUEUE	off=menu.choice.off|on=menu.choice.on
 section	look.section.weather
 picture	rain_fix	setting.rain_fix.label	setting.rain_fix.about	*off	now	LARP_RAIN_FIX	off=menu.choice.off|on=menu.choice.on
@@ -34,7 +37,7 @@ controls	invert_y	look.start.invert_y.label	look.start.invert_y.about	=0	start	L
 controls	wheel_invert	look.start.wheel_invert.label	look.start.wheel_invert.about	=0	start	LARP_WHEEL_SCROLL_INVERT	0=menu.choice.off|1=menu.choice.on
 section	look.section.camera
 picture	first_person	setting.first_person.label	setting.first_person.about	*off	now	LARP_FIRST_PERSON	off=menu.choice.off|on=menu.choice.on
-picture	first_person_fov	setting.first_person_fov.label	setting.first_person_fov.about	*look.default.title_name	now		70=70|75=75|80=80|85=85|90=90|95=95|100=100|105=105|110=110|115=115|120=120
+picture	first_person_fov	setting.first_person_fov.label	setting.first_person_fov.about	*84	now		70=70|75=75|80=80|85=85|90=90|95=95|100=100|105=105|110=110|115=115|120=120
 controls	vehicle_auto_center	look.start.vehicle_auto_center.label	look.start.vehicle_auto_center.about	=1	start	LARP_VEHICLE_AUTO_CENTER	1=menu.choice.on|auto=menu.choice.auto|0=menu.choice.off
 section	look.section.vehicle
 controls	keyboard_driving	controls.keyboard_driving.label	controls.about.keyboard_driving	=0	start	LARP_KEYBOARD_DRIVING	0=menu.choice.off|1=menu.choice.on
@@ -55,6 +58,10 @@ menu	panel_color	look.start.panel_color.label	look.start.panel_color.about	=blac
 menu	panel_theme	look.start.panel_theme.label	look.start.panel_theme.about	=turquoise	start	LARP_PANEL_THEME	turquoise=look.theme.turquoise|gray=look.theme.gray|classic=look.theme.classic
 section	look.section.panel_small
 menu	panel_small_detail	look.start.panel_small_detail.label	look.start.panel_small_detail.about	=1	start	LARP_PANEL_SMALL_DETAIL	1=menu.choice.on|0=menu.choice.off
+tab	look.tab.achievements
+section	look.section.notices
+menu	achievements	look.start.achievements.label	look.start.achievements.about	=sound	start	LARP_ACHIEVEMENTS	sound=look.achievements.sound|silent=look.achievements.silent|off=menu.choice.off
+section	look.tab.achievements
 tab	look.tab.memory
 section	look.section.memory
 menu	stream_budget	look.start.stream_budget.label	look.start.stream_budget.about	=	start	--stream-budget	=menu.choice.auto|2000=2000 MB|3000=3000 MB|4000=4000 MB|5000=5000 MB|6000=6000 MB
@@ -63,12 +70,12 @@ picture	nvapi_cvv	setting.nvapi_cvv.label	setting.nvapi_cvv.about	*off	start	LAR
 tab	look.tab.upscaling
 section	look.section.upscaler
 picture	upscaler	setting.upscaler.label	setting.upscaler.about	*card	reset	LARP_UPSCALER	off=menu.choice.off|dlss=dlss|fsr=fsr|dittosr=dittosr|xess=xess
-picture	scaling_mode	setting.scaling_mode.label	setting.scaling_mode.about	look.default.title_name	reset		1/1=1/1|1/2=1/2|2/3=2/3|3/4=3/4|4/5=4/5|5/6=5/6|7/8=7/8|9/10=9/10|11/12=11/12|14/15=14/15|29/30=29/30
+picture	scaling_mode	setting.scaling_mode.label	setting.scaling_mode.about	game	reset		1/1=1/1|1/2=1/2|2/3=2/3|3/4=3/4|4/5=4/5|5/6=5/6|7/8=7/8|9/10=9/10|11/12=11/12|14/15=14/15|29/30=29/30
 picture	upscaler_mode	setting.upscaler_mode.label	setting.upscaler_mode.about	*performance	reset	LARP_UPSCALER_SCALE	native=menu.choice.native|ultra quality=menu.choice.ultra_quality|quality=menu.choice.quality|balanced=menu.choice.balanced|performance=menu.choice.performance|ultra performance=menu.choice.ultra_performance
 picture	upscaler_stabilise	setting.upscaler_stabilise.label	setting.upscaler_stabilise.about	*on	now	LARP_DLSS_STABILISE	off=menu.choice.off|notch=notch|temporal=temporal|on=menu.choice.on|strong=strong
 picture	upscaler_sharpening	setting.upscaler_sharpening.label	setting.upscaler_sharpening.about	*off	now	LARP_SHARPENING	off=menu.choice.off|0.1=0.1|0.2=0.2|0.3=0.3|0.4=0.4|0.5=0.5|0.6=0.6|0.7=0.7|0.8=0.8|0.9=0.9|1=1
 section	look.section.detail
-picture	taa	setting.taa.label	setting.taa.about	look.default.title_name	reset		0=0|1=1|2=2
+picture	taa	setting.taa.label	setting.taa.about	game	reset		0=0|1=1|2=2
 picture	texture_detail	setting.texture_detail.label	setting.texture_detail.about	*full	now	LARP_TEXTURE_DETAIL	full=menu.choice.full|1 level down=menu.choice.1_level_down|2 levels down=menu.choice.2_levels_down
 picture	reflection_clarity	setting.reflection_clarity.label	setting.reflection_clarity.about	*off	now	LARP_RT_CLARITY	off=menu.choice.off|crisp=crisp|raw=raw|auto=menu.choice.auto
 picture	full_reflections	setting.full_reflections.label	setting.full_reflections.about	*off	start	LARP_FULL_REFLECTIONS	off=menu.choice.off|on=menu.choice.on
@@ -83,95 +90,97 @@ menu	mfg_unlocker	look.start.mfg_unlocker.label	look.start.mfg_unlocker.about	=0
 section	look.section.latency
 picture	reflex	setting.reflex.label	setting.reflex.about	*on	now	LARP_REFLEX	off=menu.choice.off|on=menu.choice.on|boost=menu.choice.boost
 section	look.section.blur
-picture	motion_blur	setting.motion_blur.label	setting.motion_blur.about	look.default.title_name	reset		off=menu.choice.off|on=menu.choice.on
-picture	motion_blur_limit	setting.motion_blur_limit.label	setting.motion_blur_limit.about	look.default.title_name	now		4=4|8=8|12=12|16=16|24=24|32=32
-picture	motion_blur_scale	setting.motion_blur_scale.label	setting.motion_blur_scale.about	look.default.title_name	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2
+picture	motion_blur	setting.motion_blur.label	setting.motion_blur.about	game	reset		off=menu.choice.off|on=menu.choice.on
+picture	motion_blur_limit	setting.motion_blur_limit.label	setting.motion_blur_limit.about	game	now		4=4|8=8|12=12|16=16|24=24|32=32
+picture	motion_blur_scale	setting.motion_blur_scale.label	setting.motion_blur_scale.about	game	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2
 tab	look.tab.quality
 section	look.section.untested
-untested	desired_fps	setting.desired_fps.label	setting.desired_fps.about	look.default.title_name	now		30=30|40=40|60=60
-untested	global_illumination_quality	setting.global_illumination_quality.label	setting.global_illumination_quality.about	look.default.title_name	start		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	graphics_quality_preset	setting.graphics_quality_preset.label	setting.graphics_quality_preset.about	look.default.title_name	now		0=0|1=1|2=2|3=3
-untested	lighting_quality	setting.lighting_quality.label	setting.lighting_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	mirror_quality	setting.mirror_quality.label	setting.mirror_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	particle_quality	setting.particle_quality.label	setting.particle_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	reflection_quality	setting.reflection_quality.label	setting.reflection_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	subsurface_scatter_quality	setting.subsurface_scatter_quality.label	setting.subsurface_scatter_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	tessellation	setting.tessellation.label	setting.tessellation.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	async_compute_enabled	setting.async_compute_enabled.label	setting.async_compute_enabled.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	alpha_transmission	setting.alpha_transmission.label	setting.alpha_transmission.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	bvh_quality	setting.bvh_quality.label	setting.bvh_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	damage_models_enabled	setting.damage_models_enabled.label	setting.damage_models_enabled.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	decal_quality	setting.decal_quality.label	setting.decal_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	deepsurface_quality	setting.deepsurface_quality.label	setting.deepsurface_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	fur_display_quality	setting.fur_display_quality.label	setting.fur_display_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	hair_gpu_memory_budget	setting.hair_gpu_memory_budget.label	setting.hair_gpu_memory_budget.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	hair_simulation_quality	setting.hair_simulation_quality.label	setting.hair_simulation_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	max_tex_upgrades_per_frame	setting.max_tex_upgrades_per_frame.label	setting.max_tex_upgrades_per_frame.about	look.default.title_name	now		1=1|2=2|5=5|10=10|20=20|40=40
-untested	lens_flares_screen_res_div_exponent	setting.lens_flares_screen_res_div_exponent.label	setting.lens_flares_screen_res_div_exponent.about	look.default.title_name	now		0=0|1=1|2=2|3=3|4=4
-untested	pom_quality	setting.pom_quality.label	setting.pom_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	sharpen_intensity	setting.sharpen_intensity.label	setting.sharpen_intensity.about	look.default.title_name	now		0=0|0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.25=1.25|1.5=1.5|2=2
-untested	ssro_sample_count	setting.ssro_sample_count.label	setting.ssro_sample_count.about	look.default.title_name	now		1=1|2=2|4=4|8=8
-untested	transfer_queues_enabled	setting.transfer_queues_enabled.label	setting.transfer_queues_enabled.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	tree_quality	setting.tree_quality.label	setting.tree_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	tree_tessellation_enabled	setting.tree_tessellation_enabled.label	setting.tree_tessellation_enabled.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	imposter_quality	setting.imposter_quality.label	setting.imposter_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	vehicle_hd_count	setting.vehicle_hd_count.label	setting.vehicle_hd_count.about	look.default.title_name	now		0=0|1=1|2=2|3=3|4=4|6=6|8=8
-untested	map_msaa	setting.map_msaa.label	setting.map_msaa.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	vrs_enabled	setting.vrs_enabled.label	setting.vrs_enabled.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	timecycle_quality	setting.timecycle_quality.label	setting.timecycle_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	desired_fps	setting.desired_fps.label	setting.desired_fps.about	game	now		30=30|40=40|60=60
+untested	ambient_lighting_quality	setting.ambient_lighting_quality.label	setting.ambient_lighting_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	global_illumination_quality	setting.global_illumination_quality.label	setting.global_illumination_quality.about	game	start		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	graphics_quality_preset	setting.graphics_quality_preset.label	setting.graphics_quality_preset.about	game	now		0=0|1=1|2=2|3=3
+untested	lighting_quality	setting.lighting_quality.label	setting.lighting_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	mirror_quality	setting.mirror_quality.label	setting.mirror_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	particle_quality	setting.particle_quality.label	setting.particle_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	reflection_quality	setting.reflection_quality.label	setting.reflection_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	subsurface_scatter_quality	setting.subsurface_scatter_quality.label	setting.subsurface_scatter_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	tessellation	setting.tessellation.label	setting.tessellation.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	async_compute_enabled	setting.async_compute_enabled.label	setting.async_compute_enabled.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	alpha_transmission	setting.alpha_transmission.label	setting.alpha_transmission.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	bvh_quality	setting.bvh_quality.label	setting.bvh_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	damage_models_enabled	setting.damage_models_enabled.label	setting.damage_models_enabled.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	decal_quality	setting.decal_quality.label	setting.decal_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	deepsurface_quality	setting.deepsurface_quality.label	setting.deepsurface_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	fur_display_quality	setting.fur_display_quality.label	setting.fur_display_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	hair_gpu_memory_budget	setting.hair_gpu_memory_budget.label	setting.hair_gpu_memory_budget.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	hair_simulation_quality	setting.hair_simulation_quality.label	setting.hair_simulation_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	max_tex_upgrades_per_frame	setting.max_tex_upgrades_per_frame.label	setting.max_tex_upgrades_per_frame.about	game	now		1=1|2=2|5=5|10=10|20=20|40=40
+untested	lens_flares_screen_res_div_exponent	setting.lens_flares_screen_res_div_exponent.label	setting.lens_flares_screen_res_div_exponent.about	game	now		0=0|1=1|2=2|3=3|4=4
+untested	particle_lighting_quality	setting.particle_lighting_quality.label	setting.particle_lighting_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	pom_quality	setting.pom_quality.label	setting.pom_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	sharpen_intensity	setting.sharpen_intensity.label	setting.sharpen_intensity.about	game	now		0=0|0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.25=1.25|1.5=1.5|2=2
+untested	ssro_sample_count	setting.ssro_sample_count.label	setting.ssro_sample_count.about	game	now		1=1|2=2|4=4|8=8
+untested	transfer_queues_enabled	setting.transfer_queues_enabled.label	setting.transfer_queues_enabled.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	tree_quality	setting.tree_quality.label	setting.tree_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	tree_tessellation_enabled	setting.tree_tessellation_enabled.label	setting.tree_tessellation_enabled.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	imposter_quality	setting.imposter_quality.label	setting.imposter_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	vehicle_hd_count	setting.vehicle_hd_count.label	setting.vehicle_hd_count.about	game	now		0=0|1=1|2=2|3=3|4=4|6=6|8=8
+untested	map_msaa	setting.map_msaa.label	setting.map_msaa.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	vrs_enabled	setting.vrs_enabled.label	setting.vrs_enabled.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	timecycle_quality	setting.timecycle_quality.label	setting.timecycle_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 tab	look.tab.shadows
 section	look.section.untested
-untested	directional_shadow_quality	setting.directional_shadow_quality.label	setting.directional_shadow_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	local_shadow_quality	setting.local_shadow_quality.label	setting.local_shadow_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	directional_screen_space_shadow_quality	setting.directional_screen_space_shadow_quality.label	setting.directional_screen_space_shadow_quality.about	look.default.title_name	now		0=0|1=1|2=2|3=3
-untested	rt_directional_shadows	setting.rt_directional_shadows.label	setting.rt_directional_shadows.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	rt_local_shadows	setting.rt_local_shadows.label	setting.rt_local_shadows.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	rt_lod_light_shadows	setting.rt_lod_light_shadows.label	setting.rt_lod_light_shadows.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	rt_dynamic_shadows	setting.rt_dynamic_shadows.label	setting.rt_dynamic_shadows.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	shadow_alpha_shadow_quality	setting.shadow_alpha_shadow_quality.label	setting.shadow_alpha_shadow_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	shadow_alpha_tinted_shadows	setting.shadow_alpha_tinted_shadows.label	setting.shadow_alpha_tinted_shadows.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	shadow_grass_shadows	setting.shadow_grass_shadows.label	setting.shadow_grass_shadows.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	shadow_long_shadows	setting.shadow_long_shadows.label	setting.shadow_long_shadows.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	shadow_particle_shadows	setting.shadow_particle_shadows.label	setting.shadow_particle_shadows.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	shadow_soft_shadows	setting.shadow_soft_shadows.label	setting.shadow_soft_shadows.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	world_height_shadow_quality	setting.world_height_shadow_quality.label	setting.world_height_shadow_quality.about	look.default.title_name	now		0=0|1=1|2=2|3=3
+untested	directional_shadow_quality	setting.directional_shadow_quality.label	setting.directional_shadow_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	local_shadow_quality	setting.local_shadow_quality.label	setting.local_shadow_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	directional_screen_space_shadow_quality	setting.directional_screen_space_shadow_quality.label	setting.directional_screen_space_shadow_quality.about	game	now		0=0|1=1|2=2|3=3
+untested	rt_directional_shadows	setting.rt_directional_shadows.label	setting.rt_directional_shadows.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	rt_local_shadows	setting.rt_local_shadows.label	setting.rt_local_shadows.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	rt_lod_light_shadows	setting.rt_lod_light_shadows.label	setting.rt_lod_light_shadows.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	rt_dynamic_shadows	setting.rt_dynamic_shadows.label	setting.rt_dynamic_shadows.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	shadow_alpha_shadow_quality	setting.shadow_alpha_shadow_quality.label	setting.shadow_alpha_shadow_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	shadow_alpha_tinted_shadows	setting.shadow_alpha_tinted_shadows.label	setting.shadow_alpha_tinted_shadows.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	shadow_grass_shadows	setting.shadow_grass_shadows.label	setting.shadow_grass_shadows.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	shadow_long_shadows	setting.shadow_long_shadows.label	setting.shadow_long_shadows.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	shadow_particle_shadows	setting.shadow_particle_shadows.label	setting.shadow_particle_shadows.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	shadow_soft_shadows	setting.shadow_soft_shadows.label	setting.shadow_soft_shadows.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	world_height_shadow_quality	setting.world_height_shadow_quality.label	setting.world_height_shadow_quality.about	game	now		0=0|1=1|2=2|3=3
 tab	look.tab.textures
 section	look.section.untested
-untested	texture_quality	setting.texture_quality.label	setting.texture_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	decoration_resolution_shift	setting.decoration_resolution_shift.label	setting.decoration_resolution_shift.about	look.default.title_name	reset		0=0|1=1|2=2|3=3
-untested	grass_lod	setting.grass_lod.label	setting.grass_lod.about	look.default.title_name	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
-untested	lod_scale	setting.lod_scale.label	setting.lod_scale.about	look.default.title_name	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
-untested	tex_lod_scale_global	setting.tex_lod_scale_global.label	setting.tex_lod_scale_global.about	look.default.title_name	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
-untested	tex_lod_scale_mat_high	setting.tex_lod_scale_mat_high.label	setting.tex_lod_scale_mat_high.about	look.default.title_name	now		0.0625=0.0625|0.125=0.125|0.1875=0.1875|0.25=0.25|0.375=0.375|0.5=0.5|1=1
-untested	tex_lod_scale_mat_med	setting.tex_lod_scale_mat_med.label	setting.tex_lod_scale_mat_med.about	look.default.title_name	now		0.125=0.125|0.25=0.25|0.375=0.375|0.5=0.5|0.75=0.75|1=1|2=2
-untested	tex_lod_scale_mat_low	setting.tex_lod_scale_mat_low.label	setting.tex_lod_scale_mat_low.about	look.default.title_name	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
-untested	tex_lod_scale_buildings	setting.tex_lod_scale_buildings.label	setting.tex_lod_scale_buildings.about	look.default.title_name	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
-untested	tex_lod_scale_objects	setting.tex_lod_scale_objects.label	setting.tex_lod_scale_objects.about	look.default.title_name	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
-untested	tex_lod_scale_hd	setting.tex_lod_scale_hd.label	setting.tex_lod_scale_hd.about	look.default.title_name	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
-untested	tex_lod_scale_orphan_hd	setting.tex_lod_scale_orphan_hd.label	setting.tex_lod_scale_orphan_hd.about	look.default.title_name	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
-untested	tex_lod_scale_lod	setting.tex_lod_scale_lod.label	setting.tex_lod_scale_lod.about	look.default.title_name	now		0.5=0.5|1=1|1.5=1.5|2=2|3=3|4=4|8=8
-untested	tex_lod_scale_slod1	setting.tex_lod_scale_slod1.label	setting.tex_lod_scale_slod1.about	look.default.title_name	now		1=1|2=2|3=3|4=4|6=6|8=8|16=16
-untested	tex_lod_scale_slod2	setting.tex_lod_scale_slod2.label	setting.tex_lod_scale_slod2.about	look.default.title_name	now		2=2|4=4|6=6|8=8|12=12|16=16|32=32
-untested	tex_lod_scale_slod3	setting.tex_lod_scale_slod3.label	setting.tex_lod_scale_slod3.about	look.default.title_name	now		4=4|8=8|12=12|16=16|24=24|32=32|64=64
-untested	tex_lod_scale_slod4	setting.tex_lod_scale_slod4.label	setting.tex_lod_scale_slod4.about	look.default.title_name	now		8=8|16=16|24=24|32=32|48=48|64=64|128=128
-untested	small_cull_threshold	setting.small_cull_threshold.label	setting.small_cull_threshold.about	look.default.title_name	now		0=0|0.5=0.5|1=1|2=2|4=4
-untested	texture_streaming_quality	setting.texture_streaming_quality.label	setting.texture_streaming_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	ped_max_texture_quality	setting.ped_max_texture_quality.label	setting.ped_max_texture_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	ped_prop_max_texture_quality	setting.ped_prop_max_texture_quality.label	setting.ped_prop_max_texture_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	vehicle_lod_bias	setting.vehicle_lod_bias.label	setting.vehicle_lod_bias.about	look.default.title_name	now		-1=-1|-0.5=-0.5|0=0|0.5=0.5|1=1
-untested	vehicle_max_texture_quality	setting.vehicle_max_texture_quality.label	setting.vehicle_max_texture_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	weapon_max_texture_quality	setting.weapon_max_texture_quality.label	setting.weapon_max_texture_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	manual_mip_bias	setting.manual_mip_bias.label	setting.manual_mip_bias.about	look.default.title_name	now		-2=-2|-1=-1|-0.5=-0.5|0=0|0.5=0.5|1=1
+untested	texture_quality	setting.texture_quality.label	setting.texture_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	decoration_resolution_shift	setting.decoration_resolution_shift.label	setting.decoration_resolution_shift.about	game	reset		0=0|1=1|2=2|3=3
+untested	grass_lod	setting.grass_lod.label	setting.grass_lod.about	game	now		0.25=0.25|0.5=0.5|0.75=0.75|0.8=0.8|1=1|1.5=1.5|2=2|4=4
+untested	lod_scale	setting.lod_scale.label	setting.lod_scale.about	game	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
+untested	tex_lod_scale_global	setting.tex_lod_scale_global.label	setting.tex_lod_scale_global.about	game	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
+untested	tex_lod_scale_mat_high	setting.tex_lod_scale_mat_high.label	setting.tex_lod_scale_mat_high.about	game	now		0.0625=0.0625|0.125=0.125|0.1875=0.1875|0.25=0.25|0.375=0.375|0.5=0.5|1=1
+untested	tex_lod_scale_mat_med	setting.tex_lod_scale_mat_med.label	setting.tex_lod_scale_mat_med.about	game	now		0.125=0.125|0.25=0.25|0.375=0.375|0.5=0.5|0.75=0.75|1=1|2=2
+untested	tex_lod_scale_mat_low	setting.tex_lod_scale_mat_low.label	setting.tex_lod_scale_mat_low.about	game	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
+untested	tex_lod_scale_buildings	setting.tex_lod_scale_buildings.label	setting.tex_lod_scale_buildings.about	game	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
+untested	tex_lod_scale_objects	setting.tex_lod_scale_objects.label	setting.tex_lod_scale_objects.about	game	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
+untested	tex_lod_scale_hd	setting.tex_lod_scale_hd.label	setting.tex_lod_scale_hd.about	game	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
+untested	tex_lod_scale_orphan_hd	setting.tex_lod_scale_orphan_hd.label	setting.tex_lod_scale_orphan_hd.about	game	now		0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.5=1.5|2=2|4=4
+untested	tex_lod_scale_lod	setting.tex_lod_scale_lod.label	setting.tex_lod_scale_lod.about	game	now		0.5=0.5|1=1|1.5=1.5|2=2|3=3|4=4|8=8
+untested	tex_lod_scale_slod1	setting.tex_lod_scale_slod1.label	setting.tex_lod_scale_slod1.about	game	now		1=1|2=2|3=3|4=4|6=6|8=8|16=16
+untested	tex_lod_scale_slod2	setting.tex_lod_scale_slod2.label	setting.tex_lod_scale_slod2.about	game	now		2=2|4=4|6=6|8=8|12=12|16=16|32=32
+untested	tex_lod_scale_slod3	setting.tex_lod_scale_slod3.label	setting.tex_lod_scale_slod3.about	game	now		4=4|8=8|12=12|16=16|24=24|32=32|64=64
+untested	tex_lod_scale_slod4	setting.tex_lod_scale_slod4.label	setting.tex_lod_scale_slod4.about	game	now		8=8|16=16|24=24|32=32|48=48|64=64|128=128
+untested	small_cull_threshold	setting.small_cull_threshold.label	setting.small_cull_threshold.about	game	now		0=0|0.5=0.5|1=1|2=2|4=4
+untested	texture_streaming_quality	setting.texture_streaming_quality.label	setting.texture_streaming_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	ped_max_texture_quality	setting.ped_max_texture_quality.label	setting.ped_max_texture_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	ped_prop_max_texture_quality	setting.ped_prop_max_texture_quality.label	setting.ped_prop_max_texture_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	vehicle_lod_bias	setting.vehicle_lod_bias.label	setting.vehicle_lod_bias.about	game	now		-1=-1|-0.5=-0.5|0=0|0.5=0.5|1=1
+untested	vehicle_max_texture_quality	setting.vehicle_max_texture_quality.label	setting.vehicle_max_texture_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	weapon_max_texture_quality	setting.weapon_max_texture_quality.label	setting.weapon_max_texture_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	manual_mip_bias	setting.manual_mip_bias.label	setting.manual_mip_bias.about	game	now		-2=-2|-1.5=-1.5|-1=-1|-0.5=-0.5|0=0|0.5=0.5|1=1
 tab	look.tab.water
 section	look.section.untested
-untested	volumetrics_quality	setting.volumetrics_quality.label	setting.volumetrics_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	water_quality	setting.water_quality.label	setting.water_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	volumetrics_lighting_quality	setting.volumetrics_lighting_quality.label	setting.volumetrics_lighting_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	volumetrics_raymarch_resolution_unclamped	setting.volumetrics_raymarch_resolution_unclamped.label	setting.volumetrics_raymarch_resolution_unclamped.about	look.default.title_name	reset		off=menu.choice.off|on=menu.choice.on
-untested	water_lighting_quality	setting.water_lighting_quality.label	setting.water_lighting_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	water_reflection_res_x	setting.water_reflection_res_x.label	setting.water_reflection_res_x.about	look.default.title_name	now		256=256|512=512|1024=1024|2048=2048
-untested	water_reflection_res_y	setting.water_reflection_res_y.label	setting.water_reflection_res_y.about	look.default.title_name	now		128=128|256=256|512=512|1024=1024
-untested	water_reflection_ssr	setting.water_reflection_ssr.label	setting.water_reflection_ssr.about	look.default.title_name	now		off=menu.choice.off|on=menu.choice.on
-untested	water_simulation_quality	setting.water_simulation_quality.label	setting.water_simulation_quality.about	look.default.title_name	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	water_surface_wave_sim_quality	setting.water_surface_wave_sim_quality.label	setting.water_surface_wave_sim_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	water_tessellation_quality	setting.water_tessellation_quality.label	setting.water_tessellation_quality.about	look.default.title_name	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	volumetrics_quality	setting.volumetrics_quality.label	setting.volumetrics_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	water_quality	setting.water_quality.label	setting.water_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	volumetrics_lighting_quality	setting.volumetrics_lighting_quality.label	setting.volumetrics_lighting_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	volumetrics_raymarch_resolution_unclamped	setting.volumetrics_raymarch_resolution_unclamped.label	setting.volumetrics_raymarch_resolution_unclamped.about	game	reset		off=menu.choice.off|on=menu.choice.on
+untested	water_lighting_quality	setting.water_lighting_quality.label	setting.water_lighting_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	water_reflection_res_x	setting.water_reflection_res_x.label	setting.water_reflection_res_x.about	game	now		256=256|512=512|1024=1024|2048=2048
+untested	water_reflection_res_y	setting.water_reflection_res_y.label	setting.water_reflection_res_y.about	game	now		128=128|256=256|512=512|1024=1024
+untested	water_reflection_ssr	setting.water_reflection_ssr.label	setting.water_reflection_ssr.about	game	now		off=menu.choice.off|on=menu.choice.on
+untested	water_simulation_quality	setting.water_simulation_quality.label	setting.water_simulation_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	water_surface_wave_sim_quality	setting.water_surface_wave_sim_quality.label	setting.water_surface_wave_sim_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	water_tessellation_quality	setting.water_tessellation_quality.label	setting.water_tessellation_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra

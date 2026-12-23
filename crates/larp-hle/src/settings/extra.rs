@@ -131,6 +131,24 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("windowed", "look.display.windowed"), ("borderless", "look.display.borderless")],
         first: Some("LARP_DISPLAY_MODE"),
     },
+    Start {
+        key: "background_fps",
+        store: Store::Menu,
+        values: &[("0", "menu.choice.off"), ("10", "10"), ("15", "15"), ("20", "20"), ("30", "30"), ("45", "45"), ("60", "60"), ("90", "90"), ("120", "120")],
+        first: Some("LARP_UNFOCUSED_FPS"),
+    },
+    Start {
+        key: "frame_pacing",
+        store: Store::Menu,
+        values: &[("even", "look.pacing.even"), ("cap", "look.pacing.cap"), ("smooth", "look.pacing.smooth"), ("static", "look.pacing.static")],
+        first: Some("LARP_FRAME_PACING"),
+    },
+    Start {
+        key: "achievements",
+        store: Store::Menu,
+        values: &[("sound", "look.achievements.sound"), ("silent", "look.achievements.silent"), ("off", "menu.choice.off")],
+        first: Some("LARP_ACHIEVEMENTS"),
+    },
     Start { key: "stretch", store: Store::Menu, values: OFF_ON, first: Some("LARP_STRETCH") },
     Start {
         key: "stream_budget",
@@ -255,6 +273,10 @@ pub(super) fn current(s: &State, i: usize) -> usize {
 
 /// The value an option has when the file has none: the first, but for the panels' size, whose
 /// default (100 %) is in the middle so that smaller sizes come before it.
+pub(super) fn default_place(i: usize) -> usize {
+    default_of(&STARTS[i])
+}
+
 fn default_of(o: &Start) -> usize {
     if o.key == "panel_scale" { o.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 }
 }
@@ -298,6 +320,21 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         // At once: the panels read it at their next painting.
         larp_gpu::overlay::panels::set(o.key, value);
         println!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
+        return;
+    }
+    if o.key == "background_fps" {
+        larp_gpu::frame::set_unfocused_fps(value.parse().unwrap_or(0));
+        println!("settings       menu: background_fps -> {}", name(o.values[to].1));
+        return;
+    }
+    if o.key == "frame_pacing" {
+        larp_gpu::frame::set_pacing(larp_gpu::frame::PacingMode::of(value));
+        println!("settings       menu: frame_pacing -> {}", name(o.values[to].1));
+        return;
+    }
+    if o.key == "achievements" {
+        crate::achievements::set_notices(value);
+        println!("settings       menu: achievements -> {}", name(o.values[to].1));
         return;
     }
     if o.key == "display_mode" {
@@ -581,6 +618,7 @@ mod tests {
             manager: None,
             live: false,
             applied: false,
+            seen: Default::default(),
         };
         let kept = |s: &State| menu::value(s, "display_mode");
         alt_enter_switched(&mut s, true);

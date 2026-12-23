@@ -13,6 +13,35 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 - **Release mouse:** Press **`F10`** (opens the settings overlay) or **`Alt+Tab`** out of the window.
 
 ### Default PC Keyboard & Mouse Bindings
+The default profile is **Visix**: on foot, in the HUD and hand to hand the PC keys of Red Dead Redemption 2, at the wheel and in the air those of Grand Theft Auto V. The game knows only the pad's buttons, so two actions of one button share its keys, and the key caps on the screen name the on-foot keys.
+
+| Keys | Pad | On foot | In a vehicle | Pilot's seat |
+|---|---|---|---|---|
+| `Shift` | `LS` | run | lean forward | |
+| `Space` | `A` | jump, climb | handbrake | fire (`RB`) |
+| `Ctrl` | `B` | crouch | lean back | |
+| `F` | `X` | melee | get out (`Y`) | get out (`Y`) |
+| `R` | `X` | reload | `X` | |
+| `E` | `Y` | interact, enter | `Y` | `Y` |
+| `Q` | `RB` | cover | radio (D-pad Left) | `RB` |
+| `Tab` | `LB` | weapon wheel | `LB` | `LB` |
+| `C` | `RS` | look behind | look behind | look behind |
+| `Caps Lock` | `LS`+`RS` | focus | | |
+| `V`, `M` | View | map | map | map |
+| `P`, `Esc` | Menu | pause | pause | pause |
+| `Alt`, Down | D-pad Down | info | | |
+| `B`, Right | D-pad Right | satchel | | |
+| Wheel click, Up | D-pad Up | phone | phone | phone |
+| `G` | | walk slowly | horn (`LS`) | landing gear (`LS`) |
+| `H`, `X` | | | lights, duck (`B`) | |
+| `W` / `S` | | move | gas / brake | throttle up / down (`RT` / `LT`) |
+| `A` / `D` | | move | steer | rudder (`X` / `B`) |
+| `Num8` / `Num5`, `Num4` / `Num6` | | | | nose down / up, roll |
+| Left / right mouse | `RT` / `LT` | shoot / aim | shoot (`RB`) / - | fire (`RB`) / `LT` |
+
+The vehicle keys need `keyboard_driving`, which the launcher turns on for keyboard and mouse.
+
+### The Modern PC layout (the default of earlier versions)
 
 | Action | Default Key / Mouse Button | Xbox Equivalent |
 |---|---|---|
@@ -40,7 +69,7 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 | **Borderless Window Toggle** | **`Alt + Enter`** | — |
 
 ### Controls profiles
-`F10` → Controls starts with a **Controls profile** row. **Modern PC (default)** is the built-in layout above (the ini names follow Xbox buttons: `sprint` is A, `jump` is X, `crouch` is L3). **Classic PC** maps traditional PC action-game keys onto the title's Default pad scheme so the in-game *effects* match: `Shift` runs (L3, not A), `Space` jumps (A, not X), `Ctrl` crouches (B, not L3), `F`/`E` interact or enter (Y), `Q` takes cover (RB), `Tab` is the loadout (LB), `C` looks behind (R3), `Caps Lock` is Focus, `Mouse3`/`B` melee (X), `V`/`M` the map (View), `T` the phone, and — in a vehicle — `G` horn (L3), `Q` radio / vehicle menu (D-pad Left), `H` headlights (B), `Space` handbrake (A); in an aircraft's pilot seat the flight keys (below); `Mouse4` / `Mouse5` held for the puzzle drag (below). A `profile = classic` file written before those keys existed stays Classic PC and takes them at the next start. Picking a preset replaces every binding (sensitivity and the other options stay); changing even one binding turns the profile into **Custom**. It is saved as `profile = modern|classic|custom` in `controls.ini`; a file without that line is Modern PC when it binds nothing, Classic PC when it holds exactly that layout, and Custom otherwise, so existing files keep working unchanged. This Classic PC mapping is for the title's **Default** control scheme (not Classic).
+`F10` → Controls starts with a **Controls profile** row. **Visix (default)** is the first table above, **Modern PC** the second (the ini names follow Xbox buttons: `sprint` is A, `jump` is X, `crouch` is L3). **Classic PC** maps traditional PC action-game keys onto the title's Default pad scheme so the in-game *effects* match: `Shift` runs (L3, not A), `Space` jumps (A, not X), `Ctrl` crouches (B, not L3), `F`/`E` interact or enter (Y), `Q` takes cover (RB), `Tab` is the loadout (LB), `C` looks behind (R3), `Caps Lock` is Focus, `Mouse3`/`B` melee (X), `V`/`M` the map (View), `T` the phone, and — in a vehicle — `G` horn (L3), `Q` radio / vehicle menu (D-pad Left), `H` headlights (B), `Space` handbrake (A); in an aircraft's pilot seat the flight keys (below); `Mouse4` / `Mouse5` held for the puzzle drag (below). A `profile = classic` file written before those keys existed stays Classic PC and takes them at the next start. Picking a preset replaces every binding (sensitivity and the other options stay); changing even one binding turns the profile into **Custom**. It is saved as `profile = visix|modern|classic|custom` in `controls.ini`; a file without that line is Visix when it binds nothing, Modern or Classic PC when it holds exactly that layout, and Custom otherwise, so existing files keep working unchanged. This Classic PC mapping is for the title's **Default** control scheme (not Classic).
 
 ### Sharing `F10` settings (export / import)
 `F10` → Picture → **Export settings** writes every `F10` setting to `larp-settings-export.ini` beside `settings.ini` and shows it in Explorer; **Import settings** (same tab; `F10` → Display → Menu in the new look) reads such a file chosen in the Windows file dialog and applies it through the menu's own save. The file has `[larp-settings]` (`format`, `version = 1`), `[settings]` (the `settings.ini` options), `[menu]` (the menu's own options and start options) and `[controls]` (profile, mouse options, keyboard driving and, for a Custom profile, every binding). Unknown keys are ignored; invalid values are skipped, and the result line says how many were applied, skipped and ignored and whether some wait for the next start. Never exported or imported: folders and paths (`pipeline_cache_dir`, anything `*_dir` / path / DLL / device-like), and the memory budgets (`stream_budget`, `card_budget`), which depend on the machine. An option fixed by an environment variable or the command line is skipped.

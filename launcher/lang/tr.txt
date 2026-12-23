@@ -108,3 +108,4 @@ save.bad = Kayıtlar bozuk ya da eksik; hiçbir şey değişmedi.
 save.big = Bu, kayıt olamayacak kadar büyük; hiçbir şey değişmedi.
 advice = Visix önerilen
 advice.ask = {0} için Visix'in önerisi:\n\n{1}\n\nOyunun kalite ayarları da varsayılana döner. Kaydet'e basana kadar hiçbir şey değişmez.\n\nBunlar seçilsin mi?
+preset.note = Bütün grafik ayarlarını o konsoldaki değerlerine getirir. Çözünürlük yine serbestçe değişir; başka bir ayar değişirse Özel olur.

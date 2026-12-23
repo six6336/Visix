@@ -24,8 +24,10 @@ bilgisayar yavaşlayabilir. Kapatma. Sonraki açılışlar kısalır. Diskte en 
 
 Ayarlar
   Launcher'daki "Ayrıntılı ayarlar" oyundaki F10 menüsünün aynısıdır. Ne yaptığını bilmediğin
-  ayarı varsayılanda bırak; "Varsayılana döndür" açık olan sekmeyi sıfırlar. Bir ayarın varsayılanı
-  değeriyle yazar: "Açık (Varsayılan)". Oyunun kendi değerleri ilk açılıştan sonra görünür.
+  ayarı varsayılanda bırak; "Varsayılana döndür" açık olan sekmeyi sıfırlar. Her değerin
+  yanında kimin varsayılanı olduğu yazar: "Yüksek (Series X varsayılanı, PS5 Pro)".
+  "Grafik ön ayarı" bütün grafik ayarlarını Series S, Series X ya da PS5 Pro'daki gibi yapar. Çözünürlük
+  serbesttir; başka bir ayarı değiştirirsen Özel olur. Kendi ayarların saklanır, Özel seçilince gelir.
   "Visix önerilen" ekran kartına göre ayar seçer; Kaydet'e basmadan bir şey değişmez.
   F10'da yaptığın değişiklikler oyun kapanınca launcher'da da görünür.
 
@@ -34,6 +36,20 @@ Oyun içinde
   F9          Performans göstergesi
   F7          Birinci şahıs
   Alt+Enter   Tam ekran
+  Başarımlar F10'daki sekmededir. Bu bilgisayarda (data\7952987A\achievements.txt) saklanır,
+  Xbox hesabına gitmez. Bildirimi aynı yerden sessize alınır ya da kapatılır.
+
+Tuşlar (klavye ve fare)
+  Yürürken ve dövüşürken RDR2, araçta ve havada GTA 5 düzeni:
+  Shift koş         Space zıpla/tırman    Ctrl çömel         E etkileşim, araca bin
+  F yumruk/tekme    R doldur, blok        Q siper            Tab silah çarkı
+  C arkaya bak      Caps Lock odaklanma   V, M harita        P, Esc duraklat
+  Alt bilgi         B çanta               Fare tekeri tuşu ve yukarı ok: telefon
+  Araçta   Space el freni   G korna   H far   X eğil   Q radyo   F in   Shift/Ctrl öne/arkaya yat
+  Uçakta   W/S gaz   A/D dümen   Num 8/5 burun aşağı/yukarı   Num 4/6 yatış   G tekerlek
+           Sol fare, Space ateş   F in   (NumLock açık olmalı)
+  Oyun yalnız kol düğmelerini bilir; aynı düğmedeki iki iş ayrılamaz (F ve R gibi).
+  F10 > Kontroller'den (klasik menüde) başka düzen seçilir ya da tek tek değiştirilir.
 
 Kare üretimi
   RTX 50      2x, 3x, 4x

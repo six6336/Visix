@@ -368,6 +368,13 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         default_text: "none",
     },
     ControlMeta {
+        key: "vehicle_exit",
+        aliases: &[],
+        label: "Exit vehicle (in vehicle)",
+        about: "While driving (keyboard_driving) or flying: leaves the vehicle (presses Y). Replaces that key's on-foot action in a vehicle. Visix profile: F.",
+        default_text: "none",
+    },
+    ControlMeta {
         key: "left_stick_drag",
         aliases: &[],
         label: "Puzzle drag: left stick (hold)",
@@ -532,6 +539,8 @@ struct Bindings {
     radio_vks: Vec<u8>,
     /// Held while driving: headlights (presses B). None by default.
     headlights_vks: Vec<u8>,
+    /// Leaves the vehicle at the wheel and in the pilot's seat (presses Y). None by default.
+    exit_vks: Vec<u8>,
     /// Held: the mouse places the left / right stick (puzzle drag). None by default.
     left_drag_vks: Vec<u8>,
     right_drag_vks: Vec<u8>,
@@ -904,6 +913,7 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         horn_vks: optional_keys(&["horn"]),
         radio_vks: optional_keys(&["radio_wheel"]),
         headlights_vks: optional_keys(&["headlights"]),
+        exit_vks: optional_keys(&["vehicle_exit"]),
         left_drag_vks: optional_keys(&["left_stick_drag"]),
         right_drag_vks: optional_keys(&["right_stick_drag"]),
         flight: FlightBinds {
@@ -1123,9 +1133,12 @@ fn store() -> &'static Mutex<LiveStore> {
         let profile = infer_profile(&custom);
         // A profile file from before a preset gained keys: take the new ones
         // (in memory, and in the text written on the next save).
-        let filled = with_preset_additions(&custom, profile);
+        // One changed by hand from the default is Custom, its other keys still the default's.
+        let named = custom.get("profile").and_then(|v| Profile::parse(v));
+        let base = if named == Some(Profile::Visix) { Profile::Visix } else { profile };
+        let filled = with_preset_additions(&custom, base);
         if filled.len() != custom.len() {
-            for &k in PRESET_ADDITIONS {
+            for &(k, _) in base.preset() {
                 if !custom.contains_key(k)
                     && let Some(v) = filled.get(k)
                 {
@@ -1508,21 +1521,24 @@ pub(crate) fn import_controls(c: &ControlsImport) -> Result<PathBuf, String> {
 
 /// A set of key & mouse bindings the F10 Controls tab can switch between.
 ///
-/// `Modern` is the built-in layout (a file without binding keys); `Classic` is the
+/// `Visix` is the default, of a file without binding keys (`VISIX_PRESET`); `Modern` is the built-in
+/// layout of earlier versions; `Classic` is the
 /// classic PC action-game layout (`CLASSIC_PRESET`); `Custom` is whatever the file
 /// says, and is what any single rebind, clear or hand-edit turns the profile into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Profile {
+    Visix,
     Modern,
     Classic,
     Custom,
 }
 
 impl Profile {
-    pub(crate) const ALL: [Profile; 3] = [Profile::Modern, Profile::Classic, Profile::Custom];
+    pub(crate) const ALL: [Profile; 4] = [Profile::Visix, Profile::Modern, Profile::Classic, Profile::Custom];
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
+            Profile::Visix => "visix",
             Profile::Modern => "modern",
             Profile::Classic => "classic",
             Profile::Custom => "custom",
@@ -1531,7 +1547,8 @@ impl Profile {
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Profile::Modern => "Modern PC (default)",
+            Profile::Visix => "Visix: RDR2 + GTA V (default)",
+            Profile::Modern => "Modern PC",
             Profile::Classic => "Classic PC",
             Profile::Custom => "Custom",
         }
@@ -1539,7 +1556,8 @@ impl Profile {
 
     pub(crate) fn parse(text: &str) -> Option<Profile> {
         match text.trim().to_ascii_lowercase().as_str() {
-            "modern" | "default" => Some(Profile::Modern),
+            "visix" | "default" => Some(Profile::Visix),
+            "modern" => Some(Profile::Modern),
             "classic" => Some(Profile::Classic),
             "custom" => Some(Profile::Custom),
             _ => None,
@@ -1550,11 +1568,72 @@ impl Profile {
     /// not list is unbound from the file, i.e. at the built-in default).
     fn preset(self) -> &'static [(&'static str, &'static str)] {
         match self {
+            Profile::Visix => VISIX_PRESET,
             Profile::Classic => CLASSIC_PRESET,
             Profile::Modern | Profile::Custom => &[],
         }
     }
 }
+
+/// The default layout: on foot, in the HUD and hand to hand the PC keys of Red Dead Redemption 2;
+/// at the wheel and in the air those of Grand Theft Auto V. The names follow the pad's buttons, as
+/// in [`CLASSIC_PRESET`]; the game knows only those, so two actions of one button share its keys.
+const VISIX_PRESET: &[(&str, &str)] = &[
+    ("move_up", "W"),
+    ("move_down", "S"),
+    ("move_left", "A"),
+    ("move_right", "D"),
+    ("walk", "G"),
+    // A: jump and climb.
+    ("sprint", "SPACE"),
+    // X: melee (F) and reload (R).
+    ("jump", "F, R"),
+    // L3: run.
+    ("crouch", "SHIFT"),
+    // B: crouch.
+    ("reload", "CTRL"),
+    // Y: interact, enter.
+    ("enter_vehicle", "E"),
+    ("interact", "none"),
+    ("weapon_wheel", "TAB"),
+    ("cover", "Q"),
+    ("look_behind", "C"),
+    ("focus", "CAPSLOCK"),
+    ("confirm", "ENTER"),
+    ("cancel", "BACKSPACE"),
+    ("view", "V, M"),
+    ("menu", "ESC"),
+    ("pause", "P"),
+    ("map", "none"),
+    // The phone, as GTA V has it.
+    ("dpad_up", "UP, MOUSE3"),
+    // Show info (RDR2), the character wheel (GTA V).
+    ("dpad_down", "DOWN, ALT"),
+    ("dpad_left", "LEFT"),
+    // The satchel's place.
+    ("dpad_right", "RIGHT, B"),
+    ("aim_key", "none"),
+    ("shoot_key", "none"),
+    ("right_stick_mouse", "Z"),
+    ("left_stick_drag", "MOUSE4"),
+    ("right_stick_drag", "MOUSE5"),
+    ("handbrake", "SPACE"),
+    ("horn", "G"),
+    ("radio_wheel", "Q"),
+    // B: the lights, and ducking while held.
+    ("headlights", "H, X"),
+    ("vehicle_exit", "F"),
+    ("flight_throttle_up", "W"),
+    ("flight_throttle_down", "S"),
+    ("flight_yaw_left", "A"),
+    ("flight_yaw_right", "D"),
+    ("flight_pitch_down", "NUM8"),
+    ("flight_pitch_up", "NUM5"),
+    ("flight_roll_left", "NUM4"),
+    ("flight_roll_right", "NUM6"),
+    ("flight_fire", "MOUSE1, SPACE"),
+    ("flight_gear", "G"),
+];
 
 /// The Classic PC layout, mapped onto the title's Default pad scheme.
 ///
@@ -1639,11 +1718,12 @@ const PRESET_ADDITIONS: &[&str] = &[
     "flight_gear",
 ];
 
-/// `entries` with every [`PRESET_ADDITIONS`] key it lacks set to `p`'s value.
+/// `entries` with every [`PRESET_ADDITIONS`] key it lacks set to `p`'s value; of the default
+/// profile every key, as its file need not name them.
 fn with_preset_additions(entries: &HashMap<String, String>, p: Profile) -> HashMap<String, String> {
     let mut filled = entries.clone();
     for &(k, v) in p.preset() {
-        if PRESET_ADDITIONS.contains(&k) && !filled.contains_key(k) {
+        if (p == Profile::Visix || PRESET_ADDITIONS.contains(&k)) && !filled.contains_key(k) {
             filled.insert(k.to_owned(), v.to_owned());
         }
     }
@@ -1686,9 +1766,9 @@ fn remove_ini_keys(text: &str, names: &[&str]) -> String {
 }
 
 /// The profile a file's entries stand for. `profile = ...` is believed only
-/// while the bindings still match it; a file without the key (every file
-/// from before profiles) is the Modern PC default when it binds nothing,
-/// Classic PC when it holds exactly that layout, and Custom otherwise.
+/// while the bindings still match it; a file without the key is the default
+/// when it binds nothing, Modern or Classic PC when it holds exactly that
+/// layout, and Custom otherwise.
 fn infer_profile(entries: &HashMap<String, String>) -> Profile {
     let matches = |p: Profile| {
         let preset: HashMap<String, String> = p
@@ -1698,6 +1778,8 @@ fn infer_profile(entries: &HashMap<String, String>) -> Profile {
             .collect();
         build_bindings(&preset) == build_bindings(&with_preset_additions(entries, p))
     };
+    let names = binding_key_names();
+    let bare = !entries.keys().any(|k| names.contains(&k.as_str()));
     match entries.get("profile").and_then(|v| Profile::parse(v)) {
         Some(Profile::Custom) => Profile::Custom,
         Some(p) => {
@@ -1707,6 +1789,7 @@ fn infer_profile(entries: &HashMap<String, String>) -> Profile {
                 Profile::Custom
             }
         }
+        None if bare => Profile::Visix,
         None => [Profile::Modern, Profile::Classic]
             .into_iter()
             .find(|&p| matches(p))
@@ -1780,12 +1863,13 @@ pub(crate) fn reset_defaults() -> Result<PathBuf, String> {
     mutate_and_save(|s| {
         s.raw_text = default_controls_ini_text(s.keyboard_driving);
         s.entries = parse_ini_text(&s.raw_text);
+        apply_profile_to(&mut s.raw_text, &mut s.entries, Profile::Visix);
         s.sens = 1.0;
         s.invert_y = false;
         s.wheel_invert = false;
         s.vehicle_auto_center = AutoCenterMode::On;
         s.enabled = controls_mode() != ControlsMode::Pad;
-        set_profile_entry(s, Profile::Modern);
+        set_profile_entry(s, Profile::Visix);
     })
 }
 
@@ -2587,7 +2671,8 @@ fn eval_buttons(
                 && !(in_vehicle
                     && (cfg.horn_vks.contains(&vk)
                         || cfg.radio_vks.contains(&vk)
-                        || cfg.headlights_vks.contains(&vk)))
+                        || cfg.headlights_vks.contains(&vk)
+                        || cfg.exit_vks.contains(&vk)))
                 && bound_vk_held(keys, mb, vk)
         })
         .fold(0u32, |all, &(_, bit)| all | bit);
@@ -2601,6 +2686,9 @@ fn eval_buttons(
         }
         if any_bound_vk_held(keys, mb, &cfg.headlights_vks) {
             buttons |= B;
+        }
+        if any_bound_vk_held(keys, mb, &cfg.exit_vks) {
+            buttons |= Y;
         }
     }
     if handbrake_active && bound_vk_held(keys, mb, cfg.handbrake_vk) {
@@ -2624,7 +2712,8 @@ fn eval_buttons(
             || (in_vehicle
                 && (cfg.horn_vks.contains(&vk)
                     || cfg.radio_vks.contains(&vk)
-                    || cfg.headlights_vks.contains(&vk)))
+                    || cfg.headlights_vks.contains(&vk)
+                    || cfg.exit_vks.contains(&vk)))
     };
     if mb & MB_MIDDLE != 0 && !mouse_claimed(0x04) {
         buttons |= RIGHT_STICK;
@@ -2738,7 +2827,16 @@ fn drag_range() -> f32 {
 /// `eval_buttons` in the pilot's seat: keys bound to flying do that only.
 fn eval_flight_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, direct_active: bool) -> u32 {
     let mut free = Bindings {
-        buttons: cfg.buttons.iter().copied().filter(|&(vk, _)| !cfg.flight.claims(vk)).collect(),
+        // X and B are the rudder in the air: where keys of its own turn it, melee's, reload's
+        // and crouch's do not (Backspace still goes back).
+        buttons: cfg
+            .buttons
+            .iter()
+            .copied()
+            .filter(|&(vk, bit)| {
+                !cfg.flight.claims(vk) && !cfg.exit_vks.contains(&vk) && !(matches!(bit, X | B) && vk != 0x08 && !cfg.exit_vks.is_empty() && !cfg.flight.yaw_left.is_empty())
+            })
+            .collect(),
         focus_vks: cfg.focus_vks.iter().copied().filter(|&vk| !cfg.flight.claims(vk)).collect(),
         ..cfg.clone()
     };
@@ -2750,7 +2848,8 @@ fn eval_flight_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, direct_active
         }
     }
     free.walk_vks.clear();
-    eval_buttons(&free, keys, mb_free, false, false, direct_active)
+    let exit = if any_bound_vk_held(keys, mb, &cfg.exit_vks) { Y } else { 0 };
+    eval_buttons(&free, keys, mb_free, false, false, direct_active) | exit
 }
 
 /// The pilot's-seat keys on the pad the game's aircraft read (RT / LT throttle
@@ -2857,6 +2956,11 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
     let mut buttons = if flying {
         eval_flight_buttons(&cfg, keys, mb, direct_active)
+    } else if !driving && seat != crate::vehicle::Seat::None && any_bound_vk_held(keys, mb, &cfg.exit_vks) {
+        // A passenger, or a driver whose keys are not the wheel's: that key leaves here too.
+        let mut free = (*cfg).clone();
+        free.buttons.retain(|(vk, _)| !cfg.exit_vks.contains(vk));
+        eval_buttons(&free, keys, mb, driving, cinematic, direct_active) | Y
     } else {
         eval_buttons(&cfg, keys, mb, driving, cinematic, direct_active)
     };
@@ -2882,7 +2986,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         }
     };
     let mut left_trigger = bound_trigger(cfg.left_trigger_vk, MB_RIGHT);
-    let mut right_trigger = bound_trigger(cfg.right_trigger_vk, MB_LEFT);
+    // The left button fires in the air when it is bound to that, instead of the throttle.
+    let fires = flying && cfg.flight.claims(0x01);
+    let mut right_trigger = bound_trigger(cfg.right_trigger_vk, if fires { 0 } else { MB_LEFT });
     let mut left_y = on(cfg.move_up) - on(cfg.move_down);
     let mut left_x = on(cfg.move_right) - on(cfg.move_left);
     if driving {
@@ -3088,8 +3194,12 @@ mod tests {
 
     #[test]
     fn profile_of_a_file_without_the_key_keeps_existing_files_working() {
-        // No file / no binding keys: the built-in Modern PC default.
-        assert_eq!(infer_profile(&parse_ini_text("sensitivity = 2.0\n")), Profile::Modern);
+        // No file / no binding keys: the default.
+        assert_eq!(infer_profile(&parse_ini_text("sensitivity = 2.0\n")), Profile::Visix);
+        assert_eq!(infer_profile(&HashMap::new()), Profile::Visix);
+        assert_eq!(infer_profile(&parse_ini_text("profile = visix\n")), Profile::Visix);
+        assert_eq!(infer_profile(&parse_ini_text("profile = visix\njump = J\n")), Profile::Custom);
+        assert_eq!(infer_profile(&parse_ini_text("profile = modern\n")), Profile::Modern);
         // Bindings from before profiles: Custom, nothing is rewritten.
         assert_eq!(infer_profile(&parse_ini_text("sprint = Ctrl\n")), Profile::Custom);
         // A file that holds exactly the Classic PC layout is recognised as it.
@@ -3149,7 +3259,7 @@ mod tests {
     #[test]
     fn classic_preset_only_uses_known_binding_keys_and_valid_keys() {
         let names = binding_key_names();
-        for &(k, v) in CLASSIC_PRESET {
+        for &(k, v) in CLASSIC_PRESET.iter().chain(VISIX_PRESET) {
             assert!(names.contains(&k), "{k} is not a binding key");
             if !v.eq_ignore_ascii_case("none") {
                 for part in v.split(',') {
@@ -3208,6 +3318,45 @@ mod tests {
         // On foot G walks (no pad button) and H is only headlights in a vehicle.
         assert_eq!(press(b'G'), 0);
         assert_eq!(press(b'H'), 0);
+    }
+
+    /// RDR2's keys on foot, GTA V's at the wheel and in the air; the prompts name the same keys.
+    #[test]
+    fn the_default_layout_does_what_its_keys_do_in_those_games() {
+        use larp_core::pad::PadControl as C;
+        let b = build_bindings(&with_preset_additions(&HashMap::new(), Profile::Visix));
+        let on_foot = |vk: u8| eval_buttons(&b, &[ks(vk)], 0, false, false, false);
+        for (vk, bit) in [
+            (0x10, LEFT_STICK), (0x20, A), (0x11, B), (b'F', X), (b'R', X), (b'E', Y), (b'Q', RIGHT_SHOULDER), (0x09, LEFT_SHOULDER),
+            (b'C', RIGHT_STICK), (0x14, LEFT_STICK | RIGHT_STICK), (b'M', VIEW), (b'V', VIEW), (b'P', MENU), (0x12, DOWN), (b'B', RIGHT),
+            (b'X', 0), (b'G', 0), (b'H', 0),
+        ] {
+            assert_eq!(on_foot(vk), bit, "{vk:#x} on foot");
+        }
+        // The left and right key of a pair are the same key.
+        assert_eq!(on_foot(0xA0), LEFT_STICK);
+        assert_eq!(eval_buttons(&b, &[], MB_MIDDLE, false, false, false), UP);
+        let driving = |vk: u8| eval_buttons(&b, &[ks(vk)], 0, true, false, false);
+        for (vk, bit) in [(b'F', Y), (b'E', Y), (0x20, A), (b'G', LEFT_STICK), (b'Q', LEFT), (b'H', B), (b'X', B), (b'C', RIGHT_STICK), (0x10, 0), (0x11, 0)] {
+            assert_eq!(driving(vk), bit, "{vk:#x} at the wheel");
+        }
+        // (buttons, left trigger, right trigger, stick)
+        assert_eq!(fly(&b, &[ks(b'W')], 0), (0, 0.0, 1.0, 0.0, 0.0), "throttle");
+        assert_eq!(fly(&b, &[ks(b'S')], 0), (0, 1.0, 0.0, 0.0, 0.0));
+        assert_eq!(fly(&b, &[ks(b'A')], 0).0, X, "rudder");
+        assert_eq!(fly(&b, &[ks(b'D')], 0).0, B);
+        assert_eq!(fly(&b, &[ks(0x68)], 0), (0, 0.0, 0.0, 0.0, 1.0), "nose down");
+        assert_eq!(fly(&b, &[ks(0x64)], 0), (0, 0.0, 0.0, -1.0, 0.0), "roll");
+        assert_eq!(fly(&b, &[ks(b'F')], 0).0, Y, "out");
+        assert_eq!(fly(&b, &[ks(b'R')], 0).0, 0, "no rudder by the reload key");
+        assert_eq!(fly(&b, &[ks(0x11)], 0).0, 0, "nor by the crouch key");
+        assert_eq!(fly(&b, &[ks(0x08)], 0).0, B, "back");
+        assert_eq!(fly(&b, &[ks(b'G')], 0).0, LEFT_STICK);
+        assert_eq!(fly(&b, &[], MB_LEFT).0, RIGHT_SHOULDER, "fires");
+        let shown = bound_keys_of(&b);
+        for (c, vk) in [(C::LeftStick, 0x10), (C::A, 0x20), (C::B, 0x11), (C::X, b'F'), (C::Y, b'E'), (C::LeftShoulder, 0x09), (C::RightShoulder, b'Q'), (C::RightTrigger, 0x01), (C::LeftTrigger, 0x02)] {
+            assert_eq!(keys_of(&shown, c).first(), Some(&vk), "{c:?}");
+        }
     }
 
     #[test]
@@ -3332,6 +3481,7 @@ mod tests {
             horn_vks: Vec::new(),
             radio_vks: Vec::new(),
             headlights_vks: Vec::new(),
+            exit_vks: Vec::new(),
             left_drag_vks: Vec::new(),
             right_drag_vks: Vec::new(),
             flight: FlightBinds::default(),
@@ -3564,8 +3714,6 @@ mod tests {
         let b = build_bindings(&HashMap::new());
         assert!(!b.flight.any());
         assert!(b.left_drag_vks.is_empty() && b.right_drag_vks.is_empty());
-        // The Modern PC profile is still a file that binds nothing.
-        assert_eq!(infer_profile(&HashMap::new()), Profile::Modern);
         let mut modern = HashMap::new();
         modern.insert("profile".to_owned(), "modern".to_owned());
         assert_eq!(with_preset_additions(&modern, Profile::Modern), modern);

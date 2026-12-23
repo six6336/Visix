@@ -219,16 +219,22 @@ extern "system" fn token_async(
     _: This,
     _: Handle,
     _options: u32,
-    _method: *const c_char,
+    method: *const c_char,
     url: *const c_char,
     _header_count: usize,
     _headers: *const c_void,
-    _body_size: usize,
-    _body: *const c_void,
+    body_size: usize,
+    body: *const c_void,
     block: *mut AsyncBlock,
 ) -> HRESULT {
+    let url = text(url).unwrap_or_default();
+    if !body.is_null() && body_size > 0 {
+        // SAFETY: the title's own body, of the size it says.
+        let body = unsafe { std::slice::from_raw_parts(body.cast::<u8>(), body_size.min(crate::achievements::LONGEST)) };
+        crate::achievements::asked_token(&text(method).unwrap_or_default(), &url, body);
+    }
     tracing::debug!(
-        url = text(url).unwrap_or_default(),
+        url,
         "token and signature: offline"
     );
     xasync::finished(block, (&raw const TOKEN).cast(), FAILED_TO_GET_TOKEN)

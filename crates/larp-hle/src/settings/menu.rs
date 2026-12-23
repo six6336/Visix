@@ -12,7 +12,7 @@ use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use crate::modules::gameinput::mouse;
 
-use super::{Pick, QUEUED, State, file, save, share, state};
+use super::{Pick, QUEUED, State, consoles, file, save, share, state};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -788,18 +788,29 @@ fn act_on_controls(s: &mut State, act: u32) {
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
+    if set_pick(s, o, to) {
+        write(s);
+    }
+}
+
+/// The settings file written as its options stand.
+pub(super) fn write(s: &State) {
+    if let Err(e) = save(&s.path, &s.file.text()) {
+        println!("settings       menu: not written to {} ({e})", s.path.display());
+    }
+}
+
+/// [`change`] without the file, which the caller writes once for all it changes ([`write`]).
+/// Whether it was another value.
+pub(super) fn set_pick(s: &mut State, o: usize, to: Pick) -> bool {
     let opt = &mut s.opts[o];
     if opt.wanted == to {
-        return;
+        return false;
     }
     let (was, def) = (opt.text(opt.wanted), opt.def);
     opt.wanted = to;
     let text = to.map_or("default", |i| def.choices[i].text);
     s.file.set(def.key, text, def.page);
-    let saved = match save(&s.path, &s.file.text()) {
-        Ok(()) => format!("written to {}", s.path.display()),
-        Err(e) => format!("not written to {} ({e})", s.path.display()),
-    };
     let opt = &mut s.opts[o];
     let when = match opt.when(s.live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {
@@ -825,11 +836,12 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         When::Start(why) => format!("at the next start ({why})"),
     };
     println!(
-        "settings       menu: {} {} -> {}, {when}; {saved}",
+        "settings       menu: {} {} -> {}, {when}",
         def.key,
         was,
         opt.text(to)
     );
+    true
 }
 
 /// Words / characters of `text` in lines of at most `width` display columns.
@@ -949,7 +961,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Controls profile",
             mouse::profile().label().to_owned(),
             "preset",
-            "Modern PC = the built-in layout, Classic PC = traditional PC action layout. Picking one replaces every binding; changing even one binding turns it into Custom.",
+            "Visix = Red Dead Redemption 2's keys on foot and Grand Theft Auto V's in vehicles, Modern PC = the layout of earlier versions, Classic PC = traditional PC action layout. Picking one replaces every binding; changing even one binding turns it into Custom.",
         ),
         ControlRow::Enabled => (
             "Mouse & keyboard",
@@ -1217,14 +1229,14 @@ fn show_classic(s: &State) {
             (None, Some(e)) => {
                 spans.push(span(
                     VALUE_AT,
-                    format!("< {} >", opt.display_text(pick(e))),
+                    format!("< {} >", consoles::full_text(s, opt, pick(e))),
                     Tone::Value,
                 ));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, t));
             }
             (None, None) => {
-                spans.push(span(VALUE_AT, opt.display_text(opt.wanted), Tone::Value));
+                spans.push(span(VALUE_AT, consoles::full_text(s, opt, opt.wanted), Tone::Value));
                 let (w, t) = when_text(opt.when(s.live));
                 spans.push(span(WHEN_AT, w, t));
             }
@@ -1271,7 +1283,7 @@ fn show_classic(s: &State) {
                     Tone::Later
                 };
                 let running = if o.wanted != o.running && !matches!(when, When::Now | When::Reset) {
-                    larp_core::i18n::format("menu.status.this_run", &[&o.display_text(o.running)])
+                    larp_core::i18n::format("menu.status.this_run", &[&consoles::value_text(s, o, o.running)])
                 } else {
                     super::ours_status(o.def.target)
                 };

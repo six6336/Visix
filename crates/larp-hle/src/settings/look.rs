@@ -21,6 +21,7 @@ use larp_game::settings::{Page, When};
 use crate::modules::gameinput::mouse;
 
 use super::State;
+use super::consoles::{self, Preset};
 use super::menu::{self, BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, UP};
 
 /// Where the cursor is in the new look.
@@ -42,6 +43,8 @@ pub(super) struct Place {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Item {
     Opt(usize),
+    /// Every graphics option as a console has it (`super::consoles`).
+    Preset,
     Style,
     Console,
     See,
@@ -59,6 +62,8 @@ pub(super) enum Item {
     Restart,
     /// Keyboard driving (takes effect after a restart).
     KeyboardDriving,
+    /// One of `crate::achievements::ALL`: shown, not chosen.
+    Achievement(usize),
 }
 
 struct Section {
@@ -77,8 +82,8 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.display",
         &[
-            ("look.section.output", &["*console", "+display_mode", "resolution", "frame_rate", "sync_interval"]),
-            ("look.section.image", &["gamma", "exposure", "depth_of_field", "vignette", "heat_haze", "screen_edges", "texture_filtering", "present_queue"]),
+            ("look.section.output", &["*preset", "*console", "+display_mode", "resolution", "frame_rate", "sync_interval", "+frame_pacing", "+background_fps"]),
+            ("look.section.image", &["gamma", "exposure", "depth_of_field", "vignette", "heat_haze", "screen_edges", "texture_filtering", "hair_tile_shadows", "present_queue"]),
             ("look.section.weather", &["rain_fix", "weather_fix"]),
             ("look.section.language", &["language"]),
             ("look.section.output", &["+stretch"]),
@@ -105,6 +110,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.panel_small", &["+panel_small_detail"]),
         ],
     ),
+    ("look.tab.achievements", &[("look.section.output", &["+achievements"])]),
     (
         "look.tab.memory",
         &[("look.section.memory", &["+stream_budget", "+card_budget", "*heap", "nvapi_cvv"])],
@@ -190,6 +196,9 @@ fn tabs(s: &State) -> Vec<Tab> {
                             if let Some(key) = k.strip_prefix('+') {
                                 return super::extra::start(key).map(Item::Start);
                             }
+                            if k == "*preset" {
+                                return Some(Item::Preset);
+                            }
                             if k == "*console" {
                                 return Some(Item::Console);
                             }
@@ -208,6 +217,10 @@ fn tabs(s: &State) -> Vec<Tab> {
         .map(Item::Opt)
         .collect();
     tabs[0].sections.push(Section { title: "look.section.other", items: other });
+    if let Some(tab) = tabs.iter_mut().find(|t| t.name == "look.tab.achievements") {
+        tab.sections[0].title = "look.section.notices";
+        tab.sections.push(Section { title: "look.tab.achievements", items: (0..crate::achievements::ALL.len()).map(Item::Achievement).collect() });
+    }
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
         if opt.def.page == Page::Untested {
@@ -237,7 +250,14 @@ fn t(key: &str) -> &str {
 /// the help lists them; none for a row whose value is not chosen here.
 fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
     match *item {
-        Item::Opt(o) if s.opts[o].env.is_none() => Some((s.opts[o].def.choices.len() + 1, menu::index(s.opts[o].wanted))),
+        Item::Opt(o) if s.opts[o].env.is_none() => {
+            let opt = &s.opts[o];
+            Some((consoles::picks(s, opt).len(), consoles::place(s, opt)))
+        }
+        Item::Preset => {
+            let now = consoles::active(s);
+            Some((Preset::ALL.len(), Preset::ALL.iter().position(|&p| p == now).unwrap_or(3)))
+        }
         Item::Style => Some((2, usize::from(menu::classic(s)))),
         Item::Text => Some((TEXTS.len(), TEXTS.iter().position(|t| t.0 == text_size(s).0).unwrap_or(0))),
         Item::Heap => {
@@ -256,10 +276,10 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
 fn set_to(s: &mut State, item: Item, to: usize) {
     match item {
         Item::Opt(o) => {
-            if menu::index(s.opts[o].wanted) != to {
-                menu::change(s, o, menu::pick(to));
-            }
+            let pick = consoles::picks(s, &s.opts[o]).get(to).copied().flatten();
+            menu::change(s, o, pick);
         }
+        Item::Preset => choose_preset(s, Preset::ALL[to]),
         Item::Style => {
             if (to == 1) != menu::classic(s) {
                 menu::switch_style(s);
@@ -285,8 +305,14 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::Export | Item::Import => {}
+        Item::Restart | Item::Export | Item::Import | Item::Achievement(_) => {}
     }
+}
+
+/// Every graphics option as a console has it, and what the menu says of it.
+fn choose_preset(s: &mut State, p: Preset) {
+    let note = consoles::choose(s, p);
+    s.menu.note = Some(note).filter(|n| !n.is_empty());
 }
 
 /// The new look's share of a press: `act`, the actions pressed or repeating.
@@ -424,6 +450,8 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 };
                 menu::set_see(s, to);
             }
+            // Not with an arrow: a press goes over every option.
+            Some(Item::Preset | Item::Achievement(_)) => {}
             Some(Item::Console) if menu::console_fixed() => {
                 s.menu.note = Some(t("look.console.cli").to_owned());
             }
@@ -443,10 +471,10 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 Some(var) => s.menu.note = Some(larp_core::i18n::format("menu.note.fixed_by_env", &[&var])),
                 None if act & RESET != 0 => menu::change(s, o, None),
                 None => {
-                    let count = s.opts[o].def.choices.len() + 1;
-                    let now = menu::index(s.opts[o].wanted);
+                    let picks = consoles::picks(s, &s.opts[o]);
+                    let (count, now) = (picks.len(), consoles::place(s, &s.opts[o]));
                     let next = if back { (now + count - 1) % count } else { (now + 1) % count };
-                    menu::change(s, o, menu::pick(next));
+                    menu::change(s, o, picks[next]);
                 }
             },
             None => {}
@@ -531,6 +559,21 @@ pub(super) fn text_names() -> Vec<&'static str> {
     TEXTS.iter().map(|t| t.0).collect()
 }
 
+/// An achievement's name (a secret one's once it is had), how far it is, and whether it is had.
+fn achievement(i: usize) -> (String, String, bool) {
+    let a = &crate::achievements::ALL[i];
+    let p = crate::achievements::progress(a.id);
+    let had = p.percent == 100;
+    let name = if a.secret && !had { t("achievements.secret").to_owned() } else { a.name.to_owned() };
+    let state = match p.percent {
+        100 if p.day.is_empty() => t("achievements.had").to_owned(),
+        100 => p.day,
+        0 => "-".to_owned(),
+        percent => format!("{percent} %"),
+    };
+    (name, state, had)
+}
+
 fn heap_name(mb: Option<u32>) -> String {
     match mb {
         Some(mb) => format!("{mb} MiB"),
@@ -586,6 +629,10 @@ fn view(s: &State) -> View {
                     dim: false,
                     pending: false,
                 },
+                Item::Achievement(i) => {
+                    let (name, state, had) = achievement(i);
+                    Line::Row { label: name, value: state.clone(), values: vec![state], control: Control::Choice, dim: !had, pending: false }
+                }
                 Item::Restart => Line::Row {
                     label: t("look.restart.label").to_owned(),
                     value: t("look.restart.value").to_owned(),
@@ -652,6 +699,14 @@ fn view(s: &State) -> View {
                     dim: false,
                     pending: false,
                 },
+                Item::Preset => Line::Row {
+                    label: t("look.preset.label").to_owned(),
+                    value: consoles::active(s).name().to_owned(),
+                    values: Preset::ALL.iter().map(|p| p.name().to_owned()).collect(),
+                    control: Control::Choice,
+                    dim: false,
+                    pending: false,
+                },
                 Item::Console => {
                     let chosen = menu::series_s(s);
                     let running = crate::console::current() == crate::console::Console::SeriesS;
@@ -679,18 +734,17 @@ fn view(s: &State) -> View {
                             pending: false,
                         },
                         None => {
-                            let values: Vec<String> = std::iter::once(opt.display_text(None))
-                                .chain((0..opt.def.choices.len()).map(|i| opt.display_text(Some(i))))
-                                .collect();
+                            let picks = consoles::picks(s, opt);
                             let texts: Vec<&str> = opt.def.choices.iter().map(|c| c.text).collect();
                             let control = match opt.wanted {
                                 Some(i) if texts == ["off", "on"] => Control::Switch(i == 1),
+                                None if texts == ["off", "on"] => Control::Switch(consoles::at_default(s, opt).as_deref() == Some("on")),
                                 _ => Control::Choice,
                             };
                             let pending = opt.wanted != opt.running && matches!(opt.when(s.live), When::Start(_));
                             pending_any |= pending;
-                            let values: Vec<String> = values.into_iter().enumerate().map(|(j, v)| with_size(s, opt, j.checked_sub(1), v)).collect();
-                            let value = with_size(s, opt, opt.wanted, opt.display_text(opt.wanted));
+                            let values: Vec<String> = picks.iter().map(|&p| with_size(s, opt, p, consoles::value_text(s, opt, p))).collect();
+                            let value = with_size(s, opt, opt.wanted, consoles::value_text(s, opt, opt.wanted));
                             Line::Row { label, value, values, control, dim: unused(s, opt), pending }
                         }
                     }
@@ -717,6 +771,20 @@ fn view(s: &State) -> View {
             Vec::new(),
             vec![t("look.share.effect").to_owned()],
         ),
+        Some(&Item::Achievement(i)) => {
+            let a = &crate::achievements::ALL[i];
+            let (name, state, had) = achievement(i);
+            let about = match a.about() {
+                Some(text) => text,
+                None => t(if had { "achievements.was_secret" } else { "achievements.secret_about" }),
+            };
+            let (n, score) = crate::achievements::ALL
+                .iter()
+                .filter(|a| crate::achievements::progress(a.id).percent == 100)
+                .fold((0, 0), |(n, score), a| (n + 1, score + u32::from(a.score)));
+            let all = larp_core::i18n::format("achievements.all", &[&n, &crate::achievements::ALL.len(), &score]);
+            (name, about.to_owned(), Vec::new(), vec![format!("\t{}G · {state}", a.score), format!("\t{all}"), format!("\t{}", t("achievements.kept"))])
+        }
         Some(Item::Restart) => (
             t("look.restart.label").to_owned(),
             t("look.restart.about").to_owned(),
@@ -757,7 +825,7 @@ fn view(s: &State) -> View {
         Some(&Item::Start(i)) => {
             let o = &super::extra::STARTS[i];
             let at = super::extra::current(s, i);
-            let mut notes = if matches!(o.key, "display_mode" | "graphics_preset") || o.key.starts_with("panel_") {
+            let mut notes = if matches!(o.key, "display_mode" | "graphics_preset" | "background_fps" | "frame_pacing" | "achievements") || o.key.starts_with("panel_") {
                 Vec::new()
             } else {
                 vec![t("look.console.next").to_owned()]
@@ -774,7 +842,7 @@ fn view(s: &State) -> View {
                     .map(|(j, v)| {
                         let name = super::extra::name(v.1);
                         let default = o.key != "graphics_preset" && v.0 == super::extra::default_value(o);
-                        (if default { super::as_default(name) } else { name.to_owned() }, j == at)
+                        (consoles::start_text(o.key, v.0, name, default), j == at)
                     })
                     .collect(),
                 notes,
@@ -786,6 +854,15 @@ fn view(s: &State) -> View {
             menu::SEES.iter().map(|&v| (format!("{v} %"), v == menu::see(s))).collect(),
             Vec::new(),
         ),
+        Some(Item::Preset) => {
+            let now = consoles::active(s);
+            (
+                t("look.preset.label").to_owned(),
+                t("look.preset.about").to_owned(),
+                Preset::ALL.iter().map(|&p| (p.name().to_owned(), p == now)).collect(),
+                vec![t("look.preset.next").to_owned()],
+            )
+        }
         Some(Item::Console) => {
             let chosen = menu::series_s(s);
             let running = crate::console::current() == crate::console::Console::SeriesS;
@@ -803,9 +880,9 @@ fn view(s: &State) -> View {
         }
         Some(&Item::Opt(o)) => {
             let opt = &s.opts[o];
-            // "on (default)": the value first; whose default it is, a line under it says.
-            let mut options = vec![(with_size(s, opt, None, opt.display_text(None)), opt.wanted.is_none())];
-            options.extend((0..opt.def.choices.len()).map(|i| (with_size(s, opt, Some(i), opt.display_text(Some(i))), opt.wanted == Some(i))));
+            // "Medium (Series S default)": the value first, then whose default it is.
+            let options: Vec<(String, bool)> =
+                consoles::picks(s, opt).into_iter().map(|p| (with_size(s, opt, p, consoles::full_text(s, opt, p)), opt.wanted == p)).collect();
             let mut notes = Vec::new();
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
@@ -820,18 +897,13 @@ fn view(s: &State) -> View {
                     let when = opt.when(s.live);
                     let soon = matches!(when, When::Now | When::Reset);
                     let running = if opt.wanted != opt.running && !soon {
-                        larp_core::i18n::format("menu.status.this_run", &[&opt.display_text(opt.running)])
+                        larp_core::i18n::format("menu.status.this_run", &[&consoles::value_text(s, opt, opt.running)])
                     } else {
                         super::ours_status(opt.def.target)
                     };
                     // A line after a tab: plain help under the pink note, in white.
                     notes.push(format!("{}\t{running}", super::file::when_localized(when)));
                 }
-            }
-            if opt.env.is_none() {
-                // What the first value, the default, is.
-                let key = if opt.def.target.layer_default().is_some() { "look.default.layer" } else { "look.default.title" };
-                notes.push(format!("	{}", t(key)));
             }
             if s.manager.is_none() && opt.def.target.in_block() {
                 notes.push(t("menu.status.no_hooks").to_owned());
@@ -1664,7 +1736,9 @@ fn paint(v: &View, w: u32, h: u32) -> Option<(u32, u32, Vec<[u8; 4]>)> {
                 c.rect(geo.x(hx0), geo.y(hy - 19.0), geo.x(hx1), geo.y(hy + 19.0), WHITE, 0.25, true);
                 c.rect(geo.x(hx0), geo.y(hy - 19.0), geo.x(hx0 + 6.0), geo.y(hy + 19.0), PINK, 0.9, true);
             }
-            c.text(geo.x(hx0 + 26.0), geo.y(hy), o, if *current { help_strong } else { help_font }, if *current { IVORY } else { WHITE });
+            let font = if *current { help_strong } else { help_font };
+            let o = c.fitted(o, font, geo.s(hx1 - hx0 - 26.0));
+            c.text(geo.x(hx0 + 26.0), geo.y(hy), &o, font, if *current { IVORY } else { WHITE });
             hy += 38.0;
         }
     }
@@ -1750,6 +1824,7 @@ mod tests {
             manager: None,
             live: false,
             applied: false,
+            seen: Default::default(),
         };
         let mut out = String::from("# Made by the test the_launcher_has_the_same_options (VISIX_WRITE=1); not edited by hand.\n");
         for tab in tabs(&s) {
@@ -1768,9 +1843,9 @@ mod tests {
                             let store = if d.page == Page::Picture { "picture" } else { "untested" };
                             // "*" and the value the layer has it at; else the title's, known when it runs.
                             let default = match d.target.layer_default() {
-                                None => "look.default.title_name".to_owned(),
+                                None => "game".to_owned(),
                                 Some(_) if matches!(d.target, Target::Upscaler | Target::FrameGenerator) => "*card".to_owned(),
-                                Some(_) if d.target == Target::FirstPersonFov => "*look.default.title_name".to_owned(),
+                                Some(_) if d.target == Target::FirstPersonFov => "*84".to_owned(),
                                 Some(ours) => {
                                     let ours = ours.trim_end_matches(" EV");
                                     assert!(ours == "auto" || d.choices.iter().any(|c| c.text == ours), "{}: {ours} is no choice", d.key);
@@ -1883,6 +1958,37 @@ mod tests {
     }
 
     /// A picture of the look in `LARP_MENU_SHOT` (a .ppm file), to compare with Darner's.
+    /// Every tab as the menu paints it: `<LARP_MENU_SHOT><tab>.ppm`, at `LARP_MENU_ROW`.
+    #[test]
+    #[ignore = "writes pictures; run with LARP_MENU_SHOT"]
+    fn look_tabs() {
+        let Some(path) = std::env::var_os("LARP_MENU_SHOT") else { return };
+        let row = std::env::var("LARP_MENU_ROW").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let opts = larp_game::settings::SETTINGS
+            .iter()
+            .map(|def| super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+            .collect();
+        let mut s = State {
+            path: std::path::PathBuf::new(),
+            file: super::super::file::File::parse(""),
+            opts,
+            menu: menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+            seen: Default::default(),
+        };
+        let n = tabs(&s).len();
+        s.menu.look.row = vec![row; n];
+        for tab in 0..n {
+            s.menu.look.tab = tab;
+            let (w, h, px) = paint(&view(&s), 1920, 1080).unwrap();
+            let mut ppm = format!("P6\n{w} {h}\n255\n").into_bytes();
+            ppm.extend(px.iter().flat_map(|p| [p[0], p[1], p[2]]));
+            std::fs::write(format!("{}{tab}.ppm", path.to_string_lossy()), ppm).unwrap();
+        }
+    }
+
     #[test]
     #[ignore = "writes a picture; run with LARP_MENU_SHOT"]
     fn look_picture() {

@@ -86,6 +86,8 @@ impl Effect {
 
 /// Whether each effect is left out, by its place in [`Effect::ALL`].
 static OFF: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+/// Whether only the vignettes asked for (aiming, speed) are left out.
+static STILL: AtomicBool = AtomicBool::new(false);
 static BASE: AtomicUsize = AtomicUsize::new(0);
 static RETURN_STUB: AtomicUsize = AtomicUsize::new(0);
 
@@ -111,6 +113,12 @@ thread_local! {
 /// it, which is every effect's default.
 pub fn set(effect: Effect, off: bool) {
     OFF[effect as usize].store(off, Ordering::Release);
+}
+
+/// The dark edges of the picture as the title draws them, without the ones it asks for while
+/// aiming and at speed.
+pub fn set_still(on: bool) {
+    STILL.store(on, Ordering::Release);
 }
 
 /// Whether an effect is left out.
@@ -189,7 +197,8 @@ unsafe extern "C" fn building(regs: *mut Regs) {
     let base = BASE.load(Ordering::Acquire);
     let values = (base + VALUES) as *mut f32;
     let stub = RETURN_STUB.load(Ordering::Acquire);
-    if off == [false; 3] || stub == 0 {
+    let still = STILL.load(Ordering::Acquire);
+    if off == [false; 3] && !still || stub == 0 {
         return;
     }
     UNDER_WAY.with_borrow_mut(|under_way| {
@@ -200,7 +209,7 @@ unsafe extern "C" fn building(regs: *mut Regs) {
             for effect in left_out(off) {
                 neutralise(values, effect.neutral(), &mut under_way.values);
             }
-            if off[Effect::Vignette as usize] {
+            if off[Effect::Vignette as usize] || still {
                 under_way.vignettes = Some(VIGNETTE_TABLES.map(|table| drop_vignettes((base + table) as *mut u8)));
             }
             under_way.back = (*regs).ret;

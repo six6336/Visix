@@ -108,3 +108,4 @@ save.bad = Die Spielstände sind beschädigt oder unvollständig; nichts wurde g
 save.big = Das ist zu groß für einen Spielstand; nichts wurde geändert.
 advice = Visix-Empfehlung
 advice.ask = Visix empfiehlt für {0}:\n\n{1}\n\nAuch die Qualitätseinstellungen des Spiels gehen auf Standard zurück. Nichts wird übernommen, bevor du auf Speichern drückst.\n\nDiese wählen?
+preset.note = Stellt jede Grafikoption auf den Wert der Konsole. Die Auflösung bleibt frei wählbar; jede andere Änderung macht daraus Eigene.

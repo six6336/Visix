@@ -108,3 +108,4 @@ save.bad = Les sauvegardes sont endommagées ou incomplètes ; rien n'a été ch
 save.big = C'est trop gros pour une sauvegarde ; rien n'a été changé.
 advice = Conseillé par Visix
 advice.ask = Visix conseille pour {0} :\n\n{1}\n\nLes réglages de qualité du jeu reviennent aussi par défaut. Rien n'est gardé avant d'appuyer sur Enregistrer.\n\nChoisir ceux-ci ?
+preset.note = Règle chaque option graphique comme sur la console. La résolution reste libre ; tout autre changement donne Personnalisé.
