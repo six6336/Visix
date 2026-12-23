@@ -275,6 +275,8 @@ pub fn run(
     crate::hooks::q3_guard(&hash, image.base());
     // SAFETY: the mapped title image of that hash; no title thread runs yet.
     unsafe { crate::full_reflections::install(&hash, image.base()) };
+    // SAFETY: as above.
+    unsafe { crate::hair::install(&hash, image.base()) };
     let weather_hooked = crate::weather::install(&hash, image.base());
     // The rain fix (F10's Rain fix row, LARP_RAIN_FIX): the title's rainy
     // weather kinds have dry presets, so rain clouds bring no rain; this gives
@@ -774,7 +776,10 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 14] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 17] = [
+        ("achievements", "LARP_ACHIEVEMENTS", |v| ["silent", "off"].into_iter().find(|x| *x == v)),
+        ("background_fps", "LARP_UNFOCUSED_FPS", |v| ["10", "15", "20", "30", "45", "60", "90", "120"].into_iter().find(|x| *x == v)),
+        ("frame_pacing", "LARP_FRAME_PACING", |v| ["cap", "smooth", "static"].into_iter().find(|x| *x == v)),
         ("controls", "LARP_CONTROLS", |v| match v {
             "mnk" => Some("mnk"),
             "pad" => Some("pad"),

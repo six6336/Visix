@@ -108,3 +108,4 @@ save.bad = Zapisy są uszkodzone lub niepełne; nic nie zmieniono.
 save.big = To za duże na zapis gry; nic nie zmieniono.
 advice = Zalecane przez Visix
 advice.ask = Visix zaleca dla {0}:\n\n{1}\n\nUstawienia jakości gry też wrócą do domyślnych. Nic się nie zmieni, dopóki nie klikniesz Zapisz.\n\nWybrać je?
+preset.note = Ustawia każdą opcję grafiki tak, jak na konsoli. Rozdzielczość można dowolnie zmieniać; każda inna zmiana daje Własne.

@@ -206,6 +206,14 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
 
+    /// A place for a value has its number; one without would be shown as it is.
+    #[test]
+    fn every_place_for_a_value_is_numbered() {
+        for catalog in CATALOGS.iter() {
+            assert!(!catalog.messages.iter().any(|m| m.1.contains("{}")), "{}", catalog.tag);
+        }
+    }
+
     #[test]
     fn tags_normalise_separators_encodings_aliases_and_subtags() {
         assert_eq!(language_tag("en"), Some("en"));

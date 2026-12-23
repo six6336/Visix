@@ -163,11 +163,26 @@ namespace Visix
 
         public static string Get(string path, string key)
         {
-            if (!File.Exists(path)) return null;
-            string found = null, k, v;
-            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
-                if (Entry(line, out k, out v) && k == key) found = v;
-            return found;
+            string found;
+            Dictionary<string, string> all = All(path);
+            return all != null && all.TryGetValue(key, out found) ? found : null;
+        }
+
+        class Read { public DateTime Time; public long Size; public Dictionary<string, string> Lines; }
+        static readonly Dictionary<string, Read> known = new Dictionary<string, Read>(StringComparer.OrdinalIgnoreCase);
+
+        /// Every key of the file, read again once the file has changed.
+        static Dictionary<string, string> All(string path)
+        {
+            var now = new FileInfo(path);
+            if (!now.Exists) return null;
+            Read r;
+            if (known.TryGetValue(path, out r) && r.Time == now.LastWriteTimeUtc && r.Size == now.Length) return r.Lines;
+            r = new Read { Time = now.LastWriteTimeUtc, Size = now.Length, Lines = new Dictionary<string, string>() };
+            string k, v;
+            foreach (string line in File.ReadAllLines(path, Encoding.UTF8)) if (Entry(line, out k, out v)) r.Lines[k] = v;
+            known[path] = r;
+            return r.Lines;
         }
 
         public static void Set(string path, string section, string key, string value)
@@ -201,6 +216,7 @@ namespace Visix
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temp = path + ".yeni";
+            known.Remove(path);
             File.WriteAllLines(temp, lines.ToArray(), new UTF8Encoding(false));
             if (File.Exists(path)) File.Replace(temp, path, null);
             else File.Move(temp, path);
@@ -798,6 +814,119 @@ namespace Visix
         }
     }
 
+    /// What each console has (consoles.txt, the F10 menu's own table), and the presets made of it.
+    static class Consoles
+    {
+        public const int S = 0, X = 1, Pro = 2;
+        public class Row { public string Key, Kind; public string[] Cells; }
+        public static readonly List<Row> Rows = Read();
+
+        static List<Row> Read()
+        {
+            var rows = new List<Row>();
+            using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("consoles.txt"), Encoding.UTF8))
+                for (string l; (l = r.ReadLine()) != null; )
+                {
+                    string[] p = l.Split('\t');
+                    if (p.Length == 5 && l[0] != '#') rows.Add(new Row { Key = p[0], Kind = p[1], Cells = new[] { p[2], p[3], p[4] } });
+                }
+            return rows;
+        }
+
+        public static Row Of(string key) { return Rows.Find(delegate(Row r) { return r.Key == key; }); }
+
+        public static int Index(string console) { return console == "series-s" ? S : X; }
+
+        public static readonly string[] Presets = { "series-s", "series-x", "ps5-pro", "custom" };
+
+        public static string Name(string preset)
+        {
+            switch (preset)
+            {
+                case "series-s": return "Xbox Series S";
+                case "series-x": return "Xbox Series X";
+                case "ps5-pro": return "PS5 Pro";
+            }
+            return Say.Menu("look.preset.custom");
+        }
+
+        /// The console a preset runs as.
+        public static string Runs(string preset) { return preset == "series-s" ? preset : "series-x"; }
+
+        /// What a preset writes for a row: "default", or a value.
+        public static string Wants(string preset, Row r)
+        {
+            if (preset != "ps5-pro" && (r.Kind == "game" || r.Kind == "own")) return "default";
+            string cell = r.Cells[Array.IndexOf(Presets, preset)];
+            return cell == "-" || cell == "=" || cell == "?" ? "default" : cell;
+        }
+
+        /// The preset the options are: the one whose values they have.
+        public static string Active(Dictionary<string, Option> options, string console, Func<Option, string> value, Func<Option, bool> fixedOne)
+        {
+            foreach (string p in Presets)
+                if (p != "custom" && Runs(p) == console && Rows.TrueForAll(delegate(Row r) {
+                    Option o;
+                    if (r.Kind == "size" || r.Kind == "menu" || r.Kind == "label" || !options.TryGetValue(r.Key, out o) || fixedOne(o)) return true;
+                    string now = value(o), want = Wants(p, r);
+                    if (now == want || r.Key == "upscaler" && want == "default" && (now == "dlss" || now == "fsr")) return true;
+                    string has = o.Stands(want, console);
+                    return has != null && has == o.Stands(now, console);
+                })) return p;
+            return "custom";
+        }
+
+        static string OwnFile { get { return Path.Combine(Path.GetDirectoryName(Paths.SettingsIni), "custom_preset.ini"); } }
+
+        /// Every value a preset may change, as it is, for the file the F10 menu reads too.
+        public static string OwnText(Dictionary<string, Option> options, string console, Func<Option, string> value)
+        {
+            var t = new StringBuilder("# The player's own values, put aside when a console's preset was chosen (F10 and the launcher).\nconsole = " + console + "\n");
+            Option o;
+            foreach (Row r in Rows)
+                if (r.Kind != "label" && options.TryGetValue(r.Key, out o)) t.Append(r.Key + " = " + value(o) + "\n");
+            return t.ToString();
+        }
+
+        /// The player's own values put aside, the ones put aside before kept once more.
+        public static void PutAside(string text)
+        {
+            if (File.Exists(OwnFile))
+            {
+                if (File.ReadAllText(OwnFile, Encoding.UTF8) == text) return;
+                File.Copy(OwnFile, OwnFile + ".before", true);
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(OwnFile));
+            File.WriteAllText(OwnFile + ".yeni", text, new UTF8Encoding(false));
+            if (File.Exists(OwnFile)) File.Replace(OwnFile + ".yeni", OwnFile, null); else File.Move(OwnFile + ".yeni", OwnFile);
+        }
+
+        /// Every key a preset sets and its value, "console" first; for "custom" the player's own
+        /// (`aside`, or else the file's). Null while there are none.
+        public static List<KeyValuePair<string, string>> Values(string preset, string aside)
+        {
+            var r = new List<KeyValuePair<string, string>>();
+            if (preset != "custom")
+            {
+                r.Add(new KeyValuePair<string, string>("console", Runs(preset)));
+                foreach (Row row in Rows)
+                {
+                    string v = Wants(preset, row);
+                    // A window option no console says anything of stays the player's.
+                    if (row.Kind != "label" && !(row.Kind == "menu" && v == "default")) r.Add(new KeyValuePair<string, string>(row.Key, v));
+                }
+                return r;
+            }
+            if (aside == null) { if (!File.Exists(OwnFile)) return null; aside = File.ReadAllText(OwnFile, Encoding.UTF8); }
+            foreach (string l in aside.Split('\n'))
+            {
+                int at = l.IndexOf(" = ");
+                if (at > 0 && l[0] != '#') r.Add(new KeyValuePair<string, string>(l.Substring(0, at), l.Substring(at + 3).Trim()));
+            }
+            return r;
+        }
+    }
+
     /// One option of the game's F10 menu.
     class Option
     {
@@ -812,31 +941,58 @@ namespace Visix
         /// Of the layer's settings file; the rest are of the menu's and controls.ini.
         bool Own { get { return Store == "picture" || Store == "untested"; } }
 
-        /// The value the option has at default, or null while it is not known. "*" and a value:
-        /// the layer's. The rest are the game's own, which it writes down at each start.
+        /// One of the game's own settings; the rest are the layer's.
+        bool Games { get { return Default == "game"; } }
+
+        /// The value the option has on Series S or Series X, or null where that is not known or no
+        /// console has the option. The game writes its own down at each start.
+        string OnConsole(int console)
+        {
+            string v = Games ? Ini.Get(Path.Combine(Path.GetDirectoryName(Paths.SettingsIni), "defaults_series-" + "sx"[console] + ".ini"), Key) : null;
+            // An earlier build wrote the game's fifth level as its number.
+            if (v == "4" && Values[Values.Count - 1].Value == "ultra") v = "custom";
+            Consoles.Row row = Consoles.Of(Key);
+            if (string.IsNullOrEmpty(v) && row != null) v = row.Cells[console];
+            return v == "" || v == "-" || v == "?" ? null : v;
+        }
+
+        /// The value the option has at default, or null while it is not known. "*" and a value: the layer's.
         string Fallen()
         {
+            if (!Own) return Usual;
             if (Default == "*card") return Key == "upscaler" ? (Rtx > 0 ? "dlss" : "fsr") : Engine.Generator(Rtx);
-            if (Default.StartsWith("*")) return Default == "*look.default.title_name" ? null : Default.Substring(1);
-            string own = Ini.Get(Path.Combine(Path.GetDirectoryName(Paths.SettingsIni), "defaults_" + Console + ".ini"), Key);
-            if (!string.IsNullOrEmpty(own)) return own;
-            // Before the first start: those known from it.
-            switch (Key)
-            {
-                case "resolution": return Console == "series-s" ? "1920x1080" : "3840x2160";
-                case "frame_rate": return "30";
-                case "global_illumination_quality": return Console == "series-s" ? "medium" : null;
-                case "manual_mip_bias": return Console == "series-s" ? "-1.5" : "0";
-            }
-            return null;
+            return Games ? OnConsole(Consoles.Index(Console)) : Default.Substring(1);
         }
+
+        /// The value the option would have with `value` written, on that console.
+        public string Stands(string value, string console)
+        {
+            return value != "default" ? value : Games ? OnConsole(Consoles.Index(console)) : Fallen();
+        }
+
+        /// Whose value it is: " (Series S default, PS5 Pro)", or nothing.
+        string Owners(string value)
+        {
+            var of = new List<string>();
+            string s = OnConsole(Consoles.S), x = OnConsole(Consoles.X), fallen = Fallen();
+            if (s == value && x == value) of.Add(Say.Menu("look.default.sx"));
+            else if (s == value) of.Add(Say.Menu("look.default.s"));
+            else if (x == value) of.Add(Say.Menu("look.default.x"));
+            else if (!Games && value == fallen) of.Add(Say.Menu("look.default.visix"));
+            Consoles.Row row = Consoles.Of(Key);
+            if (row != null)
+            {
+                string pro = row.Cells[Consoles.Pro];
+                if (pro == "=" ? value == (Games ? x : fallen) : pro != "-" && pro == value) of.Add("PS5 Pro");
+            }
+            return of.Count == 0 ? "" : " (" + string.Join(", ", of.ToArray()) + ")";
+        }
+
+        Choice Named(string kept, string value, string text) { return new Choice(kept, text + Owners(value), text); }
 
         /// The value to show for `value`: what the layer has at default anyway is the default. (Of the game's
         /// own settings a value chosen stays one: the game's differ between the consoles.)
         public string Plain(string value) { return Default.StartsWith("*") && !Main && value == Fallen() ? "default" : value; }
-
-        /// "On (Default)": what it is first.
-        static string AsDefault(string text) { return text + " (" + Upper(Say.Menu("menu.value.default")) + ")"; }
 
         /// What the main window chooses itself and always writes: it has no "default" here.
         bool Main { get { return Key == "resolution" || Key == "upscaler_mode" || Key == "frame_generation" || Key == "frame_generator"; } }
@@ -855,7 +1011,17 @@ namespace Visix
             }
         }
 
-        public List<Choice> Choices(int rtx)
+        /// Whether what goes first (the environment the game is started with) fixes it.
+        public bool Fixed(Dictionary<string, string> env)
+        {
+            return First != "" && (env.ContainsKey(First) || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(First)));
+        }
+
+        public List<Choice> Choices(int rtx) { return Choices(rtx, Value); }
+
+        /// Its values, each once and with whose default it is, while `kept` is chosen: the default stands
+        /// in the place of the value it is, unless that very value is chosen; else before the rest.
+        public List<Choice> Choices(int rtx, string kept)
         {
             var r = new List<Choice>();
             if (!Own)
@@ -863,18 +1029,16 @@ namespace Visix
                 foreach (Choice c in Values)
                 {
                     string text = Key == "stream_budget" && c.Value == "" ? Machine.StreamBudget(VramMb) + " MB" : Name(c.Text);
-                    r.Add(new Choice(c.Value, c.Value == Usual ? AsDefault(text) : text));
+                    r.Add(Named(c.Value, c.Value, text));
                 }
                 return r;
             }
-            string fallen = Main ? null : Fallen(), now = Plain(Value);
-            if (!Main)
-            {
-                Choice of = Values.Find(delegate(Choice c) { return c.Value == fallen; });
-                r.Add(new Choice("default", fallen == null ? Say.Menu("look.default.title_name") : AsDefault(Name(of == null ? fallen : of.Text))));
-            }
-            // The value it has anyway is not listed twice, unless it is the one chosen.
-            foreach (Choice c in Values) if (Offered(c.Value, rtx) && (c.Value != fallen || c.Value == now)) r.Add(new Choice(c.Value, Name(c.Text)));
+            string fallen = Main ? null : Fallen(), now = Plain(kept);
+            foreach (Choice c in Values)
+                if (Offered(c.Value, rtx)) r.Add(Named(c.Value == fallen && c.Value != now ? "default" : c.Value, c.Value, Name(c.Text)));
+            if (!Main && !r.Exists(delegate(Choice c) { return c.Value == "default" || c.Value == fallen; }))
+                r.Insert(0, fallen == null ? new Choice("default", Say.Menu("look.default.unread")) :
+                    Named("default", fallen, Key == "first_person_fov" ? "\u2248" + fallen : fallen == "custom" ? Name("menu.choice.custom") : Name(fallen)));
             return r;
         }
 
@@ -923,6 +1087,13 @@ namespace Visix
     {
         public string Name;
         public List<KeyValuePair<string, List<Option>>> Sections = new List<KeyValuePair<string, List<Option>>>();
+
+        public static Dictionary<string, Option> ByKey()
+        {
+            var r = new Dictionary<string, Option>();
+            foreach (OptionTab t in Read()) foreach (KeyValuePair<string, List<Option>> s in t.Sections) foreach (Option o in s.Value) r[o.Key] = o;
+            return r;
+        }
 
         /// The tabs of the F10 menu: settings.txt, which a test of the layer writes from its own list.
         public static List<OptionTab> Read()
@@ -1069,8 +1240,10 @@ namespace Visix
 
     class Choice
     {
-        public string Value, Text;
-        public Choice(string value, string text) { Value = value; Text = text; }
+        /// Short: without whose default it is, where that has no room.
+        public string Value, Text, Short;
+        public Choice(string value, string text) { Value = value; Text = Short = text; }
+        public Choice(string value, string text, string brief) { Value = value; Text = text; Short = brief; }
         public override string ToString() { return Text; }
     }
 
@@ -1134,9 +1307,18 @@ namespace Visix
             c.DrawItem += delegate(object o, DrawItemEventArgs e) {
                 bool hot = (e.State & DrawItemState.Selected) != 0 && (e.State & DrawItemState.ComboBoxEdit) == 0;
                 using (var b = new SolidBrush(hot ? Accent : Card)) e.Graphics.FillRectangle(b, e.Bounds);
+                string text = e.Index >= 0 ? c.Items[e.Index].ToString() : "";
+                var item = e.Index >= 0 ? c.Items[e.Index] as Choice : null;
+                if (item != null && (e.State & DrawItemState.ComboBoxEdit) != 0 && TextRenderer.MeasureText(text, c.Font).Width > e.Bounds.Width) text = item.Short;
                 if (e.Index >= 0)
-                    TextRenderer.DrawText(e.Graphics, c.Items[e.Index].ToString(), c.Font, e.Bounds, c.Enabled ? Text : Wait,
+                    TextRenderer.DrawText(e.Graphics, text, c.Font, e.Bounds, c.Enabled ? Text : Wait,
                         TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
+            };
+            // The open list as wide as its longest line.
+            c.DropDown += delegate {
+                int w = c.Width;
+                foreach (object i in c.Items) w = Math.Max(w, TextRenderer.MeasureText(i.ToString(), c.Font).Width + (c.Items.Count > c.MaxDropDownItems ? SystemInformation.VerticalScrollBarWidth : 0) + 8);
+                c.DropDownWidth = w;
             };
         }
     }
@@ -1148,7 +1330,8 @@ namespace Visix
         readonly Step game, system, nvidia, save;
         readonly ToolTip tips = new ToolTip();
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
-            quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox();
+            quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox(), preset = new ComboBox();
+        readonly Dictionary<string, Option> options = OptionTab.ByKey();
         readonly Button play = new Button(), unlocker = new Button(), details = new Button();
         readonly Label framesName;
         readonly Label status = new Label();
@@ -1181,7 +1364,7 @@ namespace Visix
             FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Normal;
-            ClientSize = new Size(S(680), S(590));
+            ClientSize = new Size(S(680), S(644));
 
             var title = new Label { Text = "VISIX", Font = Theme.Big, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(108), S(12)) };
             var sub = new Label { Text = Say.S("sub"), ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(112), S(56)) };
@@ -1202,29 +1385,34 @@ namespace Visix
             system.Action.Click += delegate { ShaderHeap(); };
             nvidia.Action.Click += delegate { Download(); };
 
-            AddChoice(Say.S("mode"), console, 20, 323, new[] { new Choice("series-x", Say.S("mode.x")), new Choice("series-s", Say.S("mode.s")) });
-            AddChoice(Say.S("pads"), controls, 237, 323, new[] { new Choice("auto", Say.S("pads.auto")), new Choice("mnk", Say.S("pads.mnk")),
+            AddChoice(Say.Menu("look.preset.label"), preset, 20, 323, Array.ConvertAll(Consoles.Presets, delegate(string p) { return new Choice(p, Consoles.Name(p)); }));
+            var said = new Label { Text = Say.S("preset.note"), ForeColor = Theme.Dim, AutoEllipsis = true };
+            said.SetBounds(S(237), S(323), S(423), S(48));
+            Controls.Add(said);
+            preset.SelectionChangeCommitted += delegate { Preset(); };
+            AddChoice(Say.S("mode"), console, 20, 377, new[] { new Choice("series-x", Say.S("mode.x")), new Choice("series-s", Say.S("mode.s")) });
+            AddChoice(Say.S("pads"), controls, 237, 377, new[] { new Choice("auto", Say.S("pads.auto")), new Choice("mnk", Say.S("pads.mnk")),
                 new Choice("xbox", Say.S("pads.xbox")), new Choice("ps", Say.S("pads.ps")) });
-            AddChoice(Say.S("res"), resolution, 454, 323, new[] { new Choice("1280x720", "1280 x 720"), new Choice("1920x1080", "1920 x 1080"),
+            AddChoice(Say.S("res"), resolution, 454, 377, new[] { new Choice("1280x720", "1280 x 720"), new Choice("1920x1080", "1920 x 1080"),
                 new Choice("2560x1440", "2560 x 1440"), new Choice("3440x1440", "3440 x 1440"), new Choice("3840x2160", "3840 x 2160") });
-            AddChoice(Say.S("quality"), quality, 20, 377, new[] { new Choice("native", Say.S("q.native")), new Choice("ultra quality", Say.S("q.ultra")),
+            AddChoice(Say.S("quality"), quality, 20, 431, new[] { new Choice("native", Say.S("q.native")), new Choice("ultra quality", Say.S("q.ultra")),
                 new Choice("quality", Say.S("q.quality")), new Choice("balanced", Say.S("q.balanced")), new Choice("performance", Say.S("q.performance")),
                 new Choice("ultra performance", Say.S("q.ultraperf")) });
-            framesName = AddChoice("", frames, 237, 377, new Choice[0]);
+            framesName = AddChoice("", frames, 237, 431, new Choice[0]);
 
             bool older = pc.RtxSeries == 20 || pc.RtxSeries == 30;
             Theme.Flat(details, false); details.Text = Say.S("details");
-            details.SetBounds(S(454), S(401), S(206), S(27));
+            details.SetBounds(S(454), S(455), S(206), S(27));
             details.Click += delegate { Details(); };
             Controls.Add(details);
             Theme.Flat(unlocker, false);
-            unlocker.SetBounds(S(454), S(372), S(206), S(26));
+            unlocker.SetBounds(S(454), S(426), S(206), S(26));
             unlocker.Visible = older;
             unlocker.Click += delegate { Unlocker(); };
             Controls.Add(unlocker);
 
             Theme.Flat(play, true); play.Font = Theme.Play; play.Text = Say.S("play");
-            play.SetBounds(S(20), S(440), S(640), S(50));
+            play.SetBounds(S(20), S(494), S(640), S(50));
             play.Click += delegate { Play(); };
             play.Paint += delegate(object o, PaintEventArgs e) {
                 if (play.Enabled) return;
@@ -1232,8 +1420,8 @@ namespace Visix
                 TextRenderer.DrawText(e.Graphics, play.Text, play.Font, play.ClientRectangle, Theme.Wait, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             };
             Controls.Add(play);
-            bar.SetBounds(S(20), S(496), S(640), S(6)); bar.Visible = false; Controls.Add(bar);
-            status.ForeColor = Theme.Dim; status.SetBounds(S(20), S(506), S(640), S(40)); Controls.Add(status);
+            bar.SetBounds(S(20), S(550), S(640), S(6)); bar.Visible = false; Controls.Add(bar);
+            status.ForeColor = Theme.Dim; status.SetBounds(S(20), S(560), S(640), S(40)); Controls.Add(status);
 
             AddLink(Say.S("link.logs"), delegate { ZipLogs(); });
             AddLink(Say.S("link.shortcut"), delegate { Shortcut(); });
@@ -1241,7 +1429,7 @@ namespace Visix
             AddLink(Say.S("link.help"), delegate { Open(Path.Combine(Paths.Root, Say.S("readme"))); });
             // The maker's mark, small in the bottom right corner.
             Controls.Add(new Label { Text = "made by six#0189 on Fluxer", ForeColor = Theme.Wait, Font = new Font("Segoe UI", 7.5f),
-                TextAlign = ContentAlignment.MiddleRight, Bounds = new Rectangle(S(400), S(574), S(272), S(15)) });
+                TextAlign = ContentAlignment.MiddleRight, Bounds = new Rectangle(S(400), S(628), S(272), S(15)) });
 
             LoadChoices();
             // Kept at once, so that this window and the game's menu never disagree.
@@ -1374,7 +1562,7 @@ namespace Visix
         void AddLink(string text, EventHandler click)
         {
             if (linkAt == 0) linkAt = S(20);
-            var l = new LinkLabel { Text = text, AutoSize = true, Location = new Point(linkAt, S(558)), LinkColor = Theme.Dim, ActiveLinkColor = Theme.Text, LinkBehavior = LinkBehavior.HoverUnderline };
+            var l = new LinkLabel { Text = text, AutoSize = true, Location = new Point(linkAt, S(612)), LinkColor = Theme.Dim, ActiveLinkColor = Theme.Text, LinkBehavior = LinkBehavior.HoverUnderline };
             l.LinkClicked += delegate(object o, LinkLabelLinkClickedEventArgs e) { click(o, e); };
             Controls.Add(l);
             linkAt += l.PreferredWidth + S(24);
@@ -1410,7 +1598,7 @@ namespace Visix
 
         void Keep()
         {
-            try { SaveChoices(); }
+            try { SaveChoices(); ShowPreset(); }
             catch (Exception e) { status.Text = Say.S("write.failed") + " " + e.Message; }
         }
 
@@ -1419,6 +1607,46 @@ namespace Visix
             Pick(resolution, Ini.Get(Paths.SettingsIni, "resolution"), ScreenSize());
             Pick(quality, Ini.Get(Paths.SettingsIni, "upscaler_mode"), "quality");
             LoadFrames(Ini.Get(Paths.SettingsIni, "frame_generation"));
+            ShowPreset();
+        }
+
+        static string Kept(Option o) { return o.Value; }
+
+        string ActivePreset()
+        {
+            Option.Console = Picked(console); Option.Rtx = pc.RtxSeries; Option.VramMb = pc.VramMb;
+            Dictionary<string, string> env = Engine.Env("", Picked(controls), pc.RtxSeries);
+            return Consoles.Active(options, Picked(console), Kept, delegate(Option o) { return o.Fixed(env); });
+        }
+
+        void ShowPreset() { Pick(preset, ActivePreset(), "custom"); }
+
+        /// Every option as the console chosen has it, or as the player had them.
+        void Preset()
+        {
+            string to = Picked(preset);
+            if (busy || running || Engine.Running()) { ShowPreset(); status.Text = Say.S("game.first"); return; }
+            try
+            {
+                SaveChoices();
+                string now = ActivePreset();
+                if (to == now) return;
+                List<KeyValuePair<string, string>> values = Consoles.Values(to, null);
+                if (values == null) { ShowPreset(); status.Text = Say.Menu("look.preset.none"); return; }
+                if (now == "custom") Consoles.PutAside(Consoles.OwnText(options, Picked(console), Kept));
+                Dictionary<string, string> env = Engine.Env("", Picked(controls), pc.RtxSeries);
+                Option o;
+                foreach (KeyValuePair<string, string> v in values)
+                    if (v.Key == "console") Ini.Set(Paths.MenuIni, null, "console", v.Value);
+                    else if (options.TryGetValue(v.Key, out o) && !o.Fixed(env) && o.Value != v.Value) o.Value = v.Value == "default" && o.Usual != null ? o.Usual : v.Value;
+                LoadChoices();
+                status.Text = Say.Menu("look.preset.set").Replace("{}", Consoles.Name(to));
+            }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, Say.S("write.failed") + "\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                LoadChoices();
+            }
         }
 
         void LoadFrames(string value)
@@ -1736,7 +1964,9 @@ namespace Visix
         readonly Panel rows = new Panel();
         readonly Label about = new Label();
         readonly string screen;
-        string advisedConsole;
+        readonly ComboBox preset = new ComboBox();
+        /// The console to be written, and the player's own values as a preset found them.
+        string advisedConsole, aside;
         int shown = -1;
 
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
@@ -1754,7 +1984,7 @@ namespace Visix
             FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Normal;
-            ClientSize = new Size(S(780), S(590));
+            ClientSize = new Size(S(900), S(590));
             for (int i = 0; i < tabs.Count; i++)
             {
                 int at = i;
@@ -1765,16 +1995,26 @@ namespace Visix
                 heads.Add(b);
                 Controls.Add(b);
             }
-            rows.SetBounds(S(208), S(16), S(556), S(436));
+            rows.SetBounds(S(208), S(16), S(676), S(436));
             rows.BackColor = Theme.Card; rows.AutoScroll = true;
             rows.HandleCreated += delegate { SetWindowTheme(rows.Handle, "DarkMode_Explorer", null); };
             Controls.Add(rows);
-            about.ForeColor = Theme.Dim; about.SetBounds(S(208), S(460), S(556), S(74)); about.AutoEllipsis = true;
+            about.ForeColor = Theme.Dim; about.SetBounds(S(208), S(460), S(676), S(74)); about.AutoEllipsis = true;
             Controls.Add(about);
             AddButton(Say.Menu("look.foot.reset_default"), 16, 180, false, delegate { ResetTab(); });
             AddButton(Say.S("advice"), 208, 180, false, delegate { Advise(); });
-            AddButton(Say.S("cancel"), 454, 150, false, delegate { DialogResult = DialogResult.Cancel; });
-            AddButton(Say.S("save"), 614, 150, true, delegate { Save(); DialogResult = DialogResult.OK; });
+            var name = new Label { Text = Say.Menu("look.preset.label"), ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(16), S(470)) };
+            Controls.Add(name);
+            Theme.List(preset, S(20));
+            preset.SetBounds(S(16), S(490), S(180), S(26));
+            foreach (string p in Consoles.Presets) preset.Items.Add(new Choice(p, Consoles.Name(p)));
+            Controls.Add(preset);
+            preset.SelectionChangeCommitted += delegate { Preset(); };
+            EventHandler tell = delegate { about.Text = Say.Menu("look.preset.about"); };
+            name.MouseEnter += tell; preset.MouseEnter += tell; preset.GotFocus += tell;
+            ShowPreset();
+            AddButton(Say.S("cancel"), 574, 150, false, delegate { DialogResult = DialogResult.Cancel; });
+            AddButton(Say.S("save"), 734, 150, true, delegate { Save(); DialogResult = DialogResult.OK; });
             Show(0);
         }
 
@@ -1800,7 +2040,7 @@ namespace Visix
                 List<Option> there = section.Value.FindAll(delegate(Option o) { return o.Shown(pc); });
                 if (there.Count == 0) continue;
                 var head = new Label { Text = section.Key == "look.section.untested" ? Say.S("untested") : Say.Menu(section.Key), Font = Theme.Bold, ForeColor = Theme.Text };
-                head.SetBounds(S(14), S(y), S(510), S(22));
+                head.SetBounds(S(14), S(y), S(630), S(22));
                 rows.Controls.Add(head);
                 y += 28;
                 foreach (Option o in there) { AddRow(o, y); y += 32; }
@@ -1810,11 +2050,43 @@ namespace Visix
             var end = new Label(); end.SetBounds(0, S(y), 1, 1); rows.Controls.Add(end);
             rows.ResumeLayout();
             about.Text = Say.S("details.note");
+            ShowPreset();
         }
 
-        bool Fixed(Option o)
+        bool Fixed(Option o) { return o.Fixed(env); }
+
+        /// As it is in this window, kept or not.
+        string Now(Option o) { string v; return changed.TryGetValue(o, out v) && v != null ? v : o.Value; }
+
+        Dictionary<string, Option> byKey;
+        Dictionary<string, Option> ByKey()
         {
-            return o.First != "" && (env.ContainsKey(o.First) || !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(o.First)));
+            if (byKey == null)
+            {
+                byKey = new Dictionary<string, Option>();
+                foreach (OptionTab t in tabs) foreach (KeyValuePair<string, List<Option>> l in t.Sections) foreach (Option o in l.Value) byKey[o.Key] = o;
+            }
+            return byKey;
+        }
+
+        string ActivePreset() { return Consoles.Active(ByKey(), Option.Console, Now, Fixed); }
+
+        void ShowPreset() { MainForm.Pick(preset, ActivePreset(), "custom"); }
+
+        /// Every option as the console chosen has it, or as the player had them; kept with Save.
+        public void Preset()
+        {
+            string to = MainForm.Picked(preset), now = ActivePreset();
+            if (to == now) return;
+            List<KeyValuePair<string, string>> values = Consoles.Values(to, aside);
+            if (values == null) { ShowPreset(); about.Text = Say.Menu("look.preset.none"); return; }
+            if (now == "custom") aside = Consoles.OwnText(ByKey(), Option.Console, Now);
+            Option o;
+            foreach (KeyValuePair<string, string> v in values)
+                if (v.Key == "console") advisedConsole = Option.Console = v.Value;
+                else if (ByKey().TryGetValue(v.Key, out o) && !Fixed(o)) changed[o] = v.Value == "default" && o.Usual != null ? o.Usual : v.Value;
+            Show(shown);
+            about.Text = Say.Menu("look.preset.set").Replace("{}", Consoles.Name(to));
         }
 
         void AddRow(Option o, int y)
@@ -1823,11 +2095,9 @@ namespace Visix
             name.SetBounds(S(14), S(y), S(290), S(26));
             var c = new ComboBox();
             Theme.List(c, S(20));
-            c.SetBounds(S(312), S(y), S(214), S(26));
-            foreach (Choice i in o.Choices(pc.RtxSeries)) c.Items.Add(i);
-            string now;
-            if (!changed.TryGetValue(o, out now)) now = o.Value;
-            now = o.Plain(now);
+            c.SetBounds(S(312), S(y), S(334), S(26));
+            string now = o.Plain(Now(o));
+            foreach (Choice i in o.Choices(pc.RtxSeries, now)) c.Items.Add(i);
             MainForm.Pick(c, now == "default" && o.Usual == null ? null : now, now);
             bool set = Fixed(o);
             c.Enabled = !set;
@@ -1839,7 +2109,7 @@ namespace Visix
                 ((HandledMouseEventArgs)e).Handled = true;
                 rows.AutoScrollPosition = new Point(0, Math.Max(0, -rows.AutoScrollPosition.Y - e.Delta / 2));
             };
-            c.SelectionChangeCommitted += delegate { changed[o] = MainForm.Picked(c); };
+            c.SelectionChangeCommitted += delegate { changed[o] = MainForm.Picked(c); ShowPreset(); };
             rows.Controls.Add(name);
             rows.Controls.Add(c);
         }
@@ -1876,6 +2146,7 @@ namespace Visix
 
         void Save()
         {
+            if (aside != null && ActivePreset() != "custom") Consoles.PutAside(aside);
             foreach (KeyValuePair<Option, string> c in changed)
                 if (c.Value != null && c.Key.Value != c.Value) c.Key.Value = c.Value;
             if (advisedConsole != null) Ini.Set(Paths.MenuIni, null, "console", advisedConsole);

@@ -1,0 +1,132 @@
+# What each console has, for the F10 menu, the launcher and their presets: one table built into both.
+# key, kind, Series S, Series X, PS5 Pro, split by tabs.
+#
+# The kind says what a preset does with the row:
+#   game    a setting of the game's own. Series S and Series X: its defaults, as the layer read them
+#           at a start in each mode; those presets leave it at default.
+#   own     a setting of the layer's. Series S and Series X: what the picture has on them, which is
+#           the layer's default; those presets leave it at default.
+#   main    always written out, never left at default.
+#   size    set by a preset, but the player's own value does not make it another preset.
+#   menu    as size, in menu_style.ini; one with "-" stays as it is.
+#   label   not of any preset: only says whose default a value is.
+# "-": no value of that console's. "=": as Series X (or the layer's default). "?": not known until
+# the game has run once in that mode; the layer then keeps it in defaults_<console>.ini.
+# PS5 Pro: the preset file its player sent (LMB 0.8.1), what has a counterpart here.
+resolution	size	1920x1080	3840x2160	3840x2160
+display_mode	menu	-	-	borderless
+background_fps	menu	-	-	60
+upscaler	own	-	-	=
+upscaler_mode	main	quality	quality	quality
+upscaler_sharpening	own	off	off	0.2
+upscaler_stabilise	own	-	-	=
+frame_generation	main	off	off	off
+reflex	own	-	-	boost
+depth_of_field	own	on	on	on
+vignette	own	on	on	on
+heat_haze	own	on	on	off
+screen_edges	own	on	on	still
+texture_filtering	own	off	off	16x
+texture_detail	own	full	full	full
+full_reflections	own	off	off	off
+ray_reconstruction	own	off	off	on
+reflection_clarity	own	off	off	raw
+hair_tile_shadows	own	off	off	on
+rain_fix	own	off	off	on
+weather_fix	own	off	off	on
+exposure	label	0.0	0.0	-
+hud_placement	label	centered	centered	-
+hud_scale	label	100%	100%	-
+first_person	label	off	off	-
+first_person_fov	label	84	84	-
+frame_rate	game	30	30	60
+scaling_mode	game	1/1	1/1	=
+taa	game	2	2	=
+motion_blur	game	on	on	off
+motion_blur_limit	game	16	16	4
+motion_blur_scale	game	1	1	0.25
+gamma	game	15	15	15
+sync_interval	game	2	2	=
+desired_fps	game	30	30	60
+ambient_lighting_quality	game	?	?	medium
+directional_shadow_quality	game	medium	high	high
+global_illumination_quality	game	medium	medium	high
+graphics_quality_preset	game	0	0	=
+lighting_quality	game	medium	medium	medium
+local_shadow_quality	game	low	high	high
+mirror_quality	game	high	high	high
+particle_quality	game	medium	medium	=
+reflection_quality	game	low	low	low
+subsurface_scatter_quality	game	medium	medium	=
+tessellation	game	low	high	high
+texture_quality	game	medium	high	high
+volumetrics_quality	game	custom	custom	=
+water_quality	game	custom	custom	=
+async_compute_enabled	game	on	on	=
+alpha_transmission	game	high	high	=
+bvh_quality	game	low	high	ultra
+damage_models_enabled	game	on	on	=
+decal_quality	game	high	high	=
+decoration_resolution_shift	game	1	0	0
+deepsurface_quality	game	high	high	=
+directional_screen_space_shadow_quality	game	0	0	=
+fur_display_quality	game	medium	medium	=
+grass_lod	game	0.8	1	=
+hair_gpu_memory_budget	game	low	high	high
+hair_simulation_quality	game	low	high	high
+lod_scale	game	1	1	=
+tex_lod_scale_global	game	1	1	=
+tex_lod_scale_mat_high	game	0.25	0.25	=
+tex_lod_scale_mat_med	game	0.5	0.5	=
+tex_lod_scale_mat_low	game	1	1	=
+tex_lod_scale_buildings	game	1	1	=
+tex_lod_scale_objects	game	1	1	=
+tex_lod_scale_hd	game	1	1	=
+tex_lod_scale_orphan_hd	game	1	1	=
+tex_lod_scale_lod	game	2	2	=
+tex_lod_scale_slod1	game	4	4	=
+tex_lod_scale_slod2	game	8	8	=
+tex_lod_scale_slod3	game	16	16	=
+tex_lod_scale_slod4	game	32	32	=
+small_cull_threshold	game	1	1	=
+max_tex_upgrades_per_frame	game	5	5	=
+texture_streaming_quality	game	low	medium	medium
+lens_flares_screen_res_div_exponent	game	2	2	2
+particle_lighting_quality	game	?	?	high
+ped_max_texture_quality	game	ultra	ultra	=
+ped_prop_max_texture_quality	game	ultra	ultra	=
+pom_quality	game	medium	medium	=
+rt_directional_shadows	game	low	low	=
+rt_local_shadows	game	low	low	=
+rt_lod_light_shadows	game	off	off	on
+rt_dynamic_shadows	game	on	on	=
+shadow_alpha_shadow_quality	game	low	medium	high
+shadow_alpha_tinted_shadows	game	off	on	on
+shadow_grass_shadows	game	low	medium	medium
+shadow_long_shadows	game	off	off	=
+shadow_particle_shadows	game	on	on	=
+shadow_soft_shadows	game	high	high	low
+sharpen_intensity	game	1	1	=
+ssro_sample_count	game	2	2	=
+transfer_queues_enabled	game	on	on	=
+tree_quality	game	low	medium	medium
+tree_tessellation_enabled	game	off	off	off
+imposter_quality	game	low	medium	=
+vehicle_lod_bias	game	0	0	=
+vehicle_max_texture_quality	game	medium	ultra	ultra
+vehicle_hd_count	game	0	2	2
+volumetrics_lighting_quality	game	low	medium	medium
+volumetrics_raymarch_resolution_unclamped	game	off	off	=
+water_lighting_quality	game	high	high	high
+water_reflection_res_x	game	512	512	=
+water_reflection_res_y	game	256	256	=
+water_reflection_ssr	game	on	on	on
+water_simulation_quality	game	medium	high	high
+water_surface_wave_sim_quality	game	medium	high	high
+water_tessellation_quality	game	low	low	=
+weapon_max_texture_quality	game	low	medium	medium
+world_height_shadow_quality	game	0	0	=
+map_msaa	game	off	off	=
+vrs_enabled	game	off	off	=
+timecycle_quality	game	low	medium	medium
+manual_mip_bias	game	-1.5	0	=

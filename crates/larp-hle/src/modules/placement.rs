@@ -466,12 +466,22 @@ fn record_thread_entry(thread: *mut c_void, start: *const c_void, parameter: *mu
     map.get_or_insert_with(std::collections::HashMap::new).insert(thread as usize, rva);
 }
 
+/// The priority of the title's audio mixer, which asks for `TIME_CRITICAL` (15): it has a block of
+/// 5.33 ms to mix each 5.33 ms. It was put at 0 and then, at its first sound, at +2, the level
+/// of the title's nine render threads: with every core busy it waited its turn among them for
+/// longer than a block lasts, and the sound crackled just when the frame rate fell. It keeps its
+/// own level now, as in LARPing Man Bad 0.8.1; `LARP_AUDIO_PRIO` sets another, and with the sound
+/// threads not helped (`LARP_SOUND_THREADS=0`) it is 0 as before.
+fn mixer_priority(asked: Option<&str>, helped: bool) -> i32 {
+    asked.and_then(|s| s.trim().parse().ok()).unwrap_or(if helped { 15 } else { 0 })
+}
+
 /// Adjusts console thread priorities that cause severe priority inversion on
 /// 8-core PCs: boosts `Subrender:%02u` (`0x43c4140`) and `Render` (`0x23cefb0`
 /// wrapper -> `0x23cefe0`) to `THREAD_PRIORITY_HIGHEST` (+2), and lowers the
-/// pure-CPU audio mix worker (`0x221c1f0` at `TIME_CRITICAL` +15) and
 /// `SysDependency` job workers (`0x221c1f0` at +2) so they don't preempt
-/// Render & Subrender workers.
+/// Render & Subrender workers. The audio mixer ([`mixer_priority`]) keeps the
+/// level the title asks for.
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, mut priority: i32) -> i32 {
     let set = host!("kernel32.dll", "SetThreadPriority": extern "system" fn(*mut c_void, i32) -> i32);
     let rva = THREAD_ENTRY_RVA
@@ -486,14 +496,9 @@ pub extern "system" fn SetThreadPriority(thread: *mut c_void, mut priority: i32)
             0x43c_4140 if priority < 2 => priority = 2,
             // Render thread (+1 -> +2 HIGHEST); `0x23cefb0` tail-calls `0x23cefe0`.
             0x23c_efb0 | 0x23c_efe0 if priority < 2 => priority = 2,
-            // Audio mix worker (TIME_CRITICAL +15 -> 0 NORMAL, or
-            // `LARP_AUDIO_PRIO`) so pure-Rust Opus/FFT stays strictly below
-            // Render & Subrender workers (+2 HIGHEST) even under wake boost.
             0x221_c1f0 if priority == 15 => {
-                priority = std::env::var("LARP_AUDIO_PRIO")
-                    .ok()
-                    .and_then(|s| s.trim().parse::<i32>().ok())
-                    .unwrap_or(0);
+                let asked = std::env::var("LARP_AUDIO_PRIO").ok();
+                priority = mixer_priority(asked.as_deref(), super::audio::sound_threads());
             }
             // SysDependency job workers (+2 -> 0 NORMAL by default,
             // overridable via `LARP_JOB_PRIO`) so wake-boosted job workers
@@ -918,7 +923,15 @@ pub(crate) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONSOLE_PROCESSORS, largest_cache_mask};
+    use super::{CONSOLE_PROCESSORS, largest_cache_mask, mixer_priority};
+
+    #[test]
+    fn the_mixer_keeps_the_titles_priority() {
+        assert_eq!(mixer_priority(None, true), 15);
+        assert_eq!(mixer_priority(None, false), 0);
+        assert_eq!(mixer_priority(Some(" 2 "), true), 2);
+        assert_eq!(mixer_priority(Some("x"), true), 15);
+    }
 
     #[test]
     fn symmetric_l3_domains_choose_one_console_sized_domain() {

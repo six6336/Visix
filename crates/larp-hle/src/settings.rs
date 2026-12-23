@@ -18,6 +18,7 @@
 //! boundary before it makes the renderer's resources again
 //! (`larp_game::settings::When::Reset`).
 
+mod consoles;
 mod extra;
 mod file;
 mod look;
@@ -102,27 +103,6 @@ impl Opt {
         }
     }
 
-    /// Display text for the F10 overlay menu (localised, unlike [`Self::text`]).
-    fn display_text(&self, pick: Pick) -> String {
-        match pick {
-            Some(i) => display_choice(self.def.target, self.def.choices[i].text),
-            None if let Some(ours) = self.def.target.layer_default() => {
-                let ours_label = match self.def.target {
-                    Target::Upscaler | Target::FrameGenerator => {
-                        larp_core::i18n::text("menu.default.dlss_or_fsr").to_owned()
-                    }
-                    _ => display_choice(self.def.target, ours),
-                };
-                as_default(&ours_label)
-            }
-            None => match self.title {
-                Some(v) => as_default(&display_choice(self.def.target, &self.number(v))),
-                // Known once the title's settings first apply.
-                None => larp_core::i18n::text("look.default.title_name").to_owned(),
-            },
-        }
-    }
-
     /// A number as its choice's text if one has it.
     fn number(&self, v: f64) -> String {
         if let Some(c) = self.def.choices.iter().find(|c| (c.value - v).abs() < 1e-4) {
@@ -131,6 +111,10 @@ impl Opt {
         if let Target::OutputSize { .. } = self.def.target {
             let (w, h) = size_of(v);
             return format!("{w}x{h}");
+        }
+        // The title's quality levels have a fifth, for a mixture of its own.
+        if v == 4.0 && self.def.choices.last().is_some_and(|c| c.text == "ultra") {
+            return "custom".to_owned();
         }
         let t = format!("{v:.3}");
         t.trim_end_matches('0').trim_end_matches('.').to_owned()
@@ -148,6 +132,8 @@ struct State {
     live: bool,
     /// The title's first apply was seen.
     applied: bool,
+    /// The title's own values as its starts in each mode left them.
+    seen: consoles::Seen,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -205,6 +191,14 @@ static WEATHER_FIX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 
 /// The `full_reflections` option, read once before the title runs.
 static FULL_REFLECTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The `hair_tile_shadows` option, read once before the title runs.
+static HAIR_TILE_SHADOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether hair is to be in the sun's own hair shadows (`apps/larp` `hair`).
+pub fn hair_tile_shadows() -> bool {
+    HAIR_TILE_SHADOWS.load(Ordering::Relaxed)
+}
 
 /// Whether reflections are asked for at full detail at every quality level.
 pub fn full_reflections() -> bool {
@@ -356,7 +350,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             t @ ("0" | "1" | "2" | "3") => t.parse::<f64>().ok(),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
-        Target::TextureDetail | Target::FirstPerson | Target::RainFix | Target::WeatherFix | Target::FullReflections | Target::ScreenEffect(_) | Target::PresentQueue => match text.trim() {
+        Target::TextureDetail | Target::FirstPerson | Target::RainFix | Target::WeatherFix | Target::FullReflections | Target::HairTileShadows | Target::ScreenEffect(_) | Target::PresentQueue => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
             "2" if s.target == Target::TextureDetail => Some(2.0),
@@ -419,10 +413,12 @@ fn ours(target: Target, value: Option<f64>) {
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v != 0.0 { 2 } else { 1 }), Ordering::Relaxed),
         Target::WeatherFix => WEATHER_FIX.store(value == Some(1.0), Ordering::Relaxed),
         Target::FullReflections => FULL_REFLECTIONS.store(value == Some(1.0), Ordering::Relaxed),
+        Target::HairTileShadows => HAIR_TILE_SHADOWS.store(value == Some(1.0), Ordering::Relaxed),
         Target::TextureFiltering => larp_gpu::aniso::ask(value.map(|v| v as u32)),
         Target::PresentQueue => larp_gpu::ask_present_queue(value.map(|v| v != 0.0)),
         Target::ScreenEffect(larp_game::settings::ScreenEffect::Edges) => {
             crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0));
+            crate::screenfx::set_still(value == Some(2.0));
         }
         Target::ScreenEffect(effect) => {
             use larp_game::settings::ScreenEffect;
@@ -450,11 +446,6 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::Field { .. } | Target::OutputSize { .. } => {}
     }
-}
-
-/// The default's value first, then that it is the default: "on (default)".
-fn as_default(value: &str) -> String {
-    format!("{value} ({})", larp_core::i18n::text("menu.value.default"))
 }
 
 /// The title's own values, which differ between the two consoles, for the launcher: it shows what a
@@ -504,6 +495,8 @@ fn display_choice(target: Target, text: &str) -> String {
         "1 level down" => Some("menu.choice.1_level_down"),
         "2 levels down" => Some("menu.choice.2_levels_down"),
         "auto" => Some("menu.choice.auto"),
+        "custom" => Some("menu.choice.custom"),
+        "still" => Some("menu.choice.still"),
         _ => None,
     };
     key.map_or_else(|| text.to_owned(), |k| larp_core::i18n::text(k).to_owned())
@@ -527,7 +520,7 @@ fn ours_status(target: Target) -> String {
         Target::TextureDetail => larp_gpu::cardmem::texture_drop_status(),
         Target::NvapiCvv => larp_gpu::nvapi::status(),
         Target::RainFix if rain_fix() == Some(true) && !RAIN_HOOK.load(Ordering::Relaxed) => "not in effect on this build".into(),
-        Target::RainFix | Target::WeatherFix | Target::FullReflections | Target::ScreenEffect(_) => String::new(),
+        Target::RainFix | Target::WeatherFix | Target::FullReflections | Target::HairTileShadows | Target::ScreenEffect(_) => String::new(),
         Target::TextureFiltering => larp_gpu::aniso::status(),
         Target::PresentQueue => larp_gpu::present_queue_status(),
         Target::Language | Target::FirstPerson | Target::FirstPersonFov | Target::Field { .. } | Target::OutputSize { .. } => String::new(),
@@ -775,6 +768,7 @@ pub fn load(path: PathBuf) {
         };
         println!("resolution     the title's output size this run: {given}");
     }
+    let seen = consoles::seen(&path);
     *state() = Some(State {
         path,
         file,
@@ -783,6 +777,7 @@ pub fn load(path: PathBuf) {
         manager: None,
         live: false,
         applied: false,
+        seen,
     });
     larp_gpu::on_alt_enter(alt_enter_switched);
 }
@@ -959,6 +954,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::ScreenEffect(_)
             | Target::TextureFiltering
             | Target::FullReflections
+            | Target::HairTileShadows
             | Target::PresentQueue
             | Target::RayReconstruction
             | Target::ReflectionClarity
@@ -1016,6 +1012,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::ScreenEffect(_)
             | Target::TextureFiltering
             | Target::FullReflections
+            | Target::HairTileShadows
             | Target::PresentQueue
             | Target::RayReconstruction
             | Target::ReflectionClarity
@@ -1276,6 +1273,7 @@ mod tests {
                 manager: None,
                 live: false,
                 applied: false,
+                seen: Default::default(),
             });
             let mut copy = vec![0u128; BLOCK_SIZE.div_ceil(16)];
             let block = copy.as_mut_ptr().cast::<u8>();
@@ -1294,35 +1292,29 @@ mod tests {
         }
     }
 
-    /// A default is shown by its value first, and the title's own values are written for the launcher
-    /// once they are known.
+    /// The title's own values are written for the launcher once they are known.
     #[test]
-    fn a_default_is_its_value_first() {
+    fn the_titles_own_values_are_kept() {
         let def = |key: &str| SETTINGS.iter().find(|s| s.key == key).expect("setting exists");
         let opt = |key: &str, title| Opt { def: def(key), wanted: None, running: None, queued: None, title, env: None };
-        let word = larp_core::i18n::text("menu.value.default");
-        let on = larp_core::i18n::text("menu.choice.on");
-        assert_eq!(opt("depth_of_field", None).display_text(None), format!("{on} ({word})"));
-        assert_eq!(opt("frame_rate", Some(30.0)).display_text(None), format!("30 ({word})"));
-        assert_eq!(opt("frame_rate", None).display_text(None), larp_core::i18n::text("look.default.title_name"));
-
         let dir = std::env::temp_dir().join(format!("visix-defaults-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("made");
         let s = State {
             path: dir.join("settings.ini"),
             file: file::File::parse(""),
-            opts: vec![opt("depth_of_field", None), opt("frame_rate", Some(30.0)), opt("manual_mip_bias", Some(-1.5))],
+            opts: vec![opt("depth_of_field", None), opt("frame_rate", Some(30.0)), opt("manual_mip_bias", Some(-1.5)), opt("water_quality", Some(4.0))],
             menu: menu::Menu::default(),
             manager: None,
             live: false,
             applied: false,
+            seen: Default::default(),
         };
         super::keep_title_values(&s);
         let made: Vec<_> = std::fs::read_dir(&dir).expect("read").map(|e| e.expect("entry").path()).collect();
         assert_eq!(made.len(), 1);
         assert!(made[0].file_name().is_some_and(|n| n.to_string_lossy().starts_with("defaults_series-")));
         let text = std::fs::read_to_string(&made[0]).expect("read");
-        assert_eq!(text.lines().skip(1).collect::<Vec<_>>(), ["frame_rate = 30", "manual_mip_bias = -1.5"]);
+        assert_eq!(text.lines().skip(1).collect::<Vec<_>>(), ["frame_rate = 30", "manual_mip_bias = -1.5", "water_quality = custom"]);
         std::fs::remove_dir_all(&dir).expect("removed");
     }
 

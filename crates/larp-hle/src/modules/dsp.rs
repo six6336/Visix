@@ -665,6 +665,10 @@ fn ensure_dsp_thread() -> &'static DspWorker {
             .name("larp-dsp".into())
             .spawn(move || {
                 super::placement::console_float_mode();
+                // The mixer needs each block back before its next: at a normal thread's priority
+                // the reverb came late, or not at all, on a busy CPU.
+                #[cfg(windows)]
+                super::audio::beside_the_mixer();
                 loop {
                     let job = {
                         let mut q = worker.queue.lock().unwrap_or_else(|e| e.into_inner());

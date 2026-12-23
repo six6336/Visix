@@ -91,6 +91,8 @@ pub enum Target {
     /// Ray-traced reflections traced on the full grid at every quality level (`apps/larp`
     /// `full_reflections`): 0 the title's own, 1 full.
     FullReflections,
+    /// Hair in the sun's own tiled hair shadows (`apps/larp` `hair`): 0 the title's own, 1 on.
+    HairTileShadows,
     /// Whether the swap chain presents from a queue of its own (`larp_gpu::host::present_queue_wanted`).
     PresentQueue,
     /// DLSS Ray Reconstruction in place of DLSS (`larp-gpu` `rr`).
@@ -134,6 +136,7 @@ impl Target {
             Target::ScreenEffect(_) => Some("on"),
             Target::TextureFiltering => Some("off"),
             Target::FullReflections => Some("off"),
+            Target::HairTileShadows => Some("off"),
             Target::PresentQueue => Some("on"),
             Target::RayReconstruction => Some("off"),
             Target::ReflectionClarity => Some("off"),
@@ -165,6 +168,7 @@ impl Target {
             | Target::ScreenEffect(_)
             | Target::TextureFiltering
             | Target::FullReflections
+            | Target::HairTileShadows
             | Target::PresentQueue
             | Target::RayReconstruction
             | Target::ReflectionClarity
@@ -571,9 +575,9 @@ pub const SETTINGS: &[Setting] = &[
         key: "screen_edges",
         page: Page::Picture,
         label: "Dark screen edges",
-        about: "Off: the top, bottom and sides of the picture are not darkened, nor its edges while aiming or at speed. The game's own values are changed, not its shaders, so the sky shows no blocks. Takes effect at once.",
+        about: "Off: the top, bottom and sides of the picture are not darkened, nor its edges while aiming or at speed. Still: only the darkening while aiming and at speed is left out. The game's own values are changed, not its shaders, so the sky shows no blocks. Takes effect at once.",
         target: Target::ScreenEffect(ScreenEffect::Edges),
-        choices: SWITCH,
+        choices: &[c("off", 0.0), c("still", 2.0), c("on", 1.0)],
         when: When::Now,
         env: Some("LARP_SCREEN_EDGES"),
     },
@@ -596,6 +600,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("the title's quality table is changed before it starts"),
         env: Some("LARP_FULL_REFLECTIONS"),
+    },
+    Setting {
+        key: "hair_tile_shadows",
+        page: Page::Picture,
+        label: "Hair sun shadows",
+        about: "Hair is shaded by the sun with the game's own hair shadows, which it leaves out at its low local shadow quality: hair lit from behind or beside no longer glows through. Takes effect at the next start.",
+        target: Target::HairTileShadows,
+        choices: SWITCH,
+        when: When::Start("one place of the title's code is changed before it starts"),
+        env: Some("LARP_HAIR_TILE_SHADOWS"),
     },
     Setting {
         key: "present_queue",
@@ -738,6 +752,7 @@ pub const SETTINGS: &[Setting] = &[
         env: None,
     },
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
+    untested("ambient_lighting_quality", "Ambient lighting quality", "Quality of the ambient lighting.", 0x494, Kind::I32, QUALITY, When::Reset),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),
     // Not When::Reset: the title keeps the least GI probe spacing it has had for the whole session
     // (min of the two), so after Ultra a lower tier is not clean before a new start (Legend 8562474).
@@ -762,7 +777,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("deepsurface_quality", "Deep surface quality", "Quality of deep surfaces (snow, mud, sand that deforms).", 0x508, Kind::I32, QUALITY, When::Reset),
     untested("directional_screen_space_shadow_quality", "Sun screen-space shadows", "Quality of the sun's screen-space shadows.", 0x50c, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
     untested("fur_display_quality", "Fur display quality", "Quality of fur.", 0x514, Kind::I32, QUALITY, When::Now),
-    untested("grass_lod", "Grass detail distance", "Distance scale of grass detail.", 0x518, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
+    untested("grass_lod", "Grass detail distance", "Distance scale of grass detail.", 0x518, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("0.8", 0.8), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("hair_gpu_memory_budget", "Hair memory budget", "Memory budget of hair on the card.", 0x51c, Kind::I32, QUALITY, When::Now),
     untested("hair_simulation_quality", "Hair simulation quality", "Quality of the hair simulation.", 0x520, Kind::I32, QUALITY, When::Now),
     untested("lod_scale", "Object detail distance", "Distance scale of object detail.", 0x524, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
@@ -783,6 +798,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("max_tex_upgrades_per_frame", "Texture upgrades a frame", "Texture detail upgrades the streamer makes a frame at most.", 0x560, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("5", 5.0), c("10", 10.0), c("20", 20.0), c("40", 40.0)], When::Now),
     untested("texture_streaming_quality", "Texture streaming quality", "Quality of texture streaming.", 0x564, Kind::I32, QUALITY, When::Now),
     untested("lens_flares_screen_res_div_exponent", "Lens flare resolution shift", "Resolution of lens flares, as a power-of-two division of the screen.", 0x568, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0)], When::Now),
+    untested("particle_lighting_quality", "Particle lighting quality", "Quality of the lighting of particles.", 0x578, Kind::I32, QUALITY, When::Reset),
     untested("ped_max_texture_quality", "People texture limit", "Highest texture quality of people.", 0x57c, Kind::I32, QUALITY, When::Now),
     untested("ped_prop_max_texture_quality", "People props texture limit", "Highest texture quality of people's props.", 0x580, Kind::I32, QUALITY, When::Now),
     untested("pom_quality", "Parallax occlusion quality", "Quality of parallax occlusion mapping.", 0x584, Kind::I32, QUALITY, When::Now),
@@ -819,5 +835,5 @@ pub const SETTINGS: &[Setting] = &[
     untested("map_msaa", "Map multisampling", "Multisampling of the map.", 0x618, Kind::Bool, SWITCH, When::Now),
     untested("vrs_enabled", "Variable-rate shading", "Variable-rate shading.", 0x619, Kind::Bool, SWITCH, When::Now),
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
-    untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
+    untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1.5", -1.5), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
 ];

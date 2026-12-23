@@ -108,3 +108,4 @@ save.bad = The saves are damaged or incomplete; nothing was changed.
 save.big = This is too large to be a save; nothing was changed.
 advice = Visix recommended
 advice.ask = Visix recommends for {0}:\n\n{1}\n\nThe quality settings of the game go back to default too. Nothing is kept until you press Save.\n\nChoose these?
+preset.note = Sets every graphics option to what the console has. The resolution can still be changed freely; changing anything else makes it Custom.

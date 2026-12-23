@@ -32,6 +32,9 @@ what came from where.
 - **DelusionFix 2.0**: its Adaptive VRAM (tight holes, idle texture heaps given back, largest textures placed first;
   off by default).
 - **larp-more-better** (lmb): texture heaps and compaction, tiled alias pool, mip read pool, record pool and others.
+  From LARPing Man Bad 0.8.1 (GPL-3.0): the hair tile shadows (`apps/larp/src/hair.rs`), the frame pacing modes and the
+  background frame rate (`crates/larp-gpu/src/frame.rs`), where the title reports achievements and the notice's sound
+  (`crates/larp-hle/src/achievements.rs`), and the audio mixer kept at the title's priority.
 - **Kelvaroq**: refused textures made again, spare card memory given back, slow pipelines first and others.
 - **larpcity/larp**: its video memory pressure governor (off by default) and cheap refusals in the pager.
 - **VCRR**: a waiting thread makes its own pipeline, earlier pools evicted, idle tiles given back

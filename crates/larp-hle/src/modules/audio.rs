@@ -1389,8 +1389,8 @@ fn pro_audio_class() -> Option<SoundClass> {
 /// Raises the calling thread to `THREAD_PRIORITY_HIGHEST` (or
 /// `THREAD_PRIORITY_TIME_CRITICAL` with `time_critical`), without MMCSS: it
 /// stops the thread losing its turn to the title's own threads but never runs
-/// above them or asks Windows to reserve CPU for it. None if the level
-/// already holds or Windows refused.
+/// above them or asks Windows to reserve CPU for it. None if the thread is
+/// at the level or above it (the title's mixer is), or Windows refused.
 #[cfg(windows)]
 fn priority_class(time_critical: bool) -> Option<SoundClass> {
     use windows_sys::Win32::System::Threading::{
@@ -1405,7 +1405,7 @@ fn priority_class(time_critical: bool) -> Option<SoundClass> {
     let thread = unsafe { GetCurrentThread() };
     let was = unsafe { GetThreadPriority(thread) };
     // `THREAD_PRIORITY_ERROR_RETURN` (0x7FFF_FFFF) is what a failed call gives.
-    if was == i32::MAX || was == level {
+    if was == i32::MAX || was >= level {
         return None;
     }
     if unsafe { SetThreadPriority(thread, level) } == 0 {
@@ -1433,6 +1433,16 @@ fn pro_audio_class() -> Option<SoundClass> {
 #[cfg(not(windows))]
 fn priority_class(_time_critical: bool) -> Option<SoundClass> {
     None
+}
+
+/// Puts the calling thread, one of ours the title's mixer waits for, at the mixer's own level.
+#[cfg(windows)]
+pub(crate) fn beside_the_mixer() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL};
+    if sound_threads() {
+        // SAFETY: this thread's own priority.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+    }
 }
 
 /// Helps the calling thread for the sound work [`sound_help`] asks for.
@@ -1493,7 +1503,8 @@ pub(crate) fn sound_thread_seen() {
 
 /// Starts the decoding thread on the first enabled voice, and has it fill
 /// rings now: a voice just enabled or read from. The thread runs at
-/// `LARP_XMA_PRIORITY=<-2..2>` (not given: above normal). The GPU's
+/// `LARP_XMA_PRIORITY=<-2..2>` (not given: highest, the level of the title's
+/// render threads, below which it lost its turn on a busy CPU). The GPU's
 /// helper and submission threads run above normal too
 /// (`LARP_HELPER_PRIORITY=1`), and on a CPU of 8 cores their ten-odd
 /// threads starved the decoder: a voice's output ring ran dry under a
@@ -1525,7 +1536,7 @@ fn wake_decoder_slot(slot: u32) {
         let asked = std::env::var("LARP_XMA_PRIORITY")
             .ok()
             .and_then(|v| v.trim().parse::<i32>().ok());
-        let priority = asked.map_or(1, |p| p.clamp(-2, 2));
+        let priority = asked.map_or(2, |p| p.clamp(-2, 2));
         // Not asked for and in Pro Audio mode: Windows' class for the sound
         // threads. The priority modes leave the decoder at `priority`; the
         // class already runs above it.
@@ -1547,11 +1558,11 @@ fn wake_decoder_slot(slot: u32) {
             };
             match std::thread::Builder::new().name(name).spawn(move || {
                 super::placement::console_float_mode();
-                // The priority (+1 by default) is set before the thread joins
+                // The priority (+2 by default) is set before the thread joins
                 // the sound class. Keep that order: `SetThreadPriority` after
                 // joining sets a base priority that MMCSS does not raise again,
                 // so the decoder would drop out of Pro Audio's range. If the
-                // class is refused, the thread still keeps its +1.
+                // class is refused, the thread still keeps its +2.
                 #[cfg(windows)]
                 {
                     use windows_sys::Win32::System::Threading::{

@@ -128,27 +128,47 @@ namespace Visix
         static void TestDefaults(Dictionary<string, Option> by)
         {
             Option.Rtx = 30; Option.VramMb = 6144; Option.Console = "series-s";
-            Is(Text(by["depth_of_field"], "default"), "On (Default)", "the value, then that it is the default");
+            Is(Text(by["depth_of_field"], "default"), "On (Series S and X default, PS5 Pro)", "the value, then whose default it is");
             Is(Text(by["depth_of_field"], "on"), null, "and not listed twice");
             by["depth_of_field"].Value = "on"; by["frame_rate"].Value = "30";
             Is(Text(by["depth_of_field"], "on") + by["depth_of_field"].Plain("on"), "default", "nor when it is chosen: it is the default");
-            Is(Text(by["frame_rate"], "30") + by["frame_rate"].Plain("30"), "3030", "but a value of the game's stays chosen");
+            Is(Text(by["frame_rate"], "30") + by["frame_rate"].Plain("30") + Text(by["frame_rate"], "default"), "30 (Series S and X default)30", "but a value of the game's stays chosen");
             by["depth_of_field"].Value = by["frame_rate"].Value = "default";
-            Is(Text(by["display_mode"], "windowed").EndsWith(" (Default)"), true, "options of the menu's file too");
-            Is(Text(by["stream_budget"], ""), "3000 MB (Default)", "the budget of this card");
-            Is(Text(by["upscaler"], "default"), "NVIDIA DLSS (Default)", "the upscaler of this card");
-            Is(Text(by["frame_rate"], "default") + Text(by["global_illumination_quality"], "default"), "30 (Default)Medium (Default)", "the game's own");
-            Is(Text(by["tree_quality"], "default"), "Default (Game)", "not known before the first start");
+            Is(Text(by["display_mode"], "windowed").EndsWith(" (Visix default)") && Text(by["display_mode"], "borderless").EndsWith(" (PS5 Pro)"), true, "options of the menu's file too");
+            Is(Text(by["stream_budget"], ""), "3000 MB (Visix default)", "the budget of this card");
+            Is(Text(by["upscaler"], "default"), "NVIDIA DLSS (Visix default, PS5 Pro)", "the upscaler of this card");
+            Is(Text(by["frame_rate"], "default") + Text(by["frame_rate"], "60"), "30 (Series S and X default)60 (PS5 Pro)", "the game's own");
+            Is(Text(by["directional_shadow_quality"], "default") + Text(by["directional_shadow_quality"], "high"), "Medium (Series S default)High (Series X default, PS5 Pro)", "each console's beside its value");
+            Is(Text(by["volumetrics_quality"], "default"), "Custom (Series S and X default, PS5 Pro)", "a word for the game's fifth level");
+            Is(Text(by["first_person_fov"], "default"), "\u224884 (Series S and X default)", "the game's own view");
             string file = Path.Combine(Path.GetDirectoryName(Paths.SettingsIni), "defaults_series-s.ini");
             File.WriteAllText(file, "# x\ntree_quality = low\ntree_tessellation_enabled = off\nframe_rate = 60\n");
-            Is(Text(by["tree_quality"], "default") + Text(by["frame_rate"], "default"), "Low (Default)60 (Default)", "known after it");
-            Option.Console = "series-x";
-            Is(Text(by["tree_quality"], "default"), "Default (Game)", "each console its own");
+            Is(Text(by["tree_quality"], "default") + Text(by["frame_rate"], "default"), "Low (Series S default)60 (Series S default, PS5 Pro)", "what a start read goes first");
+            File.WriteAllText(file, "water_quality = 4\nambient_lighting_quality = low\n");
+            Is(Text(by["water_quality"], "default") + Text(by["ambient_lighting_quality"], "default"), "Custom (Series S and X default, PS5 Pro)Low (Series S default)", "an older file's number too");
             File.Delete(file);
             string bad = "";
-            foreach (Option o in by.Values)
-                foreach (Choice c in o.Choices(50)) if (c.Text.Contains("Visix") || c.Text.StartsWith("*") || c.Text.Contains("()")) bad += o.Key + " ";
-            Is(bad, "", "no default named after Visix");
+            foreach (string code in Say.Codes)
+                foreach (string console in new[] { "series-s", "series-x" })
+                {
+                    Say.Code = code; Option.Console = console;
+                    foreach (Option o in by.Values)
+                    {
+                        List<Choice> all = o.Choices(50);
+                        int plain = 0;
+                        foreach (Choice c in all)
+                        {
+                            if (c.Text.StartsWith("*") || c.Text.Contains("()") || c.Text.StartsWith("look.") || c.Text.Trim() == "" || c.Text.StartsWith(Say.Menu("menu.value.default"), StringComparison.OrdinalIgnoreCase)) bad += code + ":" + o.Key + "=" + c.Text + " ";
+                            if (c.Text.EndsWith(")")) plain++;
+                            if (all.FindAll(delegate(Choice x) { return x.Text == c.Text; }).Count > 1) bad += code + ":" + o.Key + " twice " + c.Text + " ";
+                        }
+                        // The two no console's value is known of before the first start.
+                        if (plain == 0 && o.Key != "ambient_lighting_quality" && o.Key != "particle_lighting_quality") bad += code + ":" + o.Key + " nobody's ";
+                    }
+                }
+            Say.Code = "en"; Option.Console = "series-s";
+            Is(bad, "", "no value is only a default: each says whose it is");
+            TestPresets(by);
             foreach (long mb in new long[] { 0, 6144, 8188, 12288 })
                 foreach (int rtx in new[] { 0, 30, 50 })
                 {
@@ -161,6 +181,44 @@ namespace Visix
             var laptop = new Machine { VramMb = 5994, Gpu = "NVIDIA GeForce RTX 3060 Laptop GPU" };
             Is(Advice.Console(laptop) + Advice.For(laptop, "2560x1440")["resolution"] + Advice.For(laptop, "x")["frame_generator"], "series-s1920x1080fsr", "advice for 6 GB");
             Is(by["upscaler_mode"].Choices(30).Exists(delegate(Choice c) { return c.Value == "ultra performance"; }), true, "Ultra Performance is there");
+        }
+
+        static void TestPresets(Dictionary<string, Option> by)
+        {
+            var now = new Dictionary<string, string>();
+            foreach (Option o in by.Values) now[o.Key] = o.Usual ?? "default";
+            Func<Option, string> value = delegate(Option o) { return now[o.Key]; };
+            Func<Option, bool> none = delegate(Option o) { return false; };
+            string console = "series-x", lost = "";
+            foreach (Consoles.Row r in Consoles.Rows)
+                if (!by.ContainsKey(r.Key)) lost += r.Key + " ";
+                else foreach (string p in new[] { "series-s", "series-x", "ps5-pro" })
+                    if (Consoles.Wants(p, r) != "default" && r.Kind != "label" && !by[r.Key].Values.Exists(delegate(Choice c) { return c.Value == Consoles.Wants(p, r); })) lost += p + ":" + r.Key + " ";
+            Is(lost, "", "a preset sets options there are to values they have");
+            now["heat_haze"] = "off";
+            Is(Consoles.Active(by, console, value, none), "custom", "the player's own");
+            string own = Consoles.OwnText(by, console, value);
+            Action<string, string> set = delegate(string p, string aside) {
+                foreach (KeyValuePair<string, string> v in Consoles.Values(p, aside))
+                    if (v.Key == "console") console = v.Value; else now[v.Key] = v.Value;
+            };
+            foreach (string p in new[] { "ps5-pro", "series-s", "series-x", "ps5-pro" })
+            {
+                set(p, null);
+                Is(Consoles.Active(by, console, value, none), p, "set and seen: " + p);
+            }
+            Is(now["bvh_quality"] + now["screen_edges"] + now["resolution"] + now["frame_rate"] + now["upscaler_mode"] + now["background_fps"] + console, "ultrastill3840x216060quality60series-x", "as the file has them");
+            now["resolution"] = "1920x1080";
+            Is(Consoles.Active(by, console, value, none), "ps5-pro", "the size is the player's");
+            now["tree_quality"] = "default";
+            Is(Consoles.Active(by, console, value, none), "ps5-pro", "the same value by default");
+            now["tree_quality"] = "high";
+            Is(Consoles.Active(by, console, value, none), "custom", "one other value");
+            Is(Consoles.Values("custom", null) == null, true, "nothing put aside yet");
+            Consoles.PutAside(own);
+            set("custom", null);
+            Is(Consoles.OwnText(by, console, value), own, "the player's own come back");
+            File.Delete(Path.Combine(Path.GetDirectoryName(Paths.SettingsIni), "custom_preset.ini"));
         }
 
         static int Main(string[] a)

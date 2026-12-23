@@ -24,8 +24,10 @@ Do not close it. Later starts are shorter. Keep at least 20 GB free on the disk.
 
 Settings
   "Detailed settings" in the launcher is the same as the F10 menu in the game. Leave what you do
-  not know at its default; the reset button at the bottom left resets the open tab. A default is
-  shown with its value: "On (Default)". The game's own values are known after the first start.
+  not know at its default; the reset button at the bottom left resets the open tab. Each value
+  says whose default it is: "High (Series X default, PS5 Pro)".
+  "Graphics preset" sets every graphics option as on Series S, Series X or PS5 Pro. The resolution is
+  free; changing another option makes it Custom. Your own settings are kept and come back with Custom.
   "Visix recommended" chooses settings for your card; nothing changes until you press Save.
   What you change with F10 is shown in the launcher when the game closes.
 
@@ -34,6 +36,20 @@ In the game
   F9          Performance display
   F7          First person
   Alt+Enter   Full screen
+  Achievements have a tab in F10. They are kept on this computer (data\7952987A\achievements.txt),
+  not in an Xbox account. The notice is silenced or turned off in the same place.
+
+Keys (keyboard and mouse)
+  On foot and in a fight as in RDR2, in vehicles and in the air as in GTA V:
+  Shift run         Space jump, climb     Ctrl crouch        E interact, enter a vehicle
+  F melee           R reload, block       Q cover            Tab weapon wheel
+  C look behind     Caps Lock focus       V, M map           P, Esc pause
+  Alt info          B satchel             Mouse wheel button, up arrow: phone
+  Driving  Space handbrake   G horn   H lights   X duck   Q radio   F get out   Shift/Ctrl lean
+  Flying   W/S throttle   A/D rudder   Num 8/5 nose down/up   Num 4/6 roll   G landing gear
+           Left mouse, Space fire   F get out   (NumLock on)
+  The game knows only the pad's buttons, so two actions of one button share its keys (F and R).
+  F10 > Controls (in the classic menu) has other layouts and changes single keys.
 
 Frame generation
   RTX 50      2x, 3x, 4x
