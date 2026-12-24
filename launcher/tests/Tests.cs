@@ -221,6 +221,58 @@ namespace Visix
             File.Delete(Path.Combine(Path.GetDirectoryName(Paths.SettingsIni), "custom_preset.ini"));
         }
 
+        static string Sha(string text)
+        {
+            using (var h = System.Security.Cryptography.SHA256.Create())
+                return BitConverter.ToString(h.ComputeHash(Encoding.UTF8.GetBytes(text))).Replace("-", "").ToLowerInvariant();
+        }
+
+        /// XeMFG put in place, refused and taken away, with small files of our own in place of the real.
+        static void TestXemfg(string game)
+        {
+            NvFile[] real = Xemfg.All;
+            string web = Path.Combine(Paths.Root, "web"), near = Path.Combine(Paths.Bin, "OptiScaler");
+            Directory.CreateDirectory(web); Directory.CreateDirectory(near);
+            string bases = new Uri(web).AbsoluteUri + "/", dllBase = Xemfg.DllBase, intelBase = Xemfg.IntelBase;
+            Action<string, int> quiet = delegate(string w, int pct) { };
+            try
+            {
+                Is(real.Length == 3 && real[2].Name == "mfgunlock-standalone.dll" && Xemfg.DllBase.StartsWith(Xemfg.Page + "/releases/"), true, "xemfg: from its author's release");
+                Xemfg.All = new[] { new NvFile("", "libxess_fg.dll", 3, Sha("fg1"), false), new NvFile("", "libxell.dll", 3, Sha("ll1"), false),
+                    new NvFile("mfg", "mfgunlock-standalone.dll", 4, Sha("mod1"), false) };
+                Xemfg.DllBase = Xemfg.IntelBase = bases;
+                string fg = Path.Combine(Paths.Bin, "libxess_fg.dll"), ll = Path.Combine(Paths.Bin, "libxell.dll");
+                File.WriteAllText(Path.Combine(near, "libxess_fg.dll"), "fg1");
+                File.WriteAllText(Path.Combine(web, "libxell.dll"), "ll1");
+                File.WriteAllText(Path.Combine(web, "mfgunlock-standalone.dll"), "modX");
+                File.WriteAllText(ll, "own");
+                string no = "";
+                try { Xemfg.Fetch(50, quiet); } catch (Exception e) { no = e.Message; }
+                Is(no.Contains("SHA256") && !Xemfg.Installed && !File.Exists(fg) && File.ReadAllText(ll) == "own", true, "xemfg: a wrong file is refused and nothing is touched");
+                Is(Directory.GetFiles(Engine.MfgFolder).Length, 0, "xemfg: and nothing is left behind");
+                foreach (int rtx in new[] { 0, 20, 30, 40, 50 })
+                    Is(Engine.Env(game, "auto", rtx).ContainsKey("LARP_MFG_UNLOCKER_DLL"), false, "xemfg: not asked for on " + rtx);
+                File.WriteAllText(Path.Combine(web, "mfgunlock-standalone.dll"), "mod1");
+                Xemfg.Fetch(30, quiet);
+                Is(Xemfg.Installed && File.ReadAllText(fg) == "fg1" && File.ReadAllText(ll) == "ll1", true, "xemfg: put in place, Intel's from near and web");
+                Is(Ini.Get(Xemfg.Settings, "XmxGenerator") + Ini.Get(Xemfg.Settings, "Selected") + Ini.Get(Xemfg.CoreSettings, "EarlyLoad"), "1DLSSG1", "xemfg: its first settings");
+                foreach (int rtx in new[] { 0, 20, 30, 40, 50 })
+                    Is(Engine.Env(game, "auto", rtx)["LARP_MFG_UNLOCKER_DLL"], Xemfg.Dll, "xemfg: loaded on " + rtx);
+                Is(Engine.Generator(50) + Engine.Generator(30) + Engine.Generator(0), "skodardlssfsr", "xemfg: generators");
+                Ini.Set(Xemfg.Settings, "DLSSG", "XmxGenerator", "0");
+                Xemfg.Remove();
+                Is(!Xemfg.Installed && !File.Exists(fg) && File.ReadAllText(ll) == "own" && File.Exists(Path.Combine(near, "libxess_fg.dll")), true, "xemfg: taken away, the player's own back");
+                File.WriteAllText(fg, "fg1"); File.Delete(Xemfg.CoreSettings);
+                Xemfg.Fetch(50, quiet);
+                Is(Ini.Get(Xemfg.Settings, "XmxGenerator"), "0", "xemfg: the player's setting stays");
+                Is(File.Exists(Xemfg.CoreSettings), false, "xemfg: early loading only on 20 and 30");
+                Xemfg.Remove();
+                Is(File.Exists(fg) && Engine.Generator(30) == "fsr", true, "xemfg: a file it did not put there stays");
+                File.Delete(fg); File.Delete(ll);
+            }
+            finally { Xemfg.All = real; Xemfg.DllBase = dllBase; Xemfg.IntelBase = intelBase; }
+        }
+
         static int Main(string[] a)
         {
             string dir = Path.GetFullPath(a[0]);
@@ -318,6 +370,7 @@ namespace Visix
             Is(Engine.Env(game, "auto", 30).ContainsKey("LARP_MFG_UNLOCKER") && Engine.Generator(30) == "dlss", true, "the player's own DLL is used on 30");
             Is(Engine.Env(game, "auto", 50).ContainsKey("LARP_MFG_UNLOCKER") || Engine.Generator(50) != "skodar", false, "and not on 50");
             File.Delete(dll);
+            TestXemfg(game);
             Is(said.Contains("LARP_DATA_DIR=" + Paths.Data), true, "data folder");
             if (failed > 0) Console.WriteLine(said);
 

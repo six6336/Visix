@@ -46,8 +46,12 @@ Tuşlar (klavye ve fare)
   C arkaya bak      Caps Lock odaklanma   V, M harita        P, Esc duraklat
   Alt bilgi         B çanta               Fare tekeri tuşu ve yukarı ok: telefon
   Araçta   Space el freni   G korna   H far   X eğil   Q radyo   F in   Shift/Ctrl öne/arkaya yat
+           Telefonu Ctrl kapatır; Backspace her zaman geri gider
   Uçakta   W/S gaz   A/D dümen   Num 8/5 burun aşağı/yukarı   Num 4/6 yatış   G tekerlek
            Sol fare, Space ateş   F in   (NumLock açık olmalı)
+  Alt basılı: oyunun hızlı menüsü. İçinde Esc, Q, R ve fare tekeri seçer; yürürken de araçta da.
+  Alt+Tab, Alt+F4 ve Alt+Enter her zamanki gibi çalışır. Shift'e beş kez basınca Windows
+  Yapışkan Tuşlar'ı sorarsa o kısayolu Windows'tan kapat.
   Oyun yalnız kol düğmelerini bilir; aynı düğmedeki iki iş ayrılamaz (F ve R gibi).
   F10 > Kontroller'den (klasik menüde) başka düzen seçilir ya da tek tek değiştirilir.
 
@@ -64,6 +68,17 @@ RTX 20/30'da 3x ve 4x (isteğe bağlı, denenmedi)
   yazarının sayfasından iner: https://github.com/dashdogy/MFG-Unlocker
   Visix'in parçası değildir. Görüntü bozulur ya da DLSS çalışmazsa aynı tuşla kaldır;
   yeniden AMD FSR 2x kullanılır.
+
+XeMFG (isteğe bağlı, denenmedi)
+  Ara kareleri Intel'in modeli üretir, NVIDIA DLSS-G gösterir; 6x'e kadar. Düğme her kartta
+  görünür, ama çalışması için NVIDIA RTX kart gerekir.
+  Launcher'da "XeMFG'yi aç (indir)" düğmesine bas. Başka bir projenin dosyası olan MFG Unlock 2.0.0
+  yazarının sayfasından, gereken iki dosya Intel'in sayfasından iner:
+  https://github.com/mavismmg/MFGAdaUnlock-RenoDx
+  Sonra Kare üretimi'nden 2x ya da üstünü seç; kare üreteci Skodar ya da DLSS olmalı.
+  Oyunda Ctrl+Home panelini açar. General sayfasındaki Generator satırı Intel XeFG demiyorsa
+  çalışmıyordur. Kurulunca 3x/4x için indirilen MFG Unlocker yüklenmez.
+  Visix'in parçası değildir. Oyun açılmaz ya da görüntü bozulursa aynı düğmeyle kaldır.
 
 Yavaşsa sırayla dene
   - Görüntü kalitesi: Dengeli, Performans, en son Ultra performans (en hızlı, en bulanık)

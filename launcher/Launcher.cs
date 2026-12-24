@@ -413,7 +413,7 @@ namespace Visix
             return r;
         }
 
-        static string Digest(string path)
+        public static string Digest(string path)
         {
             using (SHA256 h = SHA256.Create())
             using (FileStream s = File.OpenRead(path))
@@ -473,7 +473,7 @@ namespace Visix
             finally { if (zip != null) zip.Dispose(); }
         }
 
-        static void Save(Stream from, string path, NvFile f, long done, long total, Action<string, int> progress)
+        public static void Save(Stream from, string path, NvFile f, long done, long total, Action<string, int> progress)
         {
             var b = new byte[1 << 16];
             long got = 0;
@@ -541,6 +541,13 @@ namespace Visix
             }
         }
 
+        /// Whether the player put its DLL in bin\mfg. It is not in the package: it cannot be
+        /// built from its published source, and it carries program data under Intel's terms.
+        public static bool Installed
+        {
+            get { return File.Exists(Path.Combine(Engine.MfgFolder, Dll)) || File.Exists(Path.Combine(Engine.MfgFolder, "winmm.dll")); }
+        }
+
         public static void Remove()
         {
             foreach (string n in new[] { Dll, "winmm.dll" })
@@ -548,6 +555,127 @@ namespace Visix
                 string f = Path.Combine(Engine.MfgFolder, n);
                 if (File.Exists(f)) File.Delete(f);
             }
+        }
+    }
+
+    /// XeMFG: Intel's frame generation model shown by NVIDIA's DLSS-G, up to 6x, by MFG Unlock
+    /// (mavismmg, MIT). Offered on every card. Not in the package; its author's release and
+    /// Intel's own files are taken when the player asks, and only the versions below. The layer
+    /// loads the DLL (LARP_MFG_UNLOCKER_DLL); it looks for Intel's two and its settings beside larp.exe.
+    static class Xemfg
+    {
+        public const string Page = "https://github.com/mavismmg/MFGAdaUnlock-RenoDx";
+        public static string DllBase = Page + "/releases/download/2.0.0/";
+        public static string IntelBase = "https://raw.githubusercontent.com/intel/xess/de0fb9c1c510661c571164e1418ceca8101dab69/bin/";
+        const string Aside = ".yedek-xemfg";
+
+        /// The DLL last: with it in place the whole is.
+        public static NvFile[] All = {
+            new NvFile("", "libxess_fg.dll", 22957432, "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27", false),
+            new NvFile("", "libxell.dll", 415368, "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7", false),
+            new NvFile("mfg", "mfgunlock-standalone.dll", 21847040, "42d65586c2b17073faf8ce52219182e456dfe41b9442ce3d13ff0808db3e6d78", false),
+        };
+
+        static NvFile Main { get { return All[All.Length - 1]; } }
+        public static string Dll { get { return Main.Target; } }
+        /// The names this launcher put beside larp.exe: only those are taken away again.
+        static string Placed { get { return Path.Combine(Engine.MfgFolder, "xemfg.txt"); } }
+        public static string Settings { get { return Path.Combine(Paths.Bin, "MFGAdaUnlock.ini"); } }
+        public static string CoreSettings { get { return Path.Combine(Paths.Bin, "MFGUnlock-Core.ini"); } }
+
+        public static bool Installed
+        {
+            get { var i = new FileInfo(Dll); return i.Exists && i.Length == Main.Size; }
+        }
+
+        static bool Right(string path, NvFile f)
+        {
+            var i = new FileInfo(path);
+            return i.Exists && i.Length == f.Size && Nvidia.Digest(path) == f.Sha256;
+        }
+
+        /// The same file in the player's own OptiScaler folder, which saves a download.
+        static string Near(NvFile f) { return Path.Combine(Paths.Bin, "OptiScaler", f.Name); }
+
+        /// What there is to download, in MB.
+        public static long DownloadMb()
+        {
+            long n = 0;
+            foreach (NvFile f in All) if (!Right(f.Target, f) && !Right(Near(f), f)) n += f.Size;
+            return (n + 999999) / 1000000;
+        }
+
+        public static void Fetch(int rtx, Action<string, int> progress)
+        {
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            long total = 0, done = 0;
+            foreach (NvFile f in All) total += f.Size;
+            Directory.CreateDirectory(Engine.MfgFolder);
+            // All of them are here and right before anything beside larp.exe is touched.
+            var ready = new List<NvFile>();
+            try
+            {
+                foreach (NvFile f in All)
+                {
+                    progress(f.Name, (int)(done * 100 / total));
+                    if (!Right(f.Target, f))
+                    {
+                        string temp = Temp(f);
+                        ready.Add(f);
+                        if (Right(Near(f), f)) File.Copy(Near(f), temp, true);
+                        else
+                        {
+                            WebRequest q = WebRequest.Create((f == Main ? DllBase : IntelBase) + f.Name);
+                            q.Timeout = 30000;
+                            var h = q as HttpWebRequest;
+                            if (h != null) { h.UserAgent = "Visix"; h.ReadWriteTimeout = 30000; }
+                            using (WebResponse r = q.GetResponse())
+                            using (Stream s = r.GetResponseStream()) Nvidia.Save(s, temp, f, done, total, progress);
+                        }
+                        if (!Right(temp, f)) throw new InvalidDataException(Say.S("web.wrong", f.Name));
+                    }
+                    done += f.Size;
+                }
+                foreach (NvFile f in ready)
+                {
+                    // Another version of the player's own is put aside and comes back with Remove.
+                    if (File.Exists(f.Target))
+                    {
+                        if (f == Main || File.Exists(f.Target + Aside)) File.Delete(f.Target);
+                        else File.Move(f.Target, f.Target + Aside);
+                    }
+                    if (f != Main) File.AppendAllText(Placed, f.Name + "\r\n");
+                    else Choose(rtx);
+                    File.Move(Temp(f), f.Target);
+                }
+                progress("XeMFG", 100);
+            }
+            finally { foreach (NvFile f in ready) if (File.Exists(Temp(f))) File.Delete(Temp(f)); }
+        }
+
+        static string Temp(NvFile f) { return Path.Combine(Engine.MfgFolder, f.Name + ".indiriliyor"); }
+
+        /// Its first settings; what the player chose in its panel later stays.
+        static void Choose(int rtx)
+        {
+            if (Ini.Get(Settings, "Selected") == null) Ini.Set(Settings, "Backend", "Selected", "DLSSG");
+            if (Ini.Get(Settings, "XmxGenerator") == null) Ini.Set(Settings, "DLSSG", "XmxGenerator", "1");
+            // RTX 20 and 30 need it in place before Streamline starts; it asks for that itself, one start late.
+            if ((rtx == 20 || rtx == 30) && Ini.Get(CoreSettings, "EarlyLoad") == null) Ini.Set(CoreSettings, "MFGUNLOCK", "EarlyLoad", "1");
+        }
+
+        public static void Remove()
+        {
+            if (File.Exists(Dll)) File.Delete(Dll);
+            if (!File.Exists(Placed)) return;
+            var names = new List<string>(File.ReadAllLines(Placed));
+            foreach (NvFile f in All)
+            {
+                if (f == Main || !names.Contains(f.Name)) continue;
+                if (Right(f.Target, f)) File.Delete(f.Target);
+                if (File.Exists(f.Target + Aside) && !File.Exists(f.Target)) File.Move(f.Target + Aside, f.Target);
+            }
+            File.Delete(Placed);
         }
     }
 
@@ -1134,13 +1262,10 @@ namespace Visix
 
         public static string MfgFolder { get { return Path.Combine(Paths.Bin, "mfg"); } }
 
-        /// RTX 20 and 30: whether the player put MFG Unlocker's DLL in bin\mfg. It is not
-        /// in the package: it cannot be built from its published source, and it
-        /// carries program data under Intel's terms.
+        /// RTX 20 and 30: whether a DLL the player put in bin\mfg opens DLSS's frames there.
         public static bool External(int rtx)
         {
-            return (rtx == 20 || rtx == 30) &&
-                (File.Exists(Path.Combine(MfgFolder, "MFGUnlocker.dll")) || File.Exists(Path.Combine(MfgFolder, "winmm.dll")));
+            return (rtx == 20 || rtx == 30) && (MfgUnlocker.Installed || Xemfg.Installed);
         }
 
         public static Dictionary<string, string> Env(string gameDir, string controls, int rtx)
@@ -1157,6 +1282,8 @@ namespace Visix
             // RTX 40: the layer's own MFG unlocker, for 3x and 4x. It changes two bytes of
             // NVIDIA's DLSS-G in memory, never the file. RTX 50 has them without it.
             if ((rtx == 40 || External(rtx)) && !e.ContainsKey("LARP_MFG_UNLOCKER")) e["LARP_MFG_UNLOCKER"] = "1";
+            // XeMFG on any card, and then alone: a DLL named so is the only one the layer loads.
+            if (Xemfg.Installed && !e.ContainsKey("LARP_MFG_UNLOCKER_DLL")) e["LARP_MFG_UNLOCKER_DLL"] = Xemfg.Dll;
             e["LARP_GAME_DIR"] = gameDir;
             e["LARP_CACHE_DIR"] = Paths.Cache;
             e["LARP_DATA_DIR"] = Paths.Data;
@@ -1332,7 +1459,7 @@ namespace Visix
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
             quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox(), preset = new ComboBox();
         readonly Dictionary<string, Option> options = OptionTab.ByKey();
-        readonly Button play = new Button(), unlocker = new Button(), details = new Button();
+        readonly Button play = new Button(), unlocker = new Button(), xemfg = new Button(), details = new Button();
         readonly Label framesName;
         readonly Label status = new Label();
         readonly ProgressBar bar = new ProgressBar();
@@ -1387,7 +1514,9 @@ namespace Visix
 
             AddChoice(Say.Menu("look.preset.label"), preset, 20, 323, Array.ConvertAll(Consoles.Presets, delegate(string p) { return new Choice(p, Consoles.Name(p)); }));
             var said = new Label { Text = Say.S("preset.note"), ForeColor = Theme.Dim, AutoEllipsis = true };
-            said.SetBounds(S(237), S(323), S(423), S(48));
+            bool older = pc.RtxSeries == 20 || pc.RtxSeries == 30;
+            said.SetBounds(S(237), S(323), S(older ? 206 : 423), S(48));
+            tips.SetToolTip(said, said.Text);
             Controls.Add(said);
             preset.SelectionChangeCommitted += delegate { Preset(); };
             AddChoice(Say.S("mode"), console, 20, 377, new[] { new Choice("series-x", Say.S("mode.x")), new Choice("series-s", Say.S("mode.s")) });
@@ -1400,16 +1529,19 @@ namespace Visix
                 new Choice("ultra performance", Say.S("q.ultraperf")) });
             framesName = AddChoice("", frames, 237, 431, new Choice[0]);
 
-            bool older = pc.RtxSeries == 20 || pc.RtxSeries == 30;
             Theme.Flat(details, false); details.Text = Say.S("details");
             details.SetBounds(S(454), S(455), S(206), S(27));
             details.Click += delegate { Details(); };
             Controls.Add(details);
             Theme.Flat(unlocker, false);
-            unlocker.SetBounds(S(454), S(426), S(206), S(26));
+            unlocker.SetBounds(S(454), S(343), S(206), S(26));
             unlocker.Visible = older;
             unlocker.Click += delegate { Unlocker(); };
             Controls.Add(unlocker);
+            Theme.Flat(xemfg, false);
+            xemfg.SetBounds(S(454), S(426), S(206), S(26));
+            xemfg.Click += delegate { XemfgButton(); };
+            Controls.Add(xemfg);
 
             Theme.Flat(play, true); play.Font = Theme.Play; play.Text = Say.S("play");
             play.SetBounds(S(20), S(494), S(640), S(50));
@@ -1655,7 +1787,8 @@ namespace Visix
             bool external = Engine.External(pc.RtxSeries), card = pc.RtxSeries >= 40 || external,
                 dlss = maker == "mvfg" || card && maker != "fsr";
             framesName.Text = Say.S("frames", maker == "mvfg" ? "MVFG" : dlss ? "DLSS" : "AMD FSR");
-            unlocker.Text = external ? Say.S("mfg.off") : Say.S("mfg.on");
+            unlocker.Text = MfgUnlocker.Installed ? Say.S("mfg.off") : Say.S("mfg.on");
+            xemfg.Text = Xemfg.Installed ? Say.S("xe.off") : Say.S("xe.on");
             frames.Items.Clear();
             foreach (string v in dlss ? new[] { "off", "2x", "3x", "4x" } : new[] { "off", "2x" })
                 frames.Items.Add(new Choice(v, v == "off" ? Say.S("off") : v));
@@ -1667,7 +1800,7 @@ namespace Visix
         void Unlocker()
         {
             if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
-            if (Engine.External(pc.RtxSeries))
+            if (MfgUnlocker.Installed)
             {
                 if (MessageBox.Show(this, Say.S("mfg.remove"),
                     "3x/4x", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
@@ -1684,8 +1817,33 @@ namespace Visix
                 });
             }, delegate {
                 LoadFrames(Picked(frames));
-                status.Text = Engine.External(pc.RtxSeries) ? Say.S("mfg.ready")
+                status.Text = MfgUnlocker.Installed ? Say.S("mfg.ready")
                     : Say.S("mfg.gone");
+            });
+        }
+
+        void XemfgButton()
+        {
+            if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            if (Xemfg.Installed)
+            {
+                if (MessageBox.Show(this, Say.S("xe.remove"), "XeMFG", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                try { Xemfg.Remove(); status.Text = Say.S("xe.removed"); }
+                catch (Exception e) { status.Text = Say.S("mfg.notremoved", e.Message); }
+                LoadFrames(Picked(frames));
+                return;
+            }
+            string ask;
+            try { ask = Say.S("xe.ask", Xemfg.Page, Xemfg.DownloadMb()); }
+            catch (Exception e) { status.Text = e.Message; return; }
+            if (MessageBox.Show(this, ask, "XeMFG", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            Work(true, delegate {
+                Xemfg.Fetch(pc.RtxSeries, delegate(string what, int pct) {
+                    Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = Say.S("loading", what, pct); } });
+                });
+            }, delegate {
+                LoadFrames(Picked(frames));
+                status.Text = Xemfg.Installed ? Say.S("xe.ready") : Say.S("mfg.gone");
             });
         }
 
@@ -1778,7 +1936,7 @@ namespace Visix
         void SetPlay()
         {
             bool open = Engine.Running();
-            unlocker.Enabled = details.Enabled = language.Enabled = save.Second.Enabled = !busy && !running && !open;
+            unlocker.Enabled = xemfg.Enabled = details.Enabled = language.Enabled = save.Second.Enabled = !busy && !running && !open;
             foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.Enabled = !running && !open;
             play.Enabled = !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
             play.BackColor = play.Enabled ? Theme.Accent : Theme.Card;

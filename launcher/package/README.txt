@@ -46,8 +46,12 @@ Keys (keyboard and mouse)
   C look behind     Caps Lock focus       V, M map           P, Esc pause
   Alt info          B satchel             Mouse wheel button, up arrow: phone
   Driving  Space handbrake   G horn   H lights   X duck   Q radio   F get out   Shift/Ctrl lean
+           Ctrl puts the phone away; Backspace always goes back
   Flying   W/S throttle   A/D rudder   Num 8/5 nose down/up   Num 4/6 roll   G landing gear
            Left mouse, Space fire   F get out   (NumLock on)
+  Alt held: the game's quick menu. Esc, Q, R and the mouse wheel choose in it, on foot and in
+  vehicles. Alt+Tab, Alt+F4 and Alt+Enter work as usual. If Windows asks about Sticky Keys
+  after five presses of Shift, turn that shortcut off there.
   The game knows only the pad's buttons, so two actions of one button share its keys (F and R).
   F10 > Controls (in the classic menu) has other layouts and changes single keys.
 
@@ -64,6 +68,18 @@ Frame generation
   project, from its author's page: https://github.com/dashdogy/MFG-Unlocker
   It is not part of Visix. If the picture breaks or DLSS stops working, remove it with the same
   button; AMD FSR 2x is used again.
+
+XeMFG (optional, not tested)
+  Intel's model makes the extra frames and NVIDIA DLSS-G shows them, up to 6x. The button is
+  there on every card, but it needs an NVIDIA RTX card to work.
+  Press "Enable XeMFG (download)" in the launcher. It takes MFG Unlock 2.0.0, a file of another
+  project, from its author's page, and the two files it needs from Intel's:
+  https://github.com/mavismmg/MFGAdaUnlock-RenoDx
+  Then choose 2x or more under Frame generation; the frame generator must be Skodar or DLSS.
+  Ctrl+Home opens its panel in the game. If the Generator line on the General page does not say
+  Intel XeFG, it is not working. While it is installed, the 3x/4x MFG Unlocker is not loaded.
+  It is not part of Visix. If the game does not start or the picture breaks, remove it with the
+  same button.
 
 If it is slow, try in this order
   - Image quality: Balanced, Performance, last Ultra performance (fastest, blurriest)
