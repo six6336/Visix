@@ -22,7 +22,16 @@ static const uint HDR = 2;      // linear HDR output, not clamped to 1
 static const uint STRONG = 4;   // the looser thresholds (STRONG_NOTCH_*, STRONG_FLICKER_BIAS)
 
 #define TILE 16
+// NOTCHES 0 (crate::stabilise puts it ahead) is the pass with `notch` 0, below native size: the same values, without
+// the notch's apron, sums and copies.
+#ifndef NOTCHES
+#define NOTCHES 1
+#endif
+#if NOTCHES
 #define APRON 4                       // the notch's reach (3) and the neighbourhood's (1)
+#else
+#define APRON 1
+#endif
 #define RAW (TILE + 2 * APRON)        // 24: the tile with both
 #define NOTCHED (TILE + 2)            // 18: the tile and its ring of neighbours, notched
 #define THREADS (TILE * TILE)
@@ -40,6 +49,7 @@ SamplerState linear_clamp : register(s0);
 groupshared float gs_y[RAW * RAW];
 groupshared float gs_co[RAW * RAW];
 groupshared float gs_cg[RAW * RAW];
+#if NOTCHES
 // The notch's horizontal sums of each raw row, for the NOTCHED columns: the low-pass, the alternating sum and the
 // low-pass of the squares.
 groupshared float gs_a[RAW * NOTCHED];
@@ -48,6 +58,13 @@ groupshared float gs_a2[RAW * NOTCHED];
 // Notched luma and the notch's weight, for the tile and its ring.
 groupshared float gs_yn[NOTCHED * NOTCHED];
 groupshared float gs_k[NOTCHED * NOTCHED];
+#define LUMA(n) gs_yn[n]
+#define GATE(n) gs_k[n]
+#else
+// (RAW is NOTCHED: the raw tile is the tile with its ring.)
+#define LUMA(n) gs_y[n]
+#define GATE(n) 0.0
+#endif
 
 float max3(float3 c) { return max(c.r, max(c.g, c.b)); }
 
@@ -129,8 +146,9 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     }
     GroupMemoryBarrierWithGroupSync();
 
-    const bool notching = notch > 0.0;
     const bool strong = (flags & STRONG) != 0;
+#if NOTCHES
+    const bool notching = notch > 0.0;
     const float notch_low = strong ? STRONG_NOTCH_LOW : NOTCH_LOW;
     const float notch_high = strong ? STRONG_NOTCH_HIGH : NOTCH_HIGH;
     if (notching)
@@ -184,6 +202,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
         gs_k[i] = k;
     }
     GroupMemoryBarrierWithGroupSync();
+#endif
 
     const uint2 p = group.xy * TILE + local.xy;
     if (any(p >= size))
@@ -192,8 +211,8 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     }
     const uint centre = (local.y + 1) * NOTCHED + local.x + 1;
     const uint raw_centre = (local.y + APRON) * RAW + local.x + APRON;
-    const float3 c = float3(gs_yn[centre], gs_co[raw_centre], gs_cg[raw_centre]);
-    const float gate = gs_k[centre];
+    const float3 c = float3(LUMA(centre), gs_co[raw_centre], gs_cg[raw_centre]);
+    const float gate = GATE(centre);
 
     float3 result = c;
     float alpha = 1.0;
@@ -208,7 +227,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
             {
                 uint n = (local.y + 1 + dy) * NOTCHED + local.x + 1 + dx;
                 uint r = (local.y + APRON + dy) * RAW + local.x + APRON + dx;
-                float3 s = float3(gs_yn[n], gs_co[r], gs_cg[r]);
+                float3 s = float3(LUMA(n), gs_co[r], gs_cg[r]);
                 m1 += s;
                 m2 += s * s;
                 lo = min(lo, s);

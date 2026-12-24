@@ -56,7 +56,7 @@
 //! is reserved by asking: a copy made and let go unused (another thread's
 //! was stored first) leaves nothing behind.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{
     AtomicBool, AtomicU64,
     Ordering::{Acquire, Relaxed, Release},
@@ -69,7 +69,8 @@ use windows::Win32::Graphics::Direct3D12::{
     D3D12_HEAP_FLAGS, D3D12_HEAP_PROPERTIES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_DESC, D3D12_RESOURCE_DIMENSION_BUFFER,
     D3D12_RESOURCE_DIMENSION_TEXTURE2D, D3D12_RESOURCE_DIMENSION_TEXTURE3D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
     D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_HEAP_TIER_2,
-    D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE, D3D12_TILE_MAPPING_FLAG_NONE, D3D12_TILE_REGION_SIZE,
+    D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE, D3D12_TILE_MAPPING_FLAG_NONE, D3D12_TILE_RANGE_FLAG_NONE,
+    D3D12_TILE_RANGE_FLAG_SKIP, D3D12_TILE_RANGE_FLAGS, D3D12_TILE_REGION_SIZE,
     D3D12_TILED_RESOURCE_COORDINATE, D3D12_TILED_RESOURCES_TIER_2, D3D12_TILED_RESOURCES_TIER_3, ID3D12Heap, ID3D12Resource,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
@@ -98,6 +99,7 @@ struct Member {
 struct Place {
     heap: usize,
     offset: u64,
+    size: u64,
     desc: D3D12_RESOURCE_DESC,
     /// In a heap of tiles: the heap tile of each of its tiles.
     tiles: Option<TileMap>,
@@ -111,6 +113,23 @@ struct Place {
 pub(crate) struct TileMap {
     tiles: Arc<[u32]>,
     exact: bool,
+    /// The heaps those tiles lie in, each from its first tile on (filled in for a copy about to be
+    /// made, [`Layout::heaps_of`]).
+    parts: Vec<Part>,
+}
+
+/// A heap that holds the layout's tiles `[first, first + count)`.
+#[derive(Clone)]
+struct Part {
+    heap: ID3D12Heap,
+    first: u32,
+    count: u64,
+}
+
+impl Part {
+    fn holds(&self, tile: u32) -> bool {
+        u64::from(tile.wrapping_sub(self.first)) < self.count
+    }
 }
 
 impl TileMap {
@@ -124,7 +143,7 @@ impl TileMap {
 /// mapped to the heap's ([`map`]).
 pub(crate) enum Where {
     Placed(ID3D12Heap, u64),
-    Tiled(ID3D12Heap, TileMap),
+    Tiled(TileMap),
 }
 
 
@@ -135,7 +154,172 @@ struct Layout {
     /// (`crate::regions::pool_placements`).
     placement: u64,
     heaps: Vec<ID3D12Heap>,
+    /// With [`part_tiles`]: `heaps` is empty and the layout's tiles lie in these, made as copies
+    /// need them.
+    parts: Option<Parts>,
     places: HashMap<usize, Place>,
+    touched: Touched,
+}
+
+struct Parts {
+    /// The first tile of each part, then the end of the last.
+    starts: Vec<u32>,
+    /// The parts' heaps' alignment.
+    alignment: u64,
+    made: Vec<Option<ID3D12Heap>>,
+}
+
+impl Parts {
+    /// The part `tile` lies in.
+    fn of(&self, tile: u32) -> usize {
+        self.starts.partition_point(|&s| s <= tile).saturating_sub(1)
+    }
+
+    /// Part `n` with its heap; made if it was not yet. None: the host has no heap.
+    fn part(&mut self, n: usize) -> Option<Part> {
+        let (&first, &end) = (self.starts.get(n)?, self.starts.get(n + 1)?);
+        let slot = self.made.get_mut(n)?;
+        if slot.is_none() {
+            let bytes = (u64::from(end - first) * PAGE as u64).next_multiple_of(self.alignment);
+            *slot = Some(part_heap(bytes, self.alignment, n)?);
+            LAST[2].fetch_add(bytes, Relaxed);
+        }
+        Some(Part { heap: slot.clone()?, first, count: (end - first).into() })
+    }
+}
+
+/// Where a layout of `total` tiles is cut in parts of at least `each`: the first tile of each part,
+/// then `total`. `wholes`: the first tile and the count of those that must lie in one heap whole,
+/// all among the first `whole_ones` tiles; none lies on both sides of a cut. A cut among them is on
+/// `step` tiles.
+fn cuts(wholes: &mut [(u32, u32)], whole_ones: u32, total: u32, each: u32, step: u32) -> Vec<u32> {
+    wholes.sort_unstable();
+    let mut starts = vec![0];
+    let mut last = 0;
+    let mut reach = 0;
+    for &mut (first, count) in wholes {
+        if first >= reach && first - last >= each && first % step == 0 {
+            starts.push(first);
+            last = first;
+        }
+        reach = reach.max(first + count);
+    }
+    let mut at = whole_ones;
+    while at < total {
+        if at > last {
+            starts.push(at);
+            last = at;
+        }
+        at += each;
+    }
+    if total > last {
+        starts.push(total);
+    }
+    starts
+}
+
+/// The title makes every object of the pool at start-up, for all its ways of drawing, and a layout
+/// has a place for each; many are never drawn to with the settings in use. A heap tile only such
+/// have is no tile the card must hold: the tiles go in heaps of this many or a little more (4 MB;
+/// one larger resource that must lie in one heap has one as large), each made with the first copy
+/// that lies in it. `LARP_POOL_PARTS_MB=<n>`: of another size; `0`: one heap, as before.
+fn part_tiles() -> u32 {
+    static N: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
+        let mb = std::env::var("LARP_POOL_PARTS_MB").ok().and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(4);
+        mb.min(256) * ((1 << 20) / PAGE as u32)
+    });
+    *N
+}
+
+impl Layout {
+    /// The heaps `tiles` lie in; a part none was made for yet is made. None: the host has no heap.
+    fn heaps_of(&mut self, heap: usize, tiles: &[u32]) -> Option<Vec<Part>> {
+        let Some(parts) = &mut self.parts else {
+            return Some(vec![Part { heap: self.heaps[heap].clone(), first: 0, count: 1 << 32 }]);
+        };
+        let them: BTreeSet<usize> = tiles.iter().map(|&t| parts.of(t)).collect();
+        them.into_iter().map(|n| parts.part(n)).collect()
+    }
+
+    /// The heap a resource placed whole at `offset` of the layout lies in, and where in it.
+    fn heap_at(&mut self, heap: usize, offset: u64) -> Option<(ID3D12Heap, u64)> {
+        let Some(parts) = &mut self.parts else { return Some((self.heaps.get(heap)?.clone(), offset)) };
+        let part = parts.part(parts.of((offset / PAGE as u64) as u32))?;
+        Some((part.heap, offset - u64::from(part.first) * PAGE as u64))
+    }
+
+    /// Every heap it has.
+    fn all_heaps(self) -> Vec<ID3D12Heap> {
+        self.heaps.into_iter().chain(self.parts.into_iter().flat_map(|p| p.made.into_iter().flatten())).collect()
+    }
+}
+
+/// A heap of `bytes` for the pool's part `n`.
+fn part_heap(bytes: u64, alignment: u64, n: usize) -> Option<ID3D12Heap> {
+    let host = crate::host::host()?;
+    let desc = D3D12_HEAP_DESC {
+        SizeInBytes: bytes,
+        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+        Alignment: alignment,
+        Flags: D3D12_HEAP_FLAG_NONE,
+    };
+    let mut heap: Option<ID3D12Heap> = None;
+    // SAFETY: plain creation.
+    if let Err(error) = unsafe { host.device.CreateHeap(&desc, &mut heap) } {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| tracing::warn!(%error, "alias pool: no heap for a part of it: its host copies get memory of their own (said once)"));
+        return None;
+    }
+    let heap = heap?;
+    crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
+    crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Critical);
+    crate::host::name(&heap, || format!("the alias pool, part {n}"));
+    Some(heap)
+}
+
+/// What of a layout's heaps the host copies made so far lie on.
+#[derive(Default)]
+struct Touched {
+    /// Per heap, its tiles.
+    tiles: Vec<Vec<bool>>,
+    count: u64,
+    members: HashSet<usize>,
+    said: Option<std::time::Instant>,
+}
+
+impl Touched {
+    /// The member at `address` gets its host copy at `place`.
+    fn note(&mut self, address: usize, place: &Place, of: (usize, u64)) {
+        if self.members.insert(address) {
+            let size = match &place.tiles {
+                None => place.size.div_ceil(PAGE as u64),
+                Some(_) => 0,
+            };
+            let from = place.offset / PAGE as u64;
+            let whole = (from..from + size).map(|t| t as usize);
+            let mapped = place.tiles.iter().flat_map(|m| m.tiles.iter().map(|&t| t as usize));
+            if self.tiles.len() <= place.heap {
+                self.tiles.resize(place.heap + 1, Vec::new());
+            }
+            let tiles = &mut self.tiles[place.heap];
+            for t in whole.chain(mapped) {
+                if tiles.len() <= t {
+                    tiles.resize(t + 1, false);
+                }
+                self.count += u64::from(!std::mem::replace(&mut tiles[t], true));
+            }
+        }
+        if self.said.is_none_or(|at| at.elapsed().as_secs() >= 30) {
+            self.said = Some(std::time::Instant::now());
+            tracing::info!(
+                "alias pool: {} of {} members have had a host copy so far, on {} of its {} MB",
+                self.members.len(),
+                of.0,
+                (self.count * PAGE as u64) >> 20,
+                of.1 >> 20,
+            );
+        }
+    }
 }
 
 #[derive(Default)]
@@ -199,6 +383,62 @@ pub(crate) fn member(object: usize, address: usize, end: usize, desc: D3D12_RESO
     let s = g.get_or_insert_with(State::default);
     s.alive.insert((object, address), serial);
     s.members.insert(address, Member { object, serial, end, desc, casts });
+}
+
+/// Whether a texture of the pool that only the title's shaders write is made a
+/// render target too (`LARP_POOL_CLEARABLE`; on unless `0`).
+///
+/// The title discards such a texture and reads zeros there
+/// (`crate::barriers` `discard_zero`). A texture of unordered access alone can
+/// only be given zeros by a copy of every byte; the card clears a render target
+/// by its compression data. The title sees no difference: it names no target
+/// view of it. Of one plane, one sample, one or two dimensions, in a format
+/// the card draws to. (After larp-more-better 0.8.1, GPL-3.0.)
+pub(crate) fn clearable(desc: &D3D12_RESOURCE_DESC) -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = *ON.get_or_init(|| {
+        let on = std::env::var("LARP_POOL_CLEARABLE").map_or(true, |v| v.trim() != "0");
+        tracing::info!(on, "alias pool: a texture only shaders write is made a render target too, to be cleared and not copied over (LARP_POOL_CLEARABLE)");
+        on
+    });
+    on && clearable_kind(desc) && draws_to(desc.Format)
+}
+
+fn clearable_kind(desc: &D3D12_RESOURCE_DESC) -> bool {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_RESOURCE_DIMENSION_TEXTURE1D, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+    };
+    matches!(desc.Dimension, D3D12_RESOURCE_DIMENSION_TEXTURE1D | D3D12_RESOURCE_DIMENSION_TEXTURE2D)
+        && desc.Layout != D3D12_TEXTURE_LAYOUT_ROW_MAJOR
+        && desc.SampleDesc.Count == 1
+        && desc.Flags.0 & (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET.0 | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL.0) == 0
+        && desc.Flags.0 & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS.0 != 0
+        // Whole formats of one plane (no typeless ones: a clear value names a whole format).
+        && matches!(desc.Format.0, 2..=4 | 10..=14 | 16..=18 | 24..=26 | 28 | 30..=32 | 34..=38 | 41..=43
+            | 49..=52 | 54 | 56..=59 | 61..=64)
+}
+
+/// Whether the card draws to `format` (asked once a format).
+fn draws_to(format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT) -> bool {
+    use windows::Win32::Graphics::Direct3D12::{
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT, D3D12_FEATURE_FORMAT_SUPPORT, D3D12_FORMAT_SUPPORT1_RENDER_TARGET,
+    };
+    static ASKED: Mutex<BTreeMap<i32, bool>> = Mutex::new(BTreeMap::new());
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    *asked.entry(format.0).or_insert_with(|| {
+        let Some(host) = crate::host::host() else { return false };
+        let mut support = D3D12_FEATURE_DATA_FORMAT_SUPPORT { Format: format, ..Default::default() };
+        // SAFETY: a plain question to a live device, its answer's size given.
+        unsafe {
+            host.device.CheckFeatureSupport(
+                D3D12_FEATURE_FORMAT_SUPPORT,
+                (&raw mut support).cast(),
+                size_of_val(&support) as u32,
+            )
+        }
+        .is_ok()
+            && support.Support1.0 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET.0 != 0
+    })
 }
 
 /// Names each member apart from every other one, also from one the title made
@@ -272,6 +512,18 @@ pub(crate) fn hold(resource: &ID3D12Resource, heap: &ID3D12Heap) -> bool {
     }
 }
 
+/// [`hold`] for a copy whose tiles lie in several heaps: the first as there, each more under a key
+/// of its own.
+fn hold_all(resource: &ID3D12Resource, parts: &[Part]) -> bool {
+    let Some((first, more)) = parts.split_first() else { return false };
+    hold(resource, &first.heap)
+        && more.iter().enumerate().all(|(n, part)| {
+            let key = windows::core::GUID { data1: KEY.data1.wrapping_add(n as u32 + 1), ..KEY };
+            // SAFETY: as in [`hold`].
+            unsafe { resource.SetPrivateDataInterface(&key, &part.heap) }.is_ok()
+        })
+}
+
 /// The description of a host buffer of `size` bytes, as
 /// `Host::uav_buffer_from` makes it.
 pub(crate) fn buffer_desc(size: u64) -> D3D12_RESOURCE_DESC {
@@ -333,7 +585,7 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
             }
         }
     }
-    let layout = s.layouts.iter().find(|l| l.range == range && l.placement == placement)?;
+    let layout = s.layouts.iter_mut().find(|l| l.range == range && l.placement == placement)?;
     let Some(place) = layout.places.get(&address) else {
         COUNT[LATE].fetch_add(1, Relaxed);
         return None;
@@ -342,11 +594,28 @@ fn place(address: usize, desc: &D3D12_RESOURCE_DESC) -> Option<Where> {
         COUNT[UNLIKE].fetch_add(1, Relaxed);
         return None;
     }
-    let heap = layout.heaps[place.heap].clone();
-    Some(match &place.tiles {
-        Some(tiles) => Where::Tiled(heap, tiles.clone()),
-        None => Where::Placed(heap, place.offset),
-    })
+    let (heap, offset, tiles) = (place.heap, place.offset, place.tiles.clone());
+    let found = match tiles {
+        Some(tiles) => {
+            let Some(parts) = layout.heaps_of(heap, &tiles.tiles) else {
+                COUNT[NO_HEAP].fetch_add(1, Relaxed);
+                return None;
+            };
+            Where::Tiled(TileMap { parts, ..tiles })
+        }
+        None => {
+            let Some((heap, offset)) = layout.heap_at(heap, offset) else {
+                COUNT[NO_HEAP].fetch_add(1, Relaxed);
+                return None;
+            };
+            Where::Placed(heap, offset)
+        }
+    };
+    let Layout { touched, places, .. } = layout;
+    if let Some(place) = places.get(&address) {
+        touched.note(address, place, (places.len(), LAST[2].load(Relaxed)));
+    }
+    Some(found)
 }
 
 /// `LARP_POOL_EVICT=0` leaves the heaps of an earlier pool to the last host
@@ -416,7 +685,7 @@ fn leave() {
         gone.into_iter().map(|(_, l)| l).collect()
     };
     for layout in gone {
-        crate::host::retire(Evicted(layout.heaps));
+        crate::host::retire(Evicted(layout.all_heaps()));
     }
 }
 
@@ -472,7 +741,7 @@ pub(crate) fn reserved_desc(desc: &D3D12_RESOURCE_DESC) -> D3D12_RESOURCE_DESC {
 
 struct Mapping {
     resource: ID3D12Resource,
-    heap: ID3D12Heap,
+    parts: Vec<Part>,
     tiles: Arc<[u32]>,
     count: u32,
 }
@@ -483,16 +752,22 @@ static MAPPINGS_DUE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct TileRanges {
+    flags: Vec<D3D12_TILE_RANGE_FLAGS>,
     starts: Vec<u32>,
     counts: Vec<u32>,
 }
 
 impl TileRanges {
-    fn fill(&mut self, tiles: &[u32]) {
+    /// The ranges of the heap of tiles `[first, first + count)` that `tiles` lie in; those that lie
+    /// in another heap are left as they are.
+    fn fill(&mut self, tiles: &[u32], first: u32, count: u64) {
+        self.flags.clear();
         self.starts.clear();
         self.counts.clear();
-        for run in tiles.chunk_by(|a, b| a.checked_add(1) == Some(*b)) {
-            self.starts.push(run[0]);
+        let here = |t: u32| u64::from(t.wrapping_sub(first)) < count;
+        for run in tiles.chunk_by(|&a, &b| if here(a) { here(b) && a.checked_add(1) == Some(b) } else { !here(b) }) {
+            self.flags.push(if here(run[0]) { D3D12_TILE_RANGE_FLAG_NONE } else { D3D12_TILE_RANGE_FLAG_SKIP });
+            self.starts.push(if here(run[0]) { run[0] - first } else { 0 });
             self.counts.push(run.len() as u32);
         }
     }
@@ -501,19 +776,19 @@ impl TileRanges {
 #[cfg(test)]
 fn ranges(tiles: &[u32]) -> TileRanges {
     let mut out = TileRanges::default();
-    out.fill(tiles);
+    out.fill(tiles, 0, 1 << 32);
     out
 }
 
-pub(crate) fn map(resource: &ID3D12Resource, heap: &ID3D12Heap, tiles: &TileMap) -> bool {
+pub(crate) fn map(resource: &ID3D12Resource, tiles: &TileMap) -> bool {
     let Some(host) = crate::host::host() else { return false };
     let mut count = 0u32;
     unsafe { host.device.GetResourceTiling(resource, Some(&mut count), None, None, None, 0, std::ptr::null_mut()) };
-    if !tiles.takes(count) || !hold(resource, heap) {
+    if !tiles.takes(count) || !hold_all(resource, &tiles.parts) {
         COUNT[MORE_TILES].fetch_add(1, Relaxed);
         return false;
     }
-    let mapping = Mapping { resource: resource.clone(), heap: heap.clone(), tiles: tiles.tiles.clone(), count };
+    let mapping = Mapping { resource: resource.clone(), parts: tiles.parts.clone(), tiles: tiles.tiles.clone(), count };
     MAPPINGS.lock().unwrap_or_else(|e| e.into_inner()).push(mapping);
     MAPPINGS_DUE.store(true, Release);
     true
@@ -530,8 +805,13 @@ pub(crate) fn send(host: &crate::host::Host) {
     }
     host.tiles_send(false, |queue| {
         let mut batch = TileRanges::default();
-        for m in &mappings {
-            batch.fill(&m.tiles[..m.count as usize]);
+        for (m, part) in mappings.iter().flat_map(|m| m.parts.iter().map(move |part| (m, part))) {
+            let tiles = &m.tiles[..m.count as usize];
+            // (A copy may take fewer tiles than were laid out for it.)
+            if !tiles.iter().any(|&t| part.holds(t)) {
+                continue;
+            }
+            batch.fill(tiles, part.first, part.count);
             let first = [D3D12_TILED_RESOURCE_COORDINATE::default()];
             let size = [D3D12_TILE_REGION_SIZE { NumTiles: m.count, UseBox: false.into(), ..Default::default() }];
             unsafe {
@@ -540,9 +820,9 @@ pub(crate) fn send(host: &crate::host::Host) {
                     1,
                     Some(first.as_ptr()),
                     Some(size.as_ptr()),
-                    &m.heap,
+                    &part.heap,
                     batch.starts.len() as u32,
-                    None,
+                    Some(batch.flags.as_ptr()),
                     Some(batch.starts.as_ptr()),
                     Some(batch.counts.as_ptr()),
                     D3D12_TILE_MAPPING_FLAG_NONE,
@@ -697,7 +977,9 @@ impl TileHeap {
     }
 }
 
-fn tile_layout(sizes: &[(u64, u64)], rules: &Tiles) -> (Vec<u64>, Vec<Option<Vec<u32>>>, u64) {
+/// The offsets of those placed whole, the tiles of the others, how many tiles there are, and how
+/// many of them (the first) those placed whole take.
+fn tile_layout(sizes: &[(u64, u64)], rules: &Tiles) -> (Vec<u64>, Vec<Option<Vec<u32>>>, u64, u64) {
     let tile = PAGE as u64;
     let n = sizes.len();
     let tiles_of = |i: usize| sizes[i].0.div_ceil(tile) as usize;
@@ -745,6 +1027,7 @@ fn tile_layout(sizes: &[(u64, u64)], rules: &Tiles) -> (Vec<u64>, Vec<Option<Vec
         }
         offsets[i] = at as u64 * tile;
     }
+    let whole_ones = heap.on.len() as u64;
     let mut maps: Vec<Option<Vec<u32>>> = vec![None; n];
     let none = HashMap::new();
     for i in (0..n).filter(|&i| !rules.whole[i]) {
@@ -763,7 +1046,7 @@ fn tile_layout(sizes: &[(u64, u64)], rules: &Tiles) -> (Vec<u64>, Vec<Option<Vec
         }
         maps[i] = Some(map);
     }
-    (offsets, maps, heap.on.len() as u64)
+    (offsets, maps, heap.on.len() as u64, whole_ones)
 }
 
 
@@ -903,7 +1186,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         allowed
     });
     let heaps_n = if one_heap { 1 } else { 3 };
-    let (offsets, placed, baseline_held, maps) = loop {
+    let (offsets, placed, baseline_held, maps, whole_ones) = loop {
         let laid = if tiled {
             let whole: Vec<bool> = ones.iter().map(|o| whole_in_tiles(&o.desc, tier)).collect();
             let sized: Vec<(u64, u64)> = ones.iter().map(|o| (o.size, o.alignment)).collect();
@@ -915,15 +1198,15 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
                 None => vec![vec![u32::MAX; ones.len()]; ones.len()],
             };
             let rules = Tiles { whole: &whole, pages_of: &pages_of, covered: &covered, shares: &shares, budget: &budget };
-            let (offsets, maps, top) = tile_layout(&sized, &rules);
+            let (offsets, maps, top, whole_ones) = tile_layout(&sized, &rules);
             let mut placed: Vec<(u64, u64, usize)> =
                 (0..ones.len()).filter(|&i| whole[i]).map(|i| (offsets[i], offsets[i] + ones[i].size, i)).collect();
             placed.push((0, top * PAGE as u64, usize::MAX));
-            (offsets, vec![placed], own, maps)
+            (offsets, vec![placed], own, maps, whole_ones)
         } else {
             let items: Vec<(u64, u64, usize, usize)> = ones.iter().map(|o| (o.size, o.alignment, o.heap, o.address)).collect();
             let (offsets, placed, held) = pack_alias_heaps(&items, &shares, max_overlap.as_deref(), heaps_n);
-            (offsets, placed, held, vec![None; ones.len()])
+            (offsets, placed, held, vec![None; ones.len()], 0)
         };
         if !tiled {
             break laid;
@@ -947,7 +1230,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         .enumerate()
         .map(|(i, map)| {
             let exact = (0..ones.len()).any(|j| shares[i][j] && cross_format_hdr(&descs[i], &descs[j]));
-            map.map(|tiles| TileMap { tiles: tiles.into(), exact })
+            map.map(|tiles| TileMap { tiles: tiles.into(), exact, parts: Vec::new() })
         })
         .collect();
     let flags: [D3D12_HEAP_FLAGS; 3] = if one_heap {
@@ -957,7 +1240,20 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     };
     let mut heaps: Vec<ID3D12Heap> = Vec::new();
     let mut held = 0u64;
-    for (n, there) in placed.iter().enumerate() {
+    // In tiles there is one heap, which can lie in parts.
+    let all_tiles = placed.first().and_then(|there| there.last()).map_or(0, |p| p.1 / PAGE as u64);
+    let parts = (tiled && part_tiles() != 0 && all_tiles != 0).then(|| {
+        let whole = |p: &&(u64, u64, usize)| p.2 != usize::MAX;
+        let alignment = placed[0].iter().filter(whole).map(|p| ones[p.2].alignment).max().unwrap_or(0).max(PAGE as u64);
+        let mut wholes: Vec<(u32, u32)> = placed[0]
+            .iter()
+            .filter(whole)
+            .map(|p| ((p.0 / PAGE as u64) as u32, (p.1 - p.0).div_ceil(PAGE as u64) as u32))
+            .collect();
+        let starts = cuts(&mut wholes, whole_ones as u32, all_tiles as u32, part_tiles(), (alignment / PAGE as u64) as u32);
+        Parts { alignment, made: vec![None; starts.len() - 1], starts }
+    });
+    for (n, there) in placed.iter().enumerate().filter(|_| parts.is_none()) {
         let top = there.iter().map(|p| p.1).max().unwrap_or(0).max(PAGE as u64).next_multiple_of(PAGE as u64);
         let alignment = there.iter().map(|p| ones.get(p.2).map_or(PAGE as u64, |o| o.alignment)).max().unwrap_or(PAGE as u64);
         let desc = D3D12_HEAP_DESC {
@@ -987,7 +1283,8 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
     LAST[0].store(ones.len() as u64, Relaxed);
     LAST[1].store(own, Relaxed);
     LAST[2].store(held, Relaxed);
-    let saved_mb = baseline_held.saturating_sub(held) >> 20;
+    let laid = if parts.is_some() { all_tiles * PAGE as u64 } else { held };
+    let saved_mb = baseline_held.saturating_sub(laid) >> 20;
     tracing::info!(
         "alias pool: {:#x}+{:#x}: {} members, {} MB with memory of their own each, shared in {} MB of {} heap(s) of {} \
          (baseline {} MB, saved {} MB)",
@@ -995,9 +1292,13 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         range.1 - range.0,
         ones.len(),
         own >> 20,
-        held >> 20,
-        heaps.len(),
-        if tiled { "tiles" } else { "placed resources" },
+        laid >> 20,
+        parts.as_ref().map_or(heaps.len(), |p| p.made.len()),
+        match &parts {
+            Some(_) => "tiles, each made with the first copy in it",
+            None if tiled => "tiles",
+            None => "placed resources",
+        },
         baseline_held >> 20,
         saved_mb,
     );
@@ -1005,9 +1306,9 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
         .iter()
         .zip(tile_maps)
         .enumerate()
-        .map(|(i, (o, tiles))| (o.address, Place { heap: o.heap, offset: offsets[i], desc: o.desc, tiles, serial: o.serial }))
+        .map(|(i, (o, tiles))| (o.address, Place { heap: o.heap, offset: offsets[i], size: o.size, desc: o.desc, tiles, serial: o.serial }))
         .collect();
-    Ok(Layout { range, placement, heaps, places })
+    Ok(Layout { range, placement, heaps, parts, places, touched: Touched::default() })
 }
 
 /// Evaluates one deterministic placement `(order, max_overlap_fit)` for
@@ -1394,7 +1695,13 @@ mod tiled_tests {
         shares: &[Vec<bool>],
     ) -> (Vec<u64>, Vec<Option<Vec<u32>>>, u64) {
         let (covered, budget) = (covered_all(pages_of), unbounded(sizes.len()));
-        tile_layout(sizes, &Tiles { whole, pages_of, covered: &covered, shares, budget: &budget })
+        let (offsets, maps, top, whole_ones) =
+            tile_layout(sizes, &Tiles { whole, pages_of, covered: &covered, shares, budget: &budget });
+        // Those placed whole lie in the first tiles, which one heap holds.
+        for i in (0..sizes.len()).filter(|&i| whole[i]) {
+            assert!(offsets[i] + sizes[i].0 <= whole_ones * PAGE as u64);
+        }
+        (offsets, maps, top)
     }
 
     fn assert_shared_tiles_hold_a_page_all_cover(
@@ -1452,16 +1759,109 @@ mod tiled_tests {
     #[test]
     fn tile_batch_reuses_storage_without_carrying_mapped_ranges_into_unmaps() {
         let mut batch = TileRanges::default();
-        batch.fill(&[0, 1, 2, 7, 8, 20, 30, 31, 40, 41, 42, 43]);
+        const ALL: (u32, u64) = (0, 1 << 32);
+        batch.fill(&[0, 1, 2, 7, 8, 20, 30, 31, 40, 41, 42, 43], ALL.0, ALL.1);
         assert_eq!(batch.starts, [0, 7, 20, 30, 40]);
         assert_eq!(batch.counts, [3, 2, 1, 2, 4]);
         let (starts, counts) = (batch.starts.as_ptr(), batch.counts.as_ptr());
-        batch.fill(&[17, 18]);
+        batch.fill(&[17, 18], ALL.0, ALL.1);
         assert_eq!((batch.starts.as_ptr(), batch.counts.as_ptr()), (starts, counts));
         assert_eq!(batch.starts, [17]);
         assert_eq!(batch.counts, [2]);
-        batch.fill(&[]);
+        batch.fill(&[], ALL.0, ALL.1);
         assert!(batch.starts.is_empty() && batch.counts.is_empty());
+    }
+
+    /// A resource placed whole lies in one part, wherever the others lie, and every tile is some
+    /// part's.
+    #[test]
+    fn a_resource_placed_whole_lies_in_one_part() {
+        // Two that overlap, one after them, a gap, and one over the end of the last.
+        assert_eq!(cuts(&mut [(6, 4), (0, 8), (10, 2), (14, 2)], 16, 20, 2, 1), [0, 10, 14, 16, 18, 20]);
+        // On steps of four: no cut at 10 nor 14.
+        assert_eq!(cuts(&mut [(0, 8), (10, 2), (12, 2)], 14, 14, 2, 4), [0, 12, 14]);
+        assert_eq!(cuts(&mut [], 0, 5, 2, 1), [0, 2, 4, 5]);
+        let mut seed = 7u64;
+        let mut rnd = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % n
+        };
+        for _ in 0..500 {
+            let step = [1, 4][rnd(2) as usize];
+            let mut wholes: Vec<(u32, u32)> =
+                (0..rnd(12)).map(|_| (rnd(60) as u32 * step, 1 + rnd(20) as u32)).collect();
+            let whole_ones = wholes.iter().map(|w| w.0 + w.1).max().unwrap_or(0);
+            let total = whole_ones + rnd(50) as u32;
+            if total == 0 {
+                continue;
+            }
+            let each = 1 + rnd(16) as u32;
+            let starts = cuts(&mut wholes, whole_ones, total, each, step);
+            assert!(starts.is_sorted_by(|a, b| a < b) && starts[0] == 0 && starts[starts.len() - 1] == total);
+            let parts = Parts { made: vec![None; starts.len() - 1], alignment: PAGE as u64, starts };
+            for &(first, count) in &wholes {
+                assert_eq!(parts.of(first), parts.of(first + count - 1));
+                assert_eq!((first - parts.starts[parts.of(first)]) % step, 0);
+            }
+            for t in 0..total {
+                let n = parts.of(t);
+                assert!(parts.starts[n] <= t && t < parts.starts[n + 1]);
+            }
+        }
+    }
+
+    /// Every tile of a copy whose tiles lie in several heaps is mapped once, in the heap that holds
+    /// it, and left alone in the calls for the others.
+    #[test]
+    fn a_copys_tiles_are_mapped_heap_by_heap() {
+        let tiles = [3, 4, 5, 6, 0, 13, 12, 5];
+        // The first four tiles are the resources' placed whole; parts of four after them.
+        let starts = cuts(&mut [(0, 4)], 4, 14, 4, 1);
+        assert_eq!(starts, [0, 4, 8, 12, 14]);
+        let parts = Parts { made: vec![None; 4], alignment: PAGE as u64, starts };
+        assert_eq!(tiles.iter().map(|&t| parts.of(t)).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>(), [0, 1, 3]);
+        let mut mapped = vec![Vec::new(); tiles.len()];
+        let mut batch = TileRanges::default();
+        for (first, count) in [(0, 4), (4, 4), (12, 4)] {
+            batch.fill(&tiles, first, count);
+            let mut at = 0;
+            for ((&flag, &start), &run) in batch.flags.iter().zip(&batch.starts).zip(&batch.counts) {
+                for k in 0..run {
+                    if flag == D3D12_TILE_RANGE_FLAG_NONE {
+                        assert!(u64::from(start + k) < count);
+                        mapped[at].push(first + start + k);
+                    }
+                    at += 1;
+                }
+            }
+            assert_eq!(at, tiles.len());
+        }
+        assert_eq!(mapped, tiles.map(|t| vec![t]));
+    }
+
+    #[test]
+    fn only_textures_shaders_alone_write_are_made_clearable() {
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_R8G8B8A8_TYPELESS, DXGI_SAMPLE_DESC};
+        let uav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+        let of = |format, flags| D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Format: format,
+            Flags: flags,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            ..Default::default()
+        };
+        assert!(clearable_kind(&of(DXGI_FORMAT_R16G16B16A16_FLOAT, uav)));
+        assert!(clearable_kind(&of(DXGI_FORMAT_R8_UNORM, uav)));
+        // A target already, a depth texture, one shaders only read, a format of no whole kind, a volume, samples.
+        assert!(!clearable_kind(&of(DXGI_FORMAT_R8_UNORM, uav | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)));
+        assert!(!clearable_kind(&of(DXGI_FORMAT_R8_UNORM, uav | D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL)));
+        assert!(!clearable_kind(&of(DXGI_FORMAT_R8_UNORM, Default::default())));
+        assert!(!clearable_kind(&of(DXGI_FORMAT_R8G8B8A8_TYPELESS, uav)));
+        assert!(!clearable_kind(&of(DXGI_FORMAT_BC1_UNORM, uav)));
+        let volume = D3D12_RESOURCE_DESC { Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE3D, ..of(DXGI_FORMAT_R8_UNORM, uav) };
+        assert!(!clearable_kind(&volume));
+        let sampled = D3D12_RESOURCE_DESC { SampleDesc: DXGI_SAMPLE_DESC { Count: 4, Quality: 0 }, ..of(DXGI_FORMAT_R8_UNORM, uav) };
+        assert!(!clearable_kind(&sampled));
     }
 
     #[test]
@@ -1536,7 +1936,7 @@ mod tiled_tests {
             let budget: Vec<Vec<u32>> = (0..n).map(|_| (0..n).map(|_| rnd(4) as u32).collect()).collect();
             let budget: Vec<Vec<u32>> = (0..n).map(|i| (0..n).map(|j| budget[i.min(j)][i.max(j)]).collect()).collect();
             let rules = Tiles { whole: &whole, pages_of: &pages_of, covered: &covered, shares: &shares, budget: &budget };
-            let (offsets, maps, top) = tile_layout(&sizes, &rules);
+            let (offsets, maps, top, _) = tile_layout(&sizes, &rules);
             for i in 0..n {
                 if whole[i] {
                     assert!(maps[i].is_none());
@@ -1598,7 +1998,7 @@ mod tiled_tests {
         let sizes = [(T, T), (T, T)];
         for (covered, budget) in [(covered.clone(), budget.clone()), (covered_all(&pages_of), budget), (covered, unbounded(2))] {
             let rules = Tiles { whole: &[false, false], pages_of: &pages_of, covered: &covered, shares: &shares, budget: &budget };
-            let (_, maps, top) = tile_layout(&sizes, &rules);
+            let (_, maps, top, _) = tile_layout(&sizes, &rules);
             assert_ne!(maps[0], maps[1], "disjoint bytes of one page got one host tile");
             assert_eq!(top, 2);
         }
@@ -1608,7 +2008,7 @@ mod tiled_tests {
         let both = (allowed_overlap(common[0][1], T, T, T, T) / T) as u32;
         let budget = vec![vec![0, both], vec![both, 0]];
         let rules = Tiles { whole: &[false, false], pages_of: &pages_of, covered: &covered, shares: &shares, budget: &budget };
-        let (_, maps, top) = tile_layout(&sizes, &rules);
+        let (_, maps, top, _) = tile_layout(&sizes, &rules);
         assert_eq!((maps[0].as_deref(), maps[1].as_deref(), top), (Some(&[0][..]), Some(&[0][..]), 1));
     }
 
@@ -1675,7 +2075,7 @@ mod tiled_tests {
         assert!(!shares[0][1] && !shares[1][0]);
         let sized: Vec<(u64, u64)> = sizes.iter().map(|&s| (s, T)).collect();
         let rules = Tiles { whole: &[false, false], pages_of: &pages_of, covered: &covered, shares: &shares, budget: &unbounded(2) };
-        let (_, maps, top) = tile_layout(&sized, &rules);
+        let (_, maps, top, _) = tile_layout(&sized, &rules);
         let (a, b) = (maps[0].clone().expect("map"), maps[1].clone().expect("map"));
         assert_eq!(a.iter().filter(|t| b.contains(t)).count(), 0, "shared tiles: {a:?} {b:?}");
         assert_eq!(top, 4);
@@ -1699,14 +2099,14 @@ mod tiled_tests {
         let sized: Vec<(u64, u64)> = sizes.iter().map(|&s| (s, T)).collect();
         let budget = unbounded(3);
         let rules = Tiles { whole: &[false; 3], pages_of: &pages_of, covered: &covered, shares: &shares, budget: &budget };
-        let (_, maps, _) = tile_layout(&sized, &rules);
+        let (_, maps, ..) = tile_layout(&sized, &rules);
         let map = |i: usize| maps[i].clone().expect("map");
         assert!(partly_shared(&map(a), &map(b)), "B takes R8's tile for the first page: {:?} {:?}", map(a), map(b));
         let partial = |i: usize, j: usize| partly_shared(&map(i), &map(j));
         assert_eq!(keep_apart(&descs, &sizes, &mut shares, partial), 1);
         assert!(!shares[a][b] && !shares[b][a]);
         let rules = Tiles { whole: &[false; 3], pages_of: &pages_of, covered: &covered, shares: &shares, budget: &budget };
-        let (_, maps, _) = tile_layout(&sized, &rules);
+        let (_, maps, ..) = tile_layout(&sized, &rules);
         let (ma, mb) = (maps[a].clone().expect("map"), maps[b].clone().expect("map"));
         assert!(ma.iter().all(|t| !mb.contains(t)), "{ma:?} {mb:?}");
         assert_eq!(keep_apart(&descs, &sizes, &mut shares, |i, j| partly_shared(maps[i].as_ref().unwrap(), maps[j].as_ref().unwrap())), 0);
@@ -1719,8 +2119,8 @@ mod tiled_tests {
     #[test]
     fn an_exact_tile_map_takes_only_its_own_count() {
         let tiles: Arc<[u32]> = vec![4, 5, 6].into();
-        let loose = TileMap { tiles: tiles.clone(), exact: false };
-        let exact = TileMap { tiles, exact: true };
+        let loose = TileMap { tiles: tiles.clone(), exact: false, parts: Vec::new() };
+        let exact = TileMap { tiles, exact: true, parts: Vec::new() };
         assert!(!loose.takes(0) && loose.takes(2) && loose.takes(3) && !loose.takes(4));
         assert!(!exact.takes(0) && !exact.takes(2) && exact.takes(3) && !exact.takes(4));
     }
@@ -1989,12 +2389,12 @@ mod tiled_hardware_tests {
             Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
             ..Default::default()
         };
-        let heap: ID3D12Heap = unsafe {
+        let heap = || -> ID3D12Heap { unsafe {
             let mut heap = None;
             host.device
                 .CreateHeap(
                     &D3D12_HEAP_DESC {
-                        SizeInBytes: 8 * PAGE as u64,
+                        SizeInBytes: 4 * PAGE as u64,
                         Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
                         Alignment: PAGE as u64,
                         Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES,
@@ -2003,7 +2403,7 @@ mod tiled_hardware_tests {
                 )
                 .expect("CreateHeap");
             heap.expect("heap")
-        };
+        } };
         let device: ID3D12Device10 = host.device.cast().expect("ID3D12Device10 for reserved textures");
         let reserved = || -> ID3D12Resource {
             let mut made = None;
@@ -2020,9 +2420,11 @@ mod tiled_hardware_tests {
             made.expect("reserved texture")
         };
         let (first, second) = (reserved(), reserved());
-        let tiles = TileMap { tiles: vec![6, 7, 2, 3].into(), exact: false };
-        assert!(map(&first, &heap, &tiles));
-        assert!(map(&second, &heap, &tiles));
+        // The layout's first four tiles in one heap and the others in the next.
+        let parts = vec![Part { heap: heap(), first: 0, count: 4 }, Part { heap: heap(), first: 4, count: 4 }];
+        let tiles = TileMap { tiles: vec![6, 7, 2, 3].into(), exact: false, parts };
+        assert!(map(&first, &tiles));
+        assert!(map(&second, &tiles));
         send(host);
         assert!(MAPPINGS.lock().unwrap_or_else(|e| e.into_inner()).is_empty());
         let queue = graphics_queue(host);
@@ -2119,5 +2521,183 @@ mod tiled_hardware_tests {
         assert!(first_bytes.chunks_exact(4).all(|t| t == texel), "every texel of the mapped alias holds the clear");
         assert!(read(&zeroed).iter().all(|&b| b == 0), "the discarded and zero-filled alias read back non-zero");
         assert_eq!(host.log_messages(), None, "the D3D12 debug layer reported an error");
+    }
+
+    /// Whether the device places buffers closer than 64 KB (tight alignment, Agility SDK 1.618,
+    /// feature 54), what it says a buffer needs and what committed ones take
+    /// (`crate::hostmem::buffer_bytes`).
+    #[test]
+    #[ignore = "requires D3D12 hardware; prints a table"]
+    fn d3d12_how_tight_buffers_lie() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        let host = crate::host::host().expect("D3D12 device");
+        for feature in 50..64 {
+            let mut said = [0u32; 1];
+            let asked = unsafe { host.device.CheckFeatureSupport(D3D12_FEATURE(feature), said.as_mut_ptr().cast(), 4) };
+            println!("feature {feature}: {:?} {said:?}", asked.map_err(|e| e.code()));
+        }
+        let used = || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            host.video_memory().expect("video memory")[1] as i64
+        };
+        for size in [
+            256u64, 4_096, 4_352, 8_192, 20_000, 20_480, 20_736, 65_536, 65_792, 69_632, 70_000, 131_072, 140_000, 1_048_832,
+        ] {
+            for flags in [0x4] {
+                let desc = D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                    Width: size,
+                    Height: 1,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    SampleDesc: windows::Win32::Graphics::Dxgi::Common::DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                    Flags: D3D12_RESOURCE_FLAGS(flags),
+                    ..Default::default()
+                };
+                let info = unsafe { host.device.GetResourceAllocationInfo(0, &[desc]) };
+                let before = used();
+                let made: Vec<Option<ID3D12Resource>> = (0..256)
+                    .map(|_| {
+                        let mut b = None;
+                        let r = unsafe {
+                            host.device.CreateCommittedResource(
+                                &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                                D3D12_HEAP_FLAG_NONE,
+                                &desc,
+                                D3D12_RESOURCE_STATE_COMMON,
+                                None,
+                                &mut b,
+                            )
+                        };
+                        r.ok().and(b)
+                    })
+                    .collect();
+                let took = (used() - before) / 256;
+                println!(
+                    "buffer of {size} flags {flags:#x}: says {} on {}; committed {} of 256 made, {took} bytes each",
+                    info.SizeInBytes,
+                    info.Alignment,
+                    made.iter().flatten().count(),
+                );
+            }
+        }
+        println!("{:?}", host.log_messages());
+    }
+
+    /// What a texture of the card's memory takes there, committed and placed, against what the
+    /// device says it needs (LarpCity #3285 measured three times that for committed targets).
+    #[test]
+    #[ignore = "requires D3D12 hardware; prints a table"]
+    fn d3d12_what_committed_and_placed_textures_take() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT, DXGI_SAMPLE_DESC};
+        const MANY: usize = 8;
+        let host = crate::host::host().expect("D3D12 device");
+        let device = host.device10().expect("ID3D12Device10");
+        let used = || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            host.video_memory().expect("video memory")[1] as i64
+        };
+        let (rt, uav, depth) =
+            (D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL);
+        let kinds: [(&str, i32, D3D12_RESOURCE_FLAGS, &[i32]); 16] = [
+            ("rgba8 rt", 28, rt, &[]),
+            ("rgba8 rt cast", 28, rt, &[28, 29]),
+            ("rgba8 rt+uav", 28, rt | uav, &[]),
+            ("rgba8 rt+uav cast", 28, rt | uav, &[28, 29, 42]),
+            ("rgba8 uav", 28, uav, &[]),
+            ("rgb10a2 rt", 24, rt, &[]),
+            ("r11g11b10 rt", 26, rt, &[]),
+            ("r11g11b10 rt+uav", 26, rt | uav, &[]),
+            ("rgba16f rt", 10, rt, &[]),
+            ("rgba16f rt+uav", 10, rt | uav, &[]),
+            ("rgba16f uav", 10, uav, &[]),
+            ("r32f rt", 41, rt, &[]),
+            ("r16f rt+uav", 54, rt | uav, &[]),
+            ("r8 rt", 61, rt, &[]),
+            ("d32 depth", 40, depth, &[]),
+            ("d32s8 depth", 20, depth, &[]),
+        ];
+        for (width, height) in [(1920u64, 1080u32), (640, 360), (2048, 2048)] {
+            for (name, format, flags, casts) in kinds {
+                let desc = D3D12_RESOURCE_DESC1 {
+                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                    Width: width,
+                    Height: height,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    Format: DXGI_FORMAT(format),
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Flags: flags,
+                    ..Default::default()
+                };
+                // SAFETY: the fields before the feedback region are the plain description's.
+                let plain = unsafe { std::ptr::from_ref(&desc).cast::<D3D12_RESOURCE_DESC>().read() };
+                let info = unsafe { host.device.GetResourceAllocationInfo(0, &[plain]) };
+                let casts: Vec<DXGI_FORMAT> = casts.iter().map(|&f| DXGI_FORMAT(f)).collect();
+                let casts = (!casts.is_empty()).then_some(casts.as_slice());
+                let committed = |zeroed: bool| {
+                    let before = used();
+                    let made: Vec<ID3D12Resource> = (0..MANY)
+                        .map(|_| {
+                            let mut t = None;
+                            unsafe {
+                                device
+                                    .CreateCommittedResource3(
+                                        &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                                        if zeroed { D3D12_HEAP_FLAG_NONE } else { D3D12_HEAP_FLAG_CREATE_NOT_ZEROED },
+                                        &desc,
+                                        D3D12_BARRIER_LAYOUT_COMMON,
+                                        None,
+                                        None::<&ID3D12ProtectedResourceSession>,
+                                        casts,
+                                        &mut t,
+                                    )
+                                    .expect("committed")
+                            };
+                            t.expect("committed")
+                        })
+                        .collect();
+                    let took = used() - before;
+                    drop(made);
+                    used();
+                    took / MANY as i64
+                };
+                let (zeroed, not_zeroed) = (committed(true), committed(false));
+                let before = used();
+                let heap: ID3D12Heap = {
+                    let mut heap = None;
+                    let d = D3D12_HEAP_DESC {
+                        SizeInBytes: info.SizeInBytes.next_multiple_of(info.Alignment) * MANY as u64,
+                        Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                        Alignment: info.Alignment,
+                        Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES,
+                    };
+                    let d = if flags.0 & (rt | depth).0 == 0 { D3D12_HEAP_DESC { Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_NON_RT_DS_TEXTURES, ..d } } else { d };
+                    unsafe { host.device.CreateHeap(&d, &mut heap) }.expect("heap");
+                    heap.expect("heap")
+                };
+                let placed: Vec<ID3D12Resource> = (0..MANY as u64)
+                    .map(|i| {
+                        let mut t = None;
+                        let at = i * info.SizeInBytes.next_multiple_of(info.Alignment);
+                        unsafe { device.CreatePlacedResource2(&heap, at, &desc, D3D12_BARRIER_LAYOUT_COMMON, None, casts, &mut t) }.expect("placed");
+                        t.expect("placed")
+                    })
+                    .collect();
+                let took = (used() - before) / MANY as i64;
+                drop((placed, heap));
+                used();
+                println!(
+                    "{width}x{height} {name:<18} says {:>6} KB (align {:>4} KB): committed {:>6} KB, not zeroed {:>6} KB, placed {:>6} KB",
+                    info.SizeInBytes >> 10,
+                    info.Alignment >> 10,
+                    zeroed >> 10,
+                    not_zeroed >> 10,
+                    took >> 10
+                );
+            }
+        }
     }
 }

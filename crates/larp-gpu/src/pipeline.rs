@@ -67,10 +67,14 @@ pub(crate) struct Shader {
     container: Vec<u8>,
     translated: OnceLock<Option<Translated>>,
     /// Pure translation without `shader_replace`, made only if D3D12 refuses a
-    /// pipeline that used a shader replacement (490597c safeguard).
+    /// pipeline that used a shader replacement (490597c safeguard), or if a
+    /// pipeline's root signature has no room for the program's root constant
+    /// buffers: without those (`larp_shader::emit::translate_plain`).
     unreplaced: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
+    /// The same without root constant buffers, as `unreplaced`.
+    quad_plain: OnceLock<Option<Translated>>,
 }
 
 impl std::fmt::Debug for Shader {
@@ -109,7 +113,7 @@ pub(super) fn rest_code() {
     let began = std::time::Instant::now();
     code::rest();
     for shader in &shaders {
-        for t in [&shader.translated, &shader.quad, &shader.unreplaced] {
+        for t in [&shader.translated, &shader.quad, &shader.unreplaced, &shader.quad_plain] {
             if let Some(Some(t)) = t.get() {
                 t.code.offer();
             }
@@ -142,6 +146,7 @@ fn shader_hashed(stage: &'static str, bytes: &[u8], full: blake3::Hash) -> Arc<S
                 translated: OnceLock::new(),
                 unreplaced: OnceLock::new(),
                 quad: OnceLock::new(),
+                quad_plain: OnceLock::new(),
             })
         })
         .clone()
@@ -168,6 +173,9 @@ pub(crate) struct Translated {
     pub(crate) threads: Option<[u32; 3]>,
     /// Its code is a replacement's (`crate::shader_replace`), not the translation's.
     pub(crate) replaced: bool,
+    /// It was made without root constant buffers for its table words and
+    /// constants (`larp_shader::emit::translate_plain`).
+    plain: bool,
 }
 
 impl Translated {
@@ -180,21 +188,28 @@ impl Translated {
 }
 
 impl Shader {
-    /// The host code of the translation, of its quad mask variant or of the
-    /// one without a replacement, there until the answer is dropped. None
-    /// where there is no such translation.
+    /// The translation a stage runs: the program's, with `fallback` the one
+    /// without a replacement and without root constant buffers, with `quad`
+    /// its quad mask variant's.
+    pub(crate) fn form(&self, quad: bool, fallback: bool) -> Option<&Translated> {
+        match (quad, fallback) {
+            (true, false) => self.quad_translated(),
+            (true, true) => self.quad_plain_translated(),
+            (false, true) => self.unreplaced_translated(),
+            (false, false) => self.translated(),
+        }
+    }
+
+    /// The host code of a translation ([`Self::form`]), there until the
+    /// answer is dropped. None where there is no such translation.
     pub(crate) fn code(&self, quad: bool, fallback: bool) -> Option<code::Held<'_>> {
-        let t = match (quad, fallback) {
-            (true, _) => self.quad_translated(),
-            (_, true) => self.unreplaced_translated(),
-            _ => self.translated(),
-        }?;
+        let t = self.form(quad, fallback)?;
         // As the translation was made, from the same container.
         let again = || {
             let host = if quad {
-                crate::shader_cache::host_shader_quad_masked(&crate::postfx::given(&self.container))
+                crate::shader_cache::host_shader_quad_masked(&crate::postfx::given(&self.container), t.plain)
             } else {
-                crate::shader_cache::host_shader(&crate::postfx::given(&self.container))
+                crate::shader_cache::host_shader(&crate::postfx::given(&self.container), t.plain)
             };
             host.map(|h| h.dxil)
         };
@@ -219,7 +234,11 @@ impl Shader {
             &self.translated,
             || {
                 let zone = larp_tracy::zone!("shader translation", "{} {}", self.stage, self.hash);
-                let mut done = translate(&self.container, false);
+                // (a replacement takes the interface of the translation without root constant
+                // buffers: it reads table words and constants raw)
+                let replaced = crate::shader_replace::listed(&self.hash, self.stage)
+                    && !crate::postfx::stripped(&self.container);
+                let mut done = translate(&self.container, false, replaced);
                 drop(zone);
                 // A program that does not translate, with a replacement whose interface is made
                 // from the console layout (`shader_replace::without_translation`).
@@ -332,16 +351,18 @@ impl Shader {
         )
     }
 
-    /// Pure translation of the console container without `shader_replace`,
-    /// used only as a fallback if D3D12 refuses a pipeline built with a
-    /// replaced shader (e.g. an incompatible/stale replacement pack).
+    /// Pure translation of the console container without `shader_replace` and
+    /// without root constant buffers for table words and constants, used only
+    /// as a fallback if D3D12 refuses a pipeline built with a replaced shader
+    /// (e.g. an incompatible/stale replacement pack), or if a pipeline's root
+    /// signature has no room for those buffers.
     pub(crate) fn unreplaced_translated(&self) -> Option<&Translated> {
         timed(&self.unreplaced, || {
             if self.container.is_empty() {
                 return None;
             }
             let zone = larp_tracy::zone!("shader translation (unreplaced fallback)", "{} {}", self.stage, self.hash);
-            let done = translate(&self.container, false);
+            let done = translate(&self.container, false, true);
             drop(zone);
             match done {
                 Ok(t) => Some(t),
@@ -374,7 +395,7 @@ impl Shader {
                     return None;
                 }
                 let zone = larp_tracy::zone!("shader translation (quad mask variant)", "{}", self.hash);
-                let done = translate(&self.container, true);
+                let done = translate(&self.container, true, false);
                 drop(zone);
                 match done {
                     Ok(t) => {
@@ -401,6 +422,22 @@ impl Shader {
                 }
             },
         )
+    }
+
+    /// [`Self::quad_translated`] without root constant buffers for table words
+    /// and constants, for a pipeline whose root signature has no room for them.
+    fn quad_plain_translated(&self) -> Option<&Translated> {
+        timed(&self.quad_plain, || {
+            if self.stage != "pixel" || self.container.is_empty() {
+                return None;
+            }
+            let _zone = larp_tracy::zone!("shader translation (quad mask variant, plain)", "{}", self.hash);
+            translate(&self.container, true, true)
+                .inspect_err(|e| {
+                    tracing::warn!(hash = %self.hash, error = %e, "quad mask variant: does not translate without root constant buffers");
+                })
+                .ok()
+        })
     }
 }
 
@@ -473,6 +510,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         stores_images: false,
         threads: None,
         replaced: false,
+        plain: false,
     }));
     Some(Arc::new(Shader {
         stage: "pixel",
@@ -484,6 +522,7 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         translated,
         unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
+        quad_plain: OnceLock::new(),
     }))
 }
 
@@ -501,8 +540,9 @@ fn untranslated(container: &[u8], hash: &str, stage: &str) -> Option<Translated>
 }
 
 /// The translation of `container`, or with `quad_masked` its quad mask variant
-/// (`larp_shader::emit::translate_quad_masked`).
-fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> {
+/// (`larp_shader::emit::translate_quad_masked`); with `plain` without root
+/// constant buffers (`larp_shader::emit::translate_plain`).
+fn translate(container: &[u8], quad_masked: bool, plain: bool) -> Result<Translated, String> {
     use larp_shader::{Container, FourCC};
     // The translation depends on it (a view index past a capped heap).
     crate::descriptor::host::probe_view_limit();
@@ -512,11 +552,11 @@ fn translate(container: &[u8], quad_masked: bool) -> Result<Translated, String> 
         None => Vec::new(),
     };
     let host = if quad_masked {
-        crate::shader_cache::host_shader_quad_masked(&crate::postfx::given(container))?
+        crate::shader_cache::host_shader_quad_masked(&crate::postfx::given(container), plain)?
     } else {
-        crate::shader_cache::host_shader(&crate::postfx::given(container))?
+        crate::shader_cache::host_shader(&crate::postfx::given(container), plain)?
     };
-    Ok(native_half(host, programs))
+    Ok(Translated { plain, ..native_half(host, programs) })
 }
 
 /// [`Translated`] of `host` and the console programs of its container.
@@ -540,7 +580,7 @@ fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::N
         .map(|p| p.used)
         .unwrap_or_default();
     let code = code::Code::Own(Vec::new());
-    Translated { host, code, used, stores, stores_by_address, stores_images, threads, replaced: false }
+    Translated { host, code, used, stores, stores_by_address, stores_images, threads, replaced: false, plain: false }
 }
 
 /// The console's ray-tracing structure builder (`XboxBvhBuilder.dll`; its programs are the

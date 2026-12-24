@@ -436,12 +436,14 @@ pub(crate) fn creation_failed() {
 }
 
 // The dispatch reset arrives after this frame's bindings. Keep them on
-// a camera cut, but discard every address before a target rebuild.
+// a camera cut (stamped with it or one behind: `gbuffer::kept_over_a_cut`),
+// but discard every address before a target rebuild. The camera's view is
+// a value, not a place: only the cut's own is kept.
 pub(crate) fn reset_guides(keep_frame: Option<u64>) {
     gbuffer::reset(keep_frame);
-    let _ = HIT.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(_, frame)| Some(*frame) != keep_frame);
+    let _ = HIT.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(_, frame)| !gbuffer::kept_over_a_cut(*frame, keep_frame));
     let _ = VIEW.lock().unwrap_or_else(|e| e.into_inner()).take_if(|(_, frame)| Some(*frame) != keep_frame);
-    water::forget(|frame| Some(frame) != keep_frame);
+    water::forget(|frame| !gbuffer::kept_over_a_cut(frame, keep_frame));
 }
 
 pub(crate) fn release_guides() {

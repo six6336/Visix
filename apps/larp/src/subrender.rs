@@ -592,9 +592,19 @@ static ACTIVE_DYN_HOISTED: std::sync::atomic::AtomicU32 = std::sync::atomic::Ato
 /// LOCAL FIX: how many phases the wave-start reorder placed ahead of the FIFO
 /// head; the wave's first pops take exactly those.
 static WAVE_STATIC_HOISTED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// The recording threads the title runs: its own five, or what [`recording_threads`] gave it.
+static RECORDERS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(BUILT as u32);
+
+fn recorders() -> u32 {
+    RECORDERS.load(Ordering::Acquire)
+}
+
 /// LOCAL FIX: at most this many phases may run out of FIFO order at once, so at
-/// least 2 of the 8 recording threads always drain the FIFO head.
-const MAX_OUT_OF_ORDER: u32 = 6;
+/// least 2 of the recording threads always drain the FIFO head: 6 of eight, 3 of
+/// the title's own five (six there put all five out of order, and the title hung).
+fn max_out_of_order() -> u32 {
+    recorders().saturating_sub(2)
+}
 static DYN_HOIST_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static DYN_UNREADY_SKIP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -780,7 +790,7 @@ extern "system" fn lpt_lock_and_wake(mutex: usize) -> usize {
                         "cap5" => (true, 5, "cap5"),
                         "cap7" => (true, 7, "cap7"),
                         "ready" => (true, 128, "ready"),
-                        _ => (true, 6, "cap6"),
+                        _ => (true, max_out_of_order() as usize, "cap6"),
                     }
                 });
                 let mut dep_total = 0u32;
@@ -1098,12 +1108,12 @@ extern "system" fn lpt_worker_lock_and_pick(mutex: usize) -> usize {
             return res;
         }
         // Preserve the initial 8-worker wave dispatch ([top-6 ready] + [2 FIFO head]).
-        if pop_idx < 8 {
+        if pop_idx < recorders() {
             return res;
         }
         // Always reserve >= 2 workers to drain FIFO head in strict FIFO order; the
         // count now includes the wave-start hoists still running (LOCAL FIX).
-        if ACTIVE_DYN_HOISTED.load(Ordering::Acquire) >= MAX_OUT_OF_ORDER {
+        if ACTIVE_DYN_HOISTED.load(Ordering::Acquire) >= max_out_of_order() {
             return res;
         }
 
@@ -3206,6 +3216,7 @@ pub fn recording_threads(blake3_hex: &str, base: usize) {
 
     match place(s, base, tls, threads) {
         Ok(replayed) => {
+            RECORDERS.store(threads as u32, Ordering::Release);
             install_lpt_scheduler(s, base);
             tracing::info!(
                 "recording threads: {threads} (index bytes {added:?} for the added ones), {replayed} setters reach each; async compute off"

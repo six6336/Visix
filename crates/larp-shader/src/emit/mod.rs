@@ -29,6 +29,11 @@
 //!     [`CONSTANTS_IN_HEAP`]) or at the start of a raw view the host made
 //!     for them, and the scalar loads of the console code read raw bytes
 //!     there.
+//!   - Where the code fixes the place, the same words and constants come
+//!     from root constant buffers: a table's list as `b<i>` in
+//!     [`FLAT_TABLE_SPACE`], `i` the title's root parameter index
+//!     ([`HostShader::flat_tables`]), and a table's constant view as
+//!     `b<n>` in [`PROMO_CBV_SPACE`] ([`HostShader::promo_cbvs`]).
 //!   - A sampler descriptor through a table, and any descriptor through the
 //!     heap itself (root types `ResourceHeap`, `SamplerHeap`: an index the
 //!     program computes), is at the index the console address gives: the
@@ -136,6 +141,9 @@ pub use lower::{
     set_host_nvidia,
 };
 pub use rect::rect_list_gs;
+pub use shader::{
+    FLAT_TABLE_SPACE, PROMO_CBV_MAX_BYTES, PROMO_CBV_SPACE, PromoCbv, USER_PROMO_DELTAS, flat_table_size, promo_cbv_size,
+};
 pub use shader::{
     BYTES_IN_HEAP, CONSTANTS_IN_HEAP, CONSTANTS_REACH, MEMORY_FAULTS, MEMORY_PAGES, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SHIFT_STRUCTURE, SLOT_SHIFTS, SLOT_STRIDES,
     SLOT_STRIDES_COUNT, SLOT_TABLES, USER_DATA_SPACE, USER_GROUP_BASE, USER_MEMORY_BASE, USER_QUAD_MASK, USER_ZERO,
@@ -341,6 +349,31 @@ pub(crate) fn bounded_loops_enabled() -> bool {
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// For tests on this thread: [`mesh_fold_enabled`], whatever the host and the environment.
+    pub(crate) static TEST_MESH_FOLD: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// (After larp-more-better, GPL-3.0-or-later.) Whether a mesh program of 64, 96 or 128 threads
+/// that never meet runs as one wave of 32 lanes, its body once for each 32 threads
+/// (`bitcode::mesh_fold`). `LARP_MESH_FOLD`: unset, on an NVIDIA host; `0`, never; `1`, on
+/// every host whose waves are of 32 lanes. Part of the shader cache's key
+/// ([`crate::SWITCHES`]).
+pub(crate) fn mesh_fold_enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_MESH_FOLD.get() {
+        return on;
+    }
+    static ASKED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let asked = ASKED.get_or_init(|| match std::env::var("LARP_MESH_FOLD").ok().as_deref().map(str::trim) {
+        Some("0" | "off" | "false" | "no") => Some(false),
+        Some("1" | "on" | "true" | "yes") => Some(true),
+        _ => None,
+    });
+    asked.unwrap_or_else(lower::host_nvidia)
+}
+
 pub fn shader_opt() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| parse_shader_opt(std::env::var("LARP_SHADER_OPT").ok().as_deref()))
@@ -369,6 +402,67 @@ pub(crate) fn shader_d2() -> bool {
             Some("0" | "false" | "off" | "no")
         )
     })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's answers for its thread only: [`table_cbv`], [`promo_cbv`], [`promo_pixel_cap`].
+    pub(crate) static TEST_CBV: std::cell::Cell<Option<(bool, bool, usize)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the words of a view table are read from its list as a root constant buffer
+/// ([`FLAT_TABLE_SPACE`]) where the code fixes their place (`LARP_TABLE_CBV`, default ON; `0`
+/// disables).
+pub fn table_cbv() -> bool {
+    #[cfg(test)]
+    if let Some(set) = TEST_CBV.get() {
+        return set.0;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_TABLE_CBV").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
+
+/// Whether the constant views a program reads most are read as root constant buffers
+/// ([`PROMO_CBV_SPACE`]; `LARP_PROMO_CBV`, default ON; `0` disables).
+pub fn promo_cbv() -> bool {
+    #[cfg(test)]
+    if let Some(set) = TEST_CBV.get() {
+        return set.1;
+    }
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LARP_PROMO_CBV").ok().as_deref().map(str::trim),
+            Some("0" | "false" | "off" | "no")
+        )
+    })
+}
+
+/// Most constant views a pixel program reads as root constant buffers: 4 on an NVIDIA card under
+/// Windows' own D3D12, none elsewhere.
+pub fn promo_pixel_cap() -> usize {
+    #[cfg(test)]
+    if let Some(set) = TEST_CBV.get() {
+        return set.2;
+    }
+    if by_hash::host_nvidia_windows() { 4 } else { 0 }
+}
+
+/// [`translate`] without root constant buffers for table words and constants
+/// ([`HostShader::flat_tables`], [`HostShader::promo_cbvs`]): for a pipeline whose root signature
+/// has no room for them, and the interface a replacement made for the raw reads takes.
+pub fn translate_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
+    lower::with_plain(|| translate(container))
+}
+
+/// [`translate_quad_masked`] likewise.
+pub fn translate_quad_masked_plain(container: &[u8]) -> Result<HostShader, ShaderError> {
+    lower::with_plain(|| translate_quad_masked(container))
 }
 
 /// `LARP_SHADER_OPT`'s value; every pass when it is unset or
@@ -421,6 +515,13 @@ pub struct HostShader {
     /// Root CBVs the shader reads: root parameter indices, each bound as
     /// `b<index>` in [`ROOT_CBV_SPACE`].
     pub root_cbvs: Vec<u8>,
+    /// View tables whose list the shader reads as a constant buffer: root parameter indices, in
+    /// order, each bound as `b<index>` in [`FLAT_TABLE_SPACE`] at the list's first word, with how
+    /// many of its words the shader may read.
+    pub flat_tables: Vec<(u8, u32)>,
+    /// Constant views of tables bound as root constant buffers ([`PROMO_CBV_SPACE`]), by
+    /// register.
+    pub promo_cbvs: Vec<PromoCbv>,
     /// Root SRVs (raw buffers) the shader reads: `t<index>` in
     /// [`ROOT_CBV_SPACE`].
     pub root_srvs: Vec<u8>,
@@ -558,6 +659,8 @@ pub fn quad_mask_ps(first: &[u8]) -> Result<HostShader, ShaderError> {
         samplers: Vec::new(),
         static_samplers: Vec::new(),
         root_cbvs: Vec::new(),
+        flat_tables: Vec::new(),
+        promo_cbvs: Vec::new(),
         root_srvs: Vec::new(),
         root_uavs: Vec::new(),
         root_indexed_views: Vec::new(),
@@ -1344,6 +1447,8 @@ fn emit_program(
             .collect(),
         samplers: l.samplers,
         root_cbvs: l.root_cbvs,
+        flat_tables: l.flat_tables,
+        promo_cbvs: l.promo_cbvs,
         root_srvs: l.root_srvs,
         root_uavs: l.root_uavs,
         root_indexed_views: res.root_indexed_views.clone(),

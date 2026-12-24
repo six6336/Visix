@@ -53,7 +53,8 @@ what came from where.
 - **Beer 0.13.2** (GPL-3.0-or-later): the shapes by which the programs of depth of field, the vignette and heat haze are
   found and left out (the F10 screen effect options); mesh pipelines made in play drawn with once on their worker
   (`crates/larp-gpu/src/pipeline/make/meshwarm.rs`), anisotropic texture filtering (`crates/larp-gpu/src/aniso.rs`) and the
-  swap chain presenting from a queue of its own (`LARP_PRESENT_QUEUE`).
+  swap chain presenting from a queue of its own (`LARP_PRESENT_QUEUE`), the mouse on the right stick's key caps
+  (`crates/larp-game/src/prompts.rs`) and the vehicle keys giving way while D-pad Down is held.
 - **larpcity/larp** (GPL-3.0): the dark screen edges switch, which leaves the title's vignette at rest while it builds its
   screen effect values (`crates/larp-hle/src/screenfx.rs`).
 - **Legend[FAC] (FiXaFAiL)** (https://github.com/fixafail/Legend, GPL-3.0): uploads that leave out the pages the card has
@@ -170,3 +171,33 @@ The notes below are that contribution's own, kept as written.
 
 - `LARP_GI_ULTRA_LIGHT_PROBE_FIX` (`crates/larp-shader/src/emit/by_hash/gi_ultra_light_probes.rs`), the mirror's flags beside its
   weights (`apps/larp/src/subrender.rs`; the weights are Vodka's 7fc1ea0) and the launcher's saves, advice and defaults are ours.
+
+## A card that is always busy, and memory (23 December 2026)
+
+- The wait before a game tick that keeps the card's next frame ready (`crates/larp-gpu/src/leadpace.rs`), the comparison of two
+  ways by turns in one run (`LARP_AB`, `crates/larp-gpu/src/abab.rs`), the target memory of ray tracing in heaps of its own
+  (`crates/larp-gpu/src/pieces.rs`) and the copies of objects no longer drawn given back (`LARP_COPIES_EVICT`) are ours.
+- `LARP_POOL_CLEARABLE`: pool textures the card can clear at once, after larp-more-better's promoted clears (LARPing Man Bad
+  0.8.1, GPL-3.0-or-later).
+- The title's own five recording threads and with them its asynchronous compute (`LARP_SUBRENDER_WORKERS=5`): CNF Inevitable
+  1.0.9 (GPL-3.0-or-later). Off here: measured slower on a card this size.
+- `LARP_FMA_SPLIT` for the tiled shadow programs alone is ours.
+- The copies of small title buffers made no larger than they are (`LARP_TIGHT_COPIES`, `crates/larp-gpu/src/shadow.rs`), from
+  what a buffer was measured to take on the card, are ours.
+- The title's small streaming categories keep their own budget when the pool is lowered (`category_budget`,
+  `crates/larp-gpu/src/pager.rs`): **larp-dilih** #3895 by Akspro2006 (GPL-3.0-or-later).
+- Level sets answered from a finer texture on the card (`LARP_KEPT_FINER`), the kept textures' ceiling that follows the card's
+  room (`LARP_KEPT_ROOM`) and the parking ring's thread and give-back (`crates/larp-gpu/src/mips/ram.rs`) are ours.
+
+## Root constant buffers for tables and constants (23 December 2026)
+
+- `LARP_TABLE_CBV` and `LARP_PROMO_CBV` (`crates/larp-shader/src/emit/lower/cbv.rs`, `crates/larp-gpu/src/draw.rs`):
+  **larp-more-better** 0.8.1 (GPL-3.0-or-later), its flat table and promoted constant buffer reads, with its budgets and the two
+  programs it leaves out. How the host binds them (the lists on 256 bytes, copies with zeros after a view that ends early, the
+  translation without them where a root signature has no room) is this source's own.
+
+## Mesh programs in one wave (23 December 2026)
+
+- `LARP_MESH_FOLD` (`crates/larp-shader/src/emit/bitcode/mesh_fold.rs`): **larp-more-better** (LARPing Man Bad 0.8.1,
+  GPL-3.0-or-later), its mesh thread group fold with the passes counted from the meshlet and the shared reads made once. The
+  check of the folded module, with the program kept as it was where it fails, and the test on a device are ours.

@@ -185,13 +185,20 @@ fn sub(pool: usize, place: usize, bytes: u64) {
     BYTES[pool][place].fetch_sub(bytes, Ordering::Relaxed);
 }
 
+/// What a committed buffer of `width` bytes takes: whole 64 KiB where its width is on 4 KiB, else
+/// the 4 KiB pages it lies on (measured on Windows' runtime 616 and driver 621.47,
+/// `d3d12_how_tight_buffers_lie`).
+pub(crate) fn buffer_bytes(width: u64) -> u64 {
+    if width.is_multiple_of(4 << 10) { width.next_multiple_of(64 << 10) } else { width.next_multiple_of(4 << 10) }
+}
+
 /// `resource`, made committed in a heap of `heap`'s properties, is counted
 /// into `pool` until the host destroys it.
 pub(crate) fn committed(pool: Pool, heap: &D3D12_HEAP_PROPERTIES, resource: &ID3D12Resource) {
     // SAFETY: a plain query of a live resource.
     let desc = unsafe { resource.GetDesc() };
     let bytes = if desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER {
-        desc.Width.next_multiple_of(64 << 10)
+        buffer_bytes(desc.Width)
     } else {
         let Some(host) = crate::host::host() else { return };
         // SAFETY: a plain query on a live device.
@@ -496,10 +503,13 @@ fn line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
 /// Streamed geometry: what its pieces take, what its buffers hold for them, and its own heaps.
 fn geometry_line() -> String {
     let (heaps, free) = crate::heaps::geometry_heaps_held();
+    let [mapped, unmapped] = crate::sparse::geometry_moved();
     format!(
-        "; streamed geometry: {} MB in live pieces, {} MB held in chunks; {heaps} heaps of its own, {} MB free in them",
+        "; streamed geometry: {} MB in live pieces, {} MB held in chunks, {mapped} chunks mapped and {unmapped} unmapped since the \
+         start; {heaps} heaps of its own, {} MB free in them{}",
         crate::pieces::live_bytes() >> 20,
         crate::sparse::geometry_held() >> 20,
-        free >> 20
+        free >> 20,
+        crate::sparse::twins_line() + &crate::heaps::census()
     )
 }

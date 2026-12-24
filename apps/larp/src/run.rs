@@ -166,6 +166,7 @@ pub fn run(
                 larp_game::prompts::use_bound_keys(
                     larp_hle::modules::gameinput::mouse::bound_keys(),
                 );
+                larp_game::prompts::use_printed_signs(larp_hle::modules::gameinput::printed_signs());
             }
             
             if let Some(b) = build {

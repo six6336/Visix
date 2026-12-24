@@ -267,6 +267,13 @@ fn pick_heap_variant(file: &File) -> Option<&File> {
     Some(file)
 }
 
+/// Whether the folder has a file for program `hash` of `stage` that a run uses. Such a program
+/// is translated without root constant buffers for its table words and constants
+/// (`larp_shader::emit::translate_plain`): the replacement reads both raw, by that interface.
+pub fn listed(hash: &str, stage: &str) -> bool {
+    !skipped_by_env(hash) && entry(hash, stage).is_some()
+}
+
 /// The usable file for program `hash` of `stage`.
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     entry(hash, stage).and_then(pick_heap_variant)
@@ -1204,6 +1211,8 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         samplers: Vec::new(),
         static_samplers: Vec::new(),
         root_cbvs: Vec::new(),
+        flat_tables: Vec::new(),
+        promo_cbvs: Vec::new(),
         root_srvs: Vec::new(),
         root_uavs: Vec::new(),
         root_indexed_views: Vec::new(),

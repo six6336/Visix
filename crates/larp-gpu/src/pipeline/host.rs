@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::sync::{Arc, LazyLock, Mutex, RwLock, Weak};
 
-use larp_shader::emit::{ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
+use larp_shader::emit::{FLAT_TABLE_SPACE, PROMO_CBV_SPACE, PromoCbv, ROOT_CBV_SPACE, SAMPLER_SPACE, USER_DATA_SPACE};
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -374,6 +374,13 @@ pub(crate) struct Stage {
     pub(crate) root_srvs: Vec<(u8, u32)>,
     /// Root UAVs: one-view tables.
     pub(crate) root_uavs: Vec<(u8, u32)>,
+    /// Root parameters of the tables' lists it reads as constant buffers
+    /// (`larp_shader::emit::HostShader::flat_tables`): (title root
+    /// parameter, ours).
+    pub(crate) flat_tables: Vec<(u8, u32)>,
+    /// Those of the constant views it reads as root constant buffers
+    /// (`larp_shader::emit::HostShader::promo_cbvs`).
+    pub(crate) promo_cbvs: Vec<(PromoCbv, u32)>,
     /// The program walks structures by the sites table
     /// (`larp_shader::emit::sites::listed`) and binds no host structure
     /// view: what `crate::rt::walks_bound` is told of at each bind.
@@ -385,7 +392,9 @@ pub(crate) struct Stage {
     /// The stage runs its program's quad mask variant (`Shader::quad_translated`).
     pub(crate) quad: bool,
     /// The stage fell back to the unreplaced translation after D3D12 refused
-    /// a pipeline using a shader replacement (`Shader::unreplaced_translated`).
+    /// a pipeline using a shader replacement (`Shader::unreplaced_translated`),
+    /// or to its translation without root constant buffers for table words
+    /// and constants ([`Form::Tight`]).
     pub(crate) fallback: bool,
     /// What a bind reads of the stage's program ([`Plan`]).
     pub(crate) plan: Plan,
@@ -394,8 +403,11 @@ pub(crate) struct Stage {
 /// What a bind of a stage reads of its program alone, laid out once when
 /// the host pipeline is made (`crate::draw`'s `bind` and `table_lists`).
 pub(crate) struct Plan {
-    /// It reads its view tables through lists (`t<SLOT_TABLES>`).
+    /// It reads its view tables through lists, by any of the ways below.
     pub(crate) lists: bool,
+    /// It reads them through the raw view of their chunk (`t<SLOT_TABLES>`):
+    /// with it, all its lists lie in one chunk.
+    pub(crate) list_view: bool,
     /// It reads title memory by address (`t<SLOT_MEMORY>`); it traces a
     /// host structure (a structure view's root SRV).
     pub(crate) memory: bool,
@@ -436,6 +448,13 @@ pub(crate) struct TablePlan {
     /// view's bytes may be named by their place.
     pub(crate) slot_bits: Vec<u64>,
     pub(crate) every_slot: bool,
+    /// The words the shader may read of the list as a constant buffer
+    /// (`larp_shader::emit::HostShader::flat_tables`), which the list then
+    /// has whatever the title's table names; 0 where it reads none so.
+    pub(crate) flat: u32,
+    /// Its constant views the shader reads as root constant buffers
+    /// (`larp_shader::emit::HostShader::promo_cbvs`).
+    pub(crate) promoted: Vec<PromoCbv>,
     /// The constant views in the table the shader reads (`constant_reads`):
     /// dword of the view, end of its reads at fixed offsets, reads at
     /// computed ones. Diagnostics builds.
@@ -467,6 +486,8 @@ impl Plan {
             .filter(|u| u.root == RootType::Table)
             .map(|u| u.slot)
             .chain(table_used.iter().map(|u| u.slot))
+            .chain(host.flat_tables.iter().map(|t| t.0))
+            .chain(host.promo_cbvs.iter().map(|c| c.slot))
             .collect();
         slots.sort_unstable();
         slots.dedup();
@@ -510,6 +531,8 @@ impl Plan {
                         bits
                     },
                     every_slot: host.slot_views.contains(&(slot, larp_shader::emit::EVERY_ENTRY)),
+                    flat: host.flat_tables.iter().find(|t| t.0 == slot).map_or(0, |t| t.1),
+                    promoted: host.promo_cbvs.iter().filter(|c| c.slot == slot).copied().collect(),
                     #[cfg(feature = "diagnostics")]
                     constant_reads: host
                         .constant_reads
@@ -520,8 +543,10 @@ impl Plan {
                 }
             })
             .collect();
+        let list_view = host.root_srvs.contains(&SLOT_TABLES);
         Plan {
-            lists: host.root_srvs.contains(&SLOT_TABLES),
+            lists: list_view || !host.flat_tables.is_empty() || !host.promo_cbvs.is_empty(),
+            list_view,
             memory: host.root_srvs.contains(&SLOT_MEMORY),
             structures: host.root_srvs.iter().any(|&s| sites::is_rtas_slot(s)),
             biased,
@@ -539,14 +564,55 @@ impl Plan {
 
 impl Stage {
     pub(crate) fn translated(&self) -> &Translated {
-        if self.quad {
-            self.shader.quad_translated()
-        } else if self.fallback {
-            self.shader.unreplaced_translated()
-        } else {
-            self.shader.translated()
-        }
-        .expect("host pipelines are made from translated shaders")
+        self.shader
+            .form(self.quad, self.fallback)
+            .expect("host pipelines are made from translated shaders")
+    }
+}
+
+/// Which translations of its stages a host pipeline is made from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    /// Each stage's own.
+    Usual,
+    /// The same, without root constant buffers for table words and
+    /// constants: the root signature has no room for them, or the host
+    /// refused it.
+    Tight,
+    /// The translations with no shader replacement, and without those
+    /// buffers.
+    Unreplaced,
+}
+
+/// Most dwords the parameters of a root signature take (D3D12).
+const ROOT_DWORDS: u32 = 64;
+
+/// The dwords `params` take of a root signature: root constants their
+/// number, a root descriptor two, a table one.
+fn root_dwords(params: &[D3D12_ROOT_PARAMETER1]) -> u32 {
+    params
+        .iter()
+        .map(|p| match p.ParameterType {
+            // SAFETY: the member the type names.
+            D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS => unsafe { p.Anonymous.Constants.Num32BitValues },
+            D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE => 1,
+            _ => 2,
+        })
+        .sum()
+}
+
+/// The root parameter of a constant buffer at register `register` of `space`.
+fn root_cbv(register: u8, space: u32, flags: D3D12_ROOT_DESCRIPTOR_FLAGS, visibility: D3D12_SHADER_VISIBILITY) -> D3D12_ROOT_PARAMETER1 {
+    D3D12_ROOT_PARAMETER1 {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+        Anonymous: D3D12_ROOT_PARAMETER1_0 {
+            Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                ShaderRegister: u32::from(register),
+                RegisterSpace: space,
+                Flags: flags,
+            },
+        },
+        ShaderVisibility: visibility,
     }
 }
 
@@ -669,9 +735,9 @@ impl HostPipeline {
     /// variant of the graphics one (`super::quad_pipeline`).
     pub(crate) fn new(shaders: &[Arc<Shader>], g: Option<&GraphicsState>, quad: bool) -> Option<HostPipeline> {
         let dynamic = g.is_some_and(|g| g.host_raster(true).1.is_some()) && host()?.dynamic_depth_bias;
-        let made = Self::build(shaders, g, quad, dynamic, false);
+        let made = Self::build(shaders, g, quad, dynamic, Form::Usual);
         if dynamic && made.is_none() && !super::blobs::passed_over() {
-            return Self::build(shaders, g, quad, false, false);
+            return Self::build(shaders, g, quad, false, Form::Usual);
         }
         made
     }
@@ -681,7 +747,7 @@ impl HostPipeline {
         g: Option<&GraphicsState>,
         quad: bool,
         dynamic: bool,
-        fallback: bool,
+        form: Form,
     ) -> Option<HostPipeline> {
         let _zone = larp_tracy::zone!("host pipeline", "{shaders:?}");
         // For the report when the host device is removed: what this thread
@@ -728,22 +794,30 @@ impl HostPipeline {
         if mesh.is_some() && !host()?.mesh_shaders() {
             return refuse("the host GPU has no mesh shaders (or no shader model 6.6)", shaders);
         }
-        fn translation(s: &Shader, quad: bool, fallback: bool) -> Option<&Translated> {
-            if quad {
-                s.quad_translated()
-            } else if fallback {
-                s.unreplaced_translated()
-            } else {
-                s.translated()
-            }
-        }
+        let has_buffers = |t: &Translated| !t.host.flat_tables.is_empty() || !t.host.promo_cbvs.is_empty();
+        // Each stage, and whether it runs its translation without replacement
+        // and without root constant buffers for table words and constants.
         let mut can_fallback = false;
-        for &(s, _, quad) in &stages {
-            let t = translation(s, quad, fallback)?;
-            if !fallback && !quad && t.replaced {
-                can_fallback = true;
-            }
+        let mut can_tighten = false;
+        let mut formed = Vec::with_capacity(stages.len());
+        for &(s, visibility, quad) in &stages {
+            let plain = match form {
+                Form::Usual => false,
+                Form::Tight => has_buffers(s.form(quad, false)?),
+                Form::Unreplaced => true,
+            };
+            let t = s.form(quad, plain)?;
+            can_fallback |= form != Form::Unreplaced && !quad && t.replaced;
+            can_tighten |= has_buffers(t);
+            formed.push((s, visibility, quad, plain));
         }
+        let stages = formed;
+        // What is tried when the host refuses the pipeline.
+        let next = if can_tighten {
+            Some((Form::Tight, "with root constant buffers for tables and constants, retrying without them"))
+        } else {
+            can_fallback.then_some((Form::Unreplaced, "with a shader replacement, retrying with the translation"))
+        };
         if compute.is_none() && g.is_none() {
             return refuse("graphics state not kept (plain description)", shaders);
         }
@@ -762,8 +836,8 @@ impl HostPipeline {
             compute.is_none()
                 && stages.len() >= 2
                 && is_shared_sys_srv(slot)
-                && stages.iter().all(|&(s, _, q)| {
-                    translation(s, q, fallback).is_some_and(|tr| tr.host.root_srvs.contains(&slot))
+                && stages.iter().all(|&(s, _, q, plain)| {
+                    s.form(q, plain).is_some_and(|tr| tr.host.root_srvs.contains(&slot))
                 })
         };
         let mut shared_sys_srvs: Vec<(u8, u32)> = Vec::new();
@@ -777,8 +851,8 @@ impl HostPipeline {
         let mut bound = Vec::new();
         // Where the driver keeps the static samplers (`super::samplers`).
         let mut places = Vec::new();
-        for &(shader, visibility, quad) in &stages {
-            let translated = translation(shader, quad, fallback)?;
+        for &(shader, visibility, quad, fallback) in &stages {
+            let translated = shader.form(quad, fallback)?;
             let t = &translated.host;
             let mut stage = Stage {
                 shader: shader.clone(),
@@ -792,9 +866,11 @@ impl HostPipeline {
                 root_cbvs: Vec::new(),
                 root_srvs: Vec::new(),
                 root_uavs: Vec::new(),
+                flat_tables: Vec::new(),
+                promo_cbvs: Vec::new(),
                 walks_listed: !t.root_srvs.iter().any(|&s| larp_shader::emit::sites::is_rtas_slot(s))
                     && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::listed),
-                heap_structures: !fallback
+                heap_structures: form != Form::Unreplaced
                     && (crate::shader_replace::heap_structures(&shader.hash)
                         || t.root_srvs.iter().any(|&s| larp_shader::emit::sites::is_rtas_slot(s))
                             && u64::from_str_radix(&shader.hash, 16).is_ok_and(larp_shader::emit::sites::heap_views)),
@@ -938,6 +1014,24 @@ impl HostPipeline {
                     });
                 }
             }
+            // The lists: written by the CPU before the submission and only
+            // read by the card, as the raw view of their chunk
+            // (`SLOT_TABLES`) says of them too.
+            for &(slot, _) in &t.flat_tables {
+                stage.flat_tables.push((slot, params.len() as u32));
+                params.push(root_cbv(
+                    slot,
+                    FLAT_TABLE_SPACE,
+                    D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,
+                    visibility,
+                ));
+            }
+            // The constants: title memory in the card's copy, refreshed by
+            // copies between draws like the title's root constant views.
+            for &cbv in &t.promo_cbvs {
+                stage.promo_cbvs.push((cbv, params.len() as u32));
+                params.push(root_cbv(cbv.reg, PROMO_CBV_SPACE, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, visibility));
+            }
             places.extend(super::samplers::places(&host.device, &t.static_samplers));
             for (n, s) in t.static_samplers.iter().enumerate() {
                 samplers.push(D3D12_STATIC_SAMPLER_DESC {
@@ -958,16 +1052,26 @@ impl HostPipeline {
             }
             bound.push(stage);
         }
-        let has_pixel = stages.iter().any(|&(_, vis, _)| vis == D3D12_SHADER_VISIBILITY_PIXEL);
+        // (No warning: the stages' budgets are their own, two stages near
+        // them do not fit together.)
+        if can_tighten && root_dwords(&params) > ROOT_DWORDS {
+            tracing::debug!(
+                ?shaders,
+                dwords = root_dwords(&params),
+                "host root signature: no room for root constant buffers for tables and constants, made without them"
+            );
+            return Self::build(shaders, g, quad, dynamic, Form::Tight);
+        }
+        let has_pixel = stages.iter().any(|&(_, vis, ..)| vis == D3D12_SHADER_VISIBILITY_PIXEL);
         let has_inputs = compute.is_none() && mesh.is_none() && g.is_some_and(|g| !g.inputs.is_empty());
         let flags = root_flags(compute.is_some(), mesh.is_some(), has_pixel, has_inputs, host.mesh_shaders());
         let (root, root_blob) = match root_signature(&host.device, &params, &samplers, flags) {
             Ok(root) => root,
-            Err(e) if can_fallback => {
-                tracing::warn!(error = %e, ?shaders, "host root signature: refused with a shader replacement, retrying with the translation");
-                return Self::build(shaders, g, quad, dynamic, true);
-            }
             Err(e) => {
+                if let Some((form, what)) = next {
+                    tracing::warn!(error = %e, ?shaders, "host root signature: refused {what}");
+                    return Self::build(shaders, g, quad, dynamic, form);
+                }
                 tracing::warn!(error = %e, ?shaders, "host root signature: refused");
                 return None;
             }
@@ -982,7 +1086,7 @@ impl HostPipeline {
             std::borrow::Cow::Owned(blob)
         };
         // Held until the pipeline is made: the descriptions point at it.
-        let held = stages.iter().map(|&(s, _, quad)| s.code(quad, fallback)).collect::<Option<Vec<_>>>()?;
+        let held = stages.iter().map(|&(s, _, quad, plain)| s.code(quad, plain)).collect::<Option<Vec<_>>>()?;
         let code = |i: usize| {
             held.get(i).map_or(D3D12_SHADER_BYTECODE::default(), |h| D3D12_SHADER_BYTECODE {
                 pShaderBytecode: h.as_ptr().cast(),
@@ -1012,12 +1116,12 @@ impl HostPipeline {
             let pso = match made {
                 Ok(pso) => pso,
                 Err(_) if super::blobs::passed_over() => return None,
-                Err(e) if can_fallback => {
-                    tracing::warn!(error = %e, ?shaders, "host pipeline: refused with a shader replacement, retrying with the translation");
-                    host.log_messages();
-                    return Self::build(shaders, g, quad, dynamic, true);
-                }
                 Err(e) => {
+                    if let Some((form, what)) = next {
+                        tracing::warn!(error = %e, ?shaders, "host pipeline: refused {what}");
+                        host.log_messages();
+                        return Self::build(shaders, g, quad, dynamic, form);
+                    }
                     tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                     host.log_messages();
                     return None;
@@ -1129,12 +1233,12 @@ impl HostPipeline {
                 Ok(pso) => pso,
                 // Its blob is on disk: not made now (`super::blobs::unless_on_disk`).
                 Err(_) if super::blobs::passed_over() => return None,
-                Err(e) if can_fallback => {
-                    tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused with a shader replacement, retrying with the translation");
-                    host.log_messages();
-                    return Self::build(shaders, Some(g), quad, dynamic, true);
-                }
                 Err(e) => {
+                    if let Some((form, what)) = next {
+                        tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused {what}");
+                        host.log_messages();
+                        return Self::build(shaders, Some(g), quad, dynamic, form);
+                    }
                     tracing::warn!(error = %e, ?shaders, "host mesh pipeline: refused");
                     host.log_messages();
                     return None;
@@ -1270,12 +1374,12 @@ impl HostPipeline {
         }
         let (pso, shared) = match made {
             Ok(pso) => pso,
-            Err(e) if can_fallback => {
-                tracing::warn!(error = %e, ?shaders, "host pipeline: refused with a shader replacement, retrying with the translation");
-                host.log_messages();
-                return Self::build(shaders, Some(g), quad, dynamic, true);
-            }
             Err(e) => {
+                if let Some((form, what)) = next {
+                    tracing::warn!(error = %e, ?shaders, "host pipeline: refused {what}");
+                    host.log_messages();
+                    return Self::build(shaders, Some(g), quad, dynamic, form);
+                }
                 tracing::warn!(error = %e, ?shaders, "host pipeline: refused");
                 host.log_messages();
                 return None;
@@ -1805,6 +1909,72 @@ mod tests {
         assert_ne!(vs_ia & D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT, D3D12_ROOT_SIGNATURE_FLAG_NONE);
         assert_eq!(vs_ia & D3D12_ROOT_SIGNATURE_FLAG_DENY_VERTEX_SHADER_ROOT_ACCESS, D3D12_ROOT_SIGNATURE_FLAG_NONE);
         assert_ne!(vs_ia & D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS, D3D12_ROOT_SIGNATURE_FLAG_NONE);
+    }
+
+    /// The dwords of a root signature as D3D12 counts them, and that it
+    /// takes one of 64 with root constant buffers for tables and constants.
+    /// (That it takes none of more only the device's call says, not the
+    /// serializer: `build` counts them before.)
+    #[test]
+    fn root_signature_with_table_and_constant_buffers_is_counted_in_dwords() {
+        let constants = |n: u32, visibility| D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: USER_DATA_SPACE, Num32BitValues: n },
+            },
+            ShaderVisibility: visibility,
+        };
+        let range = D3D12_DESCRIPTOR_RANGE1 {
+            RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+            NumDescriptors: 1,
+            BaseShaderRegister: u32::from(larp_shader::emit::SLOT_TABLES),
+            RegisterSpace: ROOT_CBV_SPACE,
+            Flags: D3D12_DESCRIPTOR_RANGE_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE,
+            OffsetInDescriptorsFromTableStart: 0,
+        };
+        let table = D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE1 { NumDescriptorRanges: 1, pDescriptorRanges: &range },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+        };
+        let taken = |params: &[D3D12_ROOT_PARAMETER1]| {
+            let desc = D3D12_VERSIONED_ROOT_SIGNATURE_DESC {
+                Version: D3D_ROOT_SIGNATURE_VERSION_1_1,
+                Anonymous: D3D12_VERSIONED_ROOT_SIGNATURE_DESC_0 {
+                    Desc_1_1: D3D12_ROOT_SIGNATURE_DESC1 {
+                        NumParameters: params.len() as u32,
+                        pParameters: params.as_ptr(),
+                        NumStaticSamplers: 0,
+                        pStaticSamplers: std::ptr::null(),
+                        Flags: root_flags(false, false, true, true, true),
+                    },
+                },
+            };
+            let mut blob: Option<ID3DBlob> = None;
+            // SAFETY: live stack description with valid pointers.
+            unsafe { D3D12SerializeVersionedRootSignature(&desc, &mut blob, None) }.is_ok()
+        };
+        let (vs, ps) = (D3D12_SHADER_VISIBILITY_VERTEX, D3D12_SHADER_VISIBILITY_PIXEL);
+        let fixed = D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE;
+        let mut params = vec![constants(12, vs), table, root_cbv(1, FLAT_TABLE_SPACE, fixed, vs), constants(30, ps)];
+        params.push(root_cbv(1, FLAT_TABLE_SPACE, fixed, ps));
+        for reg in 0..8 {
+            params.push(root_cbv(reg, PROMO_CBV_SPACE, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, ps));
+        }
+        assert_eq!(root_dwords(&params), 12 + 1 + 2 + 30 + 2 + 16);
+        assert!(taken(&params), "63 dwords");
+        params[0] = constants(13, vs);
+        assert_eq!(root_dwords(&params), ROOT_DWORDS);
+        assert!(taken(&params), "64 dwords");
+        params[0] = constants(14, vs);
+        assert_eq!(root_dwords(&params), ROOT_DWORDS + 1);
+        // The registers of the two spaces are apart, those of one are not.
+        params[0] = constants(8, vs);
+        assert!(taken(&params));
+        params.push(root_cbv(0, PROMO_CBV_SPACE, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE, ps));
+        assert!(!taken(&params), "register 0 twice");
     }
 
     #[test]

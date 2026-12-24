@@ -10,6 +10,9 @@ thread_local! {
     /// `(sampler, nonuniform)` of each view-heap handle made on this thread
     /// ([`Shader::heap_handle`]), for tests.
     pub(crate) static HEAP_HANDLES: std::cell::RefCell<Vec<(bool, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// What [`Shader::fold_mesh_threads`] said of the last program finished on this thread, for
+    /// tests.
+    pub(crate) static MESH_FOLD: std::cell::Cell<Option<Result<(), &'static str>>> = const { std::cell::Cell::new(None) };
 }
 
 /// Where the shader reads its user data: `b0` in this space.
@@ -102,6 +105,65 @@ pub const SHIFT_STRUCTURE: u32 = 0x80;
 /// alone ([`super::HostShader::slot_views`]): the host then makes no view
 /// of them.
 pub const SLOT_TABLES: u8 = 252;
+
+/// The register space of the tables' lists as constant buffers:
+/// `b<slot>, space3` is the list of the view table of root parameter `slot`
+/// from its first dword on, for the reads whose place in the table is known
+/// at translation ([`super::HostShader::flat_tables`]). NVIDIA cards read
+/// a word at a known place of a constant buffer into a uniform register, far
+/// cheaper than a raw buffer load. Reads at a computed place, and those of a
+/// sampler table, stay with [`SLOT_TABLES`] and the user data.
+///
+/// After larp-more-better's `W11-FLAT-TABLE-ULDC` and, for
+/// [`PROMO_CBV_SPACE`], its `W11-PROMO-CBV-ULDC` (GPL-3.0-or-later). The
+/// budgets are its own.
+pub const FLAT_TABLE_SPACE: u32 = 3;
+
+/// Entries of a list a root constant buffer shows (64 KiB of dwords).
+pub const FLAT_TABLE_MAX_ENTRIES: u32 = 1 << 14;
+
+/// Most lists a compute program reads as root constant buffers.
+pub const MAX_FLAT_TABLES_COMPUTE: usize = 4;
+
+/// Most lists a program of a graphics stage reads as root constant buffers.
+pub const MAX_FLAT_TABLES_GRAPHICS: usize = 3;
+
+/// The register space of the title's constants bound as root constant
+/// buffers: `b<reg>, space2` is the constant view of
+/// [`super::HostShader::promo_cbvs`] with that register, from the 256 bytes
+/// at or below its first byte on. A root constant buffer begins on 256
+/// bytes, a title's on 16: the rows between are in the host's
+/// [`USER_PROMO_DELTAS`] dword, and the shader adds them to its own.
+pub const PROMO_CBV_SPACE: u32 = 2;
+
+/// Most bytes of a constant view a promoted buffer reads: 64 KiB less the 15
+/// rows its first may lie past the root constant buffer's.
+pub const PROMO_CBV_MAX_BYTES: u32 = 65_280;
+
+/// Most constant views a program of `stage` reads as root constant buffers,
+/// but for the pixel stage's own say (`super::promo_pixel_cap`).
+pub const fn stage_max_promo(stage: crate::native::HwStage) -> usize {
+    match stage {
+        crate::native::HwStage::Cs => 8,
+        crate::native::HwStage::Ps => 4,
+        _ => 0,
+    }
+}
+
+/// A constant view of a table read as a root constant buffer
+/// ([`PROMO_CBV_SPACE`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PromoCbv {
+    /// The root parameter of the view table.
+    pub slot: u8,
+    /// The view's entry in that table's list ([`SLOT_TABLES`]).
+    pub entry: u16,
+    /// Its `b<reg>`, and its four bits in [`USER_PROMO_DELTAS`].
+    pub reg: u8,
+    /// Bytes of the view the program may read: every one of its reads ends
+    /// at or before this byte.
+    pub bytes: u32,
+}
 
 /// The bit of a constant view's dword in a table's list ([`SLOT_TABLES`])
 /// that says its constants lie in title memory the card reads in place.
@@ -253,6 +315,28 @@ pub const USER_QUAD_MASK: u32 = 0x109;
 /// (`lower.rs` `user_at`, `user_zero_wanted`), avoiding stale root-constant
 /// reads in mesh-shader pixel programs (#2811).
 pub const USER_ZERO: u32 = 0x10a;
+/// `RootType::Other` code of a user-data dword the host sets: for each
+/// promoted constant view ([`super::PromoCbv`]) the rows of 16 bytes its
+/// first byte lies past the start of its root constant buffer, 0 to 15, in
+/// the four bits from `4 * reg` up.
+pub const USER_PROMO_DELTAS: u32 = 0x10b;
+
+/// The size a list's constant buffer is annotated with until `finish` knows how much of it
+/// the shader reads.
+const fn flat_size_placeholder(slot: u8) -> u32 {
+    u32::MAX - 1 - slot as u32
+}
+
+/// Bytes of the constant buffer that shows `entries` entries of a table's list.
+pub const fn flat_table_size(entries: u32) -> u32 {
+    (entries * 4).next_multiple_of(16)
+}
+
+/// Bytes of the root constant buffer of a promoted view the shader reads `bytes` bytes of:
+/// those, from a first row up to 15 rows in.
+pub const fn promo_cbv_size(bytes: u32) -> u32 {
+    (bytes.div_ceil(16) + 15) * 16
+}
 
 /// `ShaderFlags` bits (metadata) and their `SFI0` feature bits.
 pub(crate) mod flags {
@@ -360,6 +444,12 @@ pub(crate) struct Shader {
     sampler_handles: Vec<(u32, bool, V)>,
     /// Root CBVs read, by root parameter index, with their handles.
     pub root_cbvs: Vec<(u8, V)>,
+    /// Lists of view tables read as constant buffers ([`FLAT_TABLE_SPACE`]): the table's root
+    /// parameter, how many of the list's entries the shader reads of (from its first), and the
+    /// handle.
+    pub flat_tables: Vec<(u8, u32, V)>,
+    /// Promoted constant views ([`PROMO_CBV_SPACE`]) with their handles.
+    pub promo_cbvs: Vec<(PromoCbv, V)>,
     /// Root SRVs (raw buffers) read, likewise.
     pub root_srvs: Vec<(u8, V)>,
     /// Root UAVs (raw buffers) read or written, likewise.
@@ -459,6 +549,8 @@ impl Shader {
             cmp_samplers: 0,
             sampler_handles: Vec::new(),
             root_cbvs: Vec::new(),
+            flat_tables: Vec::new(),
+            promo_cbvs: Vec::new(),
             root_srvs: Vec::new(),
             root_uavs: Vec::new(),
             flags: 0,
@@ -682,6 +774,48 @@ impl Shader {
         h
     }
 
+    /// The handle of the constant buffer `b<reg>` in `space`, of `bytes`
+    /// bytes, made in the entry block.
+    fn sized_cbv_handle(&mut self, space: u32, reg: u8, bytes: u32) -> V {
+        let r = self.m.i32(u32::from(reg));
+        let bind = [r, r, self.m.i32(space), self.m.i8(2)];
+        let bind = self.m.aggregate(self.t.bind, &bind);
+        let f = self.m.bool(false);
+        let block = self.entry;
+        let h = self.op(
+            block,
+            "createHandleFromBinding",
+            Attr::ReadNone,
+            self.t.handle,
+            217,
+            &[bind, r, f],
+        );
+        self.annotate(block, h, 13, bytes)
+    }
+
+    /// The handle of the list of root parameter `slot`'s table as a constant
+    /// buffer ([`FLAT_TABLE_SPACE`]), read up to entry `entry`. Its size is
+    /// known in `finish`, which fixes the placeholder.
+    pub fn flat_table_handle(&mut self, slot: u8, entry: u32) -> V {
+        if let Some(t) = self.flat_tables.iter_mut().find(|t| t.0 == slot) {
+            t.1 = t.1.max(entry + 1);
+            return t.2;
+        }
+        let h = self.sized_cbv_handle(FLAT_TABLE_SPACE, slot, flat_size_placeholder(slot));
+        self.flat_tables.push((slot, entry + 1, h));
+        h
+    }
+
+    /// The handle of the promoted constant view `cbv` ([`PROMO_CBV_SPACE`]).
+    pub fn promo_cbv_handle(&mut self, cbv: PromoCbv) -> V {
+        if let Some(&(_, h)) = self.promo_cbvs.iter().find(|p| p.0.reg == cbv.reg) {
+            return h;
+        }
+        let h = self.sized_cbv_handle(PROMO_CBV_SPACE, cbv.reg, promo_cbv_size(cbv.bytes));
+        self.promo_cbvs.push((cbv, h));
+        h
+    }
+
     /// The handle of the root SRV (a raw buffer) of root parameter `slot`.
     pub fn root_srv_handle(&mut self, slot: u8) -> V {
         if let Some(&(_, h)) = self.root_srvs.iter().find(|r| r.0 == slot) {
@@ -727,7 +861,8 @@ impl Shader {
         );
         // (shape 16: a ray-tracing structure)
         let h = self.annotate(block, h, 16, 0);
-        self.flags |= flags::RAW_BUFFERS | flags::RAYTRACING_TIER_1_1;
+        // (Not a raw buffer: a program with no other view of one must not say it has.)
+        self.flags |= flags::RAYTRACING_TIER_1_1;
         self.root_srvs.push((slot, h));
         h
     }
@@ -946,10 +1081,40 @@ impl Shader {
         self.op(block, "discard", Attr::NoUnwind, self.t.void, 82, &[kill]);
     }
 
+    /// Where [`super::mesh_fold_enabled`] and the host's waves are of 32 lanes: a mesh program
+    /// of 64, 96 or 128 threads that never meet as one wave that runs its body for each 32 of
+    /// them, one after the other ([`super::bitcode`]'s `mesh_fold`), and the reads all of them
+    /// share before the loop. Any other program keeps its threads, and says why.
+    pub(crate) fn fold_mesh_threads(&mut self, passes: u32) -> Result<(), &'static str> {
+        use super::bitcode::opt::{DEAD, FOLD, LOADS};
+        if passes & FOLD == 0 || !super::mesh_fold_enabled() || !super::host_uses_wave32() {
+            return Err("mesh fold: off");
+        }
+        let triangles = self.mesh.is_some_and(|m| m.topology == 2);
+        if !triangles || self.wave_size.is_some_and(|w| w != 32) {
+            return Err("mesh fold: not a mesh program of triangles in waves of 32");
+        }
+        if self.lds_dwords != 0 || self.lds.is_some() {
+            return Err("mesh fold: group memory");
+        }
+        let Some([threads @ (64 | 96 | 128), 1, 1]) = self.threads else {
+            return Err("mesh fold: not 64, 96 or 128 threads");
+        };
+        self.m.fold_mesh_threads(threads / 32)?;
+        self.m.optimise_cleanup(passes & (FOLD | DEAD | LOADS));
+        self.threads = Some([32, 1, 1]);
+        Ok(())
+    }
+
     /// The finished container.
     pub fn finish(mut self) -> Vec<u8> {
         let ud_size = (self.user_data * 4).next_multiple_of(16);
-        self.fix_user_data_size(ud_size);
+        self.fix_cbv_size(u32::MAX, ud_size);
+        self.flat_tables.sort_unstable_by_key(|t| t.0);
+        self.promo_cbvs.sort_unstable_by_key(|p| p.0.reg);
+        for (slot, entries, _) in self.flat_tables.clone() {
+            self.fix_cbv_size(flat_size_placeholder(slot), flat_table_size(entries));
+        }
         // The clean-up, before anything is declared about the code: a
         // feature whose last use it removed must not be declared (the
         // validator compares the flags with what the code uses).
@@ -974,6 +1139,10 @@ impl Shader {
             if ctx.is_compute {
                 self.m.guard_material_work();
             }
+            let folded = self.fold_mesh_threads(passes);
+            #[cfg(test)]
+            MESH_FOLD.set(Some(folded));
+            let _ = folded;
             let used = self.m.usage();
             for (flag, used) in [
                 (flags::ROVS, used.rovs),
@@ -1002,6 +1171,8 @@ impl Shader {
         if self.user_data > 0
             || self.samplers > 0
             || !self.root_cbvs.is_empty()
+            || !self.flat_tables.is_empty()
+            || !self.promo_cbvs.is_empty()
             || !self.root_srvs.is_empty()
             || !self.root_uavs.is_empty()
         {
@@ -1051,6 +1222,34 @@ impl Shader {
                     kind: 2,
                     space: ROOT_CBV_SPACE,
                     register: u32::from(slot),
+                    dxil_kind: 13,
+                });
+            }
+            // (space, register, bytes), each of a type of its own size
+            let sized: Vec<(u32, u32, u32)> = (self.promo_cbvs.iter())
+                .map(|(c, _)| (PROMO_CBV_SPACE, u32::from(c.reg), promo_cbv_size(c.bytes)))
+                .chain((self.flat_tables.iter()).map(|t| (FLAT_TABLE_SPACE, u32::from(t.0), flat_table_size(t.1))))
+                .collect();
+            for (space, register, bytes) in sized {
+                let blob = self.m.array(bytes / 4, self.t.i32);
+                let ty = self.m.named_struct(&format!("Cbv{space}_{register}"), vec![blob]);
+                let p = self.m.ptr(ty);
+                let u = self.m.undef(p);
+                let ops = vec![
+                    Some(i32c(&mut self, cbv_list.len() as u32)),
+                    Some(self.m.md_value(u)),
+                    Some(empty),
+                    Some(i32c(&mut self, space)),
+                    Some(i32c(&mut self, register)),
+                    Some(i32c(&mut self, 1)),
+                    Some(i32c(&mut self, bytes)),
+                    None,
+                ];
+                cbv_list.push(Some(self.m.md_node(ops)));
+                bindings.push(Binding {
+                    kind: 2,
+                    space,
+                    register,
                     dxil_kind: 13,
                 });
             }
@@ -1387,9 +1586,10 @@ impl Shader {
         container::build(&parts)
     }
 
-    /// The user-data buffer's annotation carries its size, known only now.
-    fn fix_user_data_size(&mut self, size: u32) {
-        let old = [self.m.i32(13), self.m.i32(u32::MAX)];
+    /// The annotation of a constant buffer made with the size `placeholder` gets its size,
+    /// known only now (the user-data buffer, the tables' lists).
+    fn fix_cbv_size(&mut self, placeholder: u32, size: u32) {
+        let old = [self.m.i32(13), self.m.i32(placeholder)];
         let old = self.m.aggregate(self.t.props, &old);
         let new = [self.m.i32(13), self.m.i32(size)];
         let new = self.m.aggregate(self.t.props, &new);

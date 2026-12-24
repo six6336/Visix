@@ -50,13 +50,34 @@ use super::Name;
 pub(super) const SLAB: u64 = 64 << 20;
 /// The ring's ceiling with no `LARP_KEPT_RAM_MB`.
 const DEFAULT_MB: u64 = 1024;
-/// The PC's memory left free: no slab is made past it.
-const KEEP_FREE: u64 = 3 << 30;
+/// The PC's memory left free: no slab is made past it ([`keep_free`]). (With 3 GB, a PC of 24 GB
+/// that had 0.8 to 3 GB free with the title running made none in the first eleven minutes of a drive,
+/// and 638,076 dropped textures were read from the disk again.)
+const KEEP_FREE: u64 = 2 << 30;
+/// With less than this of the PC's memory free the newest slab goes back, one a look ([`Ram::breathe`]).
+const GIVE_BACK: u64 = 1 << 30;
 /// A park's place in a slab is on this.
 const ALIGN: u64 = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT as u64;
 /// What a frame parks at most: bytes, and subresource copies.
 pub(super) const PARK_BYTES_A_FRAME: u64 = 32 << 20;
-pub(super) const PARK_COPIES_A_FRAME: usize = 96;
+/// (A texture is about ten: with 96, ten of a frame's forty were parked and the others read again.)
+pub(super) const PARK_COPIES_A_FRAME: usize = 384;
+
+/// `LARP_PARK_COPIES=<n>`: another [`PARK_COPIES_A_FRAME`].
+fn copies_a_frame() -> usize {
+    static N: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+        std::env::var("LARP_PARK_COPIES").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(PARK_COPIES_A_FRAME)
+    });
+    *N
+}
+
+/// `LARP_KEPT_RAM_FREE_MB=<n>`: another [`KEEP_FREE`], in MB.
+fn keep_free() -> u64 {
+    static N: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| {
+        std::env::var("LARP_KEPT_RAM_FREE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(KEEP_FREE, |mb| mb << 20)
+    });
+    *N
+}
 
 /// The ceiling in bytes: `LARP_KEPT_RAM_MB` (`0` parks nothing), else
 /// [`DEFAULT_MB`]; whole slabs.
@@ -108,8 +129,71 @@ pub(super) struct Ram {
     /// Negative result only. A burst of drops shares one failed memory
     /// check under the handles' lock. Always recheck before allocating.
     no_room_frame: Option<u64>,
-    /// A slab could not be made: no more are tried.
-    refused: bool,
+    /// The count of slabs the next one was last ordered at ([`Ram::look_ahead`]).
+    looked_ahead: usize,
+}
+
+/// What [`Ram::make_slab`] came to.
+enum More {
+    Made,
+    /// Being made: parks wait for it.
+    OnItsWay,
+    /// None: go round the ones there are.
+    None,
+}
+
+/// The slab made ahead; whether one is being made; one could not be made: no more are tried.
+static NEXT: std::sync::Mutex<Option<Slab>> = std::sync::Mutex::new(None);
+static MAKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Has [`NEXT`] made, if it is not there or on its way.
+fn slab_ahead() {
+    if NEXT.lock().unwrap_or_else(|e| e.into_inner()).is_some() || MAKING.swap(true, Relaxed) {
+        return;
+    }
+    let made = std::thread::Builder::new().name("larp-park-slab".into()).spawn(|| {
+        match slab_made() {
+            Some(slab) => *NEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(slab),
+            None => {
+                REFUSED.store(true, Relaxed);
+                tracing::warn!("mip kept textures: no buffer in the PC's memory for parked textures; no more are parked");
+            }
+        }
+        MAKING.store(false, Relaxed);
+    });
+    if made.is_err() {
+        REFUSED.store(true, Relaxed);
+    }
+}
+
+fn slab_made() -> Option<Slab> {
+    let host = crate::host::host()?;
+    let desc = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: SLAB,
+        Height: 1,
+        DepthOrArraySize: 1,
+        MipLevels: 1,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        ..Default::default()
+    };
+    let props = D3D12_HEAP_PROPERTIES {
+        Type: D3D12_HEAP_TYPE_CUSTOM,
+        CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
+        MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
+        ..Default::default()
+    };
+    let mut buffer: Option<ID3D12Resource> = None;
+    // SAFETY: plain creation.
+    let made = unsafe {
+        host.device.CreateCommittedResource(&props, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer)
+    };
+    let buffer = made.ok().and(buffer)?;
+    crate::host::name(&buffer, || "parked mip textures".into());
+    crate::made::at("parked mip textures", SLAB);
+    Some(Slab { buffer, turn: 0 })
 }
 
 /// Counts for the window line ([`window`]).
@@ -204,61 +288,65 @@ impl Ram {
             tracing::info!(
                 ceiling_mb = c >> 20,
                 slab_mb = SLAB >> 20,
-                keep_free_mb = KEEP_FREE >> 20,
+                keep_free_mb = keep_free() >> 20,
                 "mip kept textures: dropped ones are parked in the PC's memory up to this (LARP_KEPT_RAM_MB, 0 parks nothing)"
             );
             c
         })
     }
 
-    /// A slab more, if the PC has memory to spare.
-    fn make_slab(&mut self, frame: u64) -> bool {
-        if self.refused || self.no_room_frame == Some(frame) {
-            return false;
+    /// A slab more, if the PC has memory to spare. One is made on a thread of its own ([`slab_made`]):
+    /// 64 MB that the system gives zeroed take the thread that sends the frame's lists 10 ms and more.
+    fn make_slab(&mut self, frame: u64) -> More {
+        if self.no_room_frame == Some(frame) || REFUSED.load(Relaxed) {
+            return More::None;
         }
-        if !pc_has_room() {
+        if let Some(slab) = NEXT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            SLAB_BYTES.fetch_add(SLAB, Relaxed);
+            self.slabs.push(slab);
+            return More::Made;
+        }
+        if !MAKING.load(Relaxed) && !pc_has_room() {
             self.no_room_frame = Some(frame);
-            return false;
+            return More::None;
         }
-        let Some(host) = crate::host::host() else { return false };
-        let desc = D3D12_RESOURCE_DESC {
-            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
-            Width: SLAB,
-            Height: 1,
-            DepthOrArraySize: 1,
-            MipLevels: 1,
-            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-            ..Default::default()
-        };
-        let props = D3D12_HEAP_PROPERTIES {
-            Type: D3D12_HEAP_TYPE_CUSTOM,
-            CPUPageProperty: D3D12_CPU_PAGE_PROPERTY_WRITE_BACK,
-            MemoryPoolPreference: D3D12_MEMORY_POOL_L0,
-            ..Default::default()
-        };
-        let mut buffer: Option<ID3D12Resource> = None;
-        // SAFETY: plain creation.
-        let made = unsafe {
-            host.device.CreateCommittedResource(
-                &props,
-                D3D12_HEAP_FLAG_NONE,
-                &desc,
-                D3D12_RESOURCE_STATE_COMMON,
-                None,
-                &mut buffer,
-            )
-        };
-        let Some(buffer) = made.ok().and(buffer) else {
-            self.refused = true;
-            tracing::warn!("mip kept textures: no buffer in the PC's memory for parked textures; no more are parked");
-            return false;
-        };
-        crate::host::name(&buffer, || "parked mip textures".into());
-        crate::made::at("parked mip textures", SLAB);
-        SLAB_BYTES.fetch_add(SLAB, Relaxed);
-        self.slabs.push(Slab { buffer, turn: 0 });
-        true
+        slab_ahead();
+        More::OnItsWay
+    }
+
+    /// The last slab is half full: the next is made now, for when it is.
+    fn look_ahead(&mut self, frame: u64) {
+        let most = (self.ceiling() / SLAB) as usize;
+        if self.slabs.len() < most
+            && self.at.0 + 1 == self.slabs.len()
+            && self.at.1 > SLAB / 2
+            && self.looked_ahead != self.slabs.len()
+            && self.no_room_frame != Some(frame)
+        {
+            self.looked_ahead = self.slabs.len();
+            if pc_has_room() {
+                slab_ahead();
+            }
+        }
+    }
+
+    /// The PC is short of memory: the newest slab and what is parked in it go. (Ops queued hold the
+    /// buffer, and submissions that name it hold it until they finish.)
+    pub(super) fn breathe(&mut self, free: u64) {
+        if free >= GIVE_BACK || NEXT.lock().unwrap_or_else(|e| e.into_inner()).take().is_some() {
+            return;
+        }
+        let Some(slab) = self.slabs.pop() else { return };
+        let gone = self.slabs.len();
+        let before = self.entries.len();
+        self.entries.retain(|_, e| e.slab != gone);
+        FORGOTTEN.fetch_add((before - self.entries.len()) as u64, Relaxed);
+        if self.at.0 >= gone {
+            // The next park enters the first slab again ([`place`]: past the end of the last).
+            self.at = (gone.saturating_sub(1), SLAB);
+        }
+        SLAB_BYTES.fetch_sub(SLAB, Relaxed);
+        crate::host::retire(slab.buffer);
     }
 
     /// `hosted`, the kept texture of `name` (description key `key`) the
@@ -268,7 +356,7 @@ impl Ram {
         if most == 0 || hosted.made().is_none() || self.entries.contains_key(&name) {
             return None;
         }
-        if self.slabs.is_empty() && (self.refused || self.no_room_frame == Some(frame)) {
+        if self.slabs.is_empty() && (REFUSED.load(Relaxed) || self.no_room_frame == Some(frame)) {
             NO_ROOM.fetch_add(1, Relaxed);
             return None;
         }
@@ -277,18 +365,27 @@ impl Ram {
             self.frame = (frame, 0, 0);
         }
         let subs = copies.len();
-        if self.frame.1 + len > PARK_BYTES_A_FRAME || self.frame.2 + subs > PARK_COPIES_A_FRAME {
+        if self.frame.1 + len > PARK_BYTES_A_FRAME || self.frame.2 + subs > copies_a_frame() {
             SKIPPED.fetch_add(1, Relaxed);
             return None;
         }
         let (mut at, new, mut again) = place(self.at, self.slabs.len(), most, len)?;
-        if new && !self.make_slab(frame) {
-            // No slab more: go round the ones there are.
-            if self.slabs.is_empty() {
-                NO_ROOM.fetch_add(1, Relaxed);
-                return None;
+        if new {
+            match self.make_slab(frame) {
+                More::Made => {}
+                More::OnItsWay => {
+                    SKIPPED.fetch_add(1, Relaxed);
+                    return None;
+                }
+                More::None if self.slabs.is_empty() => {
+                    NO_ROOM.fetch_add(1, Relaxed);
+                    return None;
+                }
+                // No slab more: go round the ones there are.
+                More::None => {
+                    (at, _, again) = place((self.slabs.len() - 1, SLAB), self.slabs.len(), self.slabs.len(), len)?;
+                }
             }
-            (at, _, again) = place((self.slabs.len() - 1, SLAB), self.slabs.len(), self.slabs.len(), len)?;
         }
         if again {
             self.slabs[at.0].turn += 1;
@@ -303,6 +400,7 @@ impl Ram {
             footprint.Offset += at.1;
         }
         self.record_placement(at, len, copies.len());
+        self.look_ahead(frame);
         let recorded = Recorded::default();
         let buffer = self.slabs[at.0].buffer.clone();
         self.entries.insert(name, Entry {
@@ -369,8 +467,13 @@ pub(super) fn make_ahead(hosted: Option<Arc<Hosted>>) {
     }
 }
 
-/// Whether the PC has more than [`KEEP_FREE`] and a slab of its memory free.
+/// Whether the PC has more than [`keep_free`] and a slab of its memory free.
 fn pc_has_room() -> bool {
+    pc_free().is_some_and(|free| free >= keep_free() + SLAB)
+}
+
+/// The PC's free memory in bytes.
+pub(super) fn pc_free() -> Option<u64> {
     use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let mut s = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..unsafe { std::mem::zeroed() } };
     // SAFETY: a sized structure.
@@ -378,7 +481,7 @@ fn pc_has_room() -> bool {
     if known {
         PC_FREE_MB.store(s.ullAvailPhys >> 20, Relaxed);
     }
-    known && s.ullAvailPhys >= KEEP_FREE + SLAB
+    known.then_some(s.ullAvailPhys)
 }
 
 #[cfg(test)]

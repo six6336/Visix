@@ -460,6 +460,11 @@ const BATCHED_LANE_READS: &[u64] = include!("by_hash/batched_lane_reads.rs");
 /// a view an instruction uses.
 const COUNTED_VIEWS: &[u64] = include!("by_hash/counted_views.rs");
 
+/// Programs that keep the raw reads of their constants ([`super::shader::PROMO_CBV_SPACE`]):
+/// the sun shadow's tile pass and the shadow classifier, whose tiles came out dark with their
+/// constants in root constant buffers.
+const UNPROMOTED: &[u64] = &[0x2f03a2df10503cef, 0x9991e29feaa26e3e];
+
 /// Programs whose immediate sampler is one of two constants by the branch the wave took
 /// (`Lower::chosen_samplers`): each constant gets a static sampler of its own, the sample is made
 /// with each at the same place and coordinates, and each channel is taken from the sample of the
@@ -562,6 +567,10 @@ pub(super) struct Lowering {
     pub local_wave_body: Option<(usize, usize)>,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
+    /// [`TILED_SHADOWS`]: fused multiply-adds are a product and a sum.
+    pub split_fma: bool,
+    /// [`UNPROMOTED`].
+    pub unpromoted: bool,
 }
 
 /// The lowering details of the program in `c`.
@@ -589,6 +598,8 @@ fn lowering_of(h: u64) -> Lowering {
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
             .then_some((4, 480)),
+        split_fma: TILED_SHADOWS.contains(&h),
+        unpromoted: UNPROMOTED.contains(&h),
     }
 }
 
@@ -609,6 +620,8 @@ thread_local! {
             cube_array_sample: None,
             local_wave_body: None,
             uint_buffer: None,
+            split_fma: false,
+            unpromoted: false,
         }) };
 }
 
@@ -665,6 +678,11 @@ pub fn set_host_nvidia_windows(on: bool) {
     HOST_NVIDIA_WINDOWS.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// What [`set_host_nvidia_windows`] said.
+pub(super) fn host_nvidia_windows() -> bool {
+    HOST_NVIDIA_WINDOWS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// `LARP_TILED_SHADOWS` (read once): unset or `default` takes `larpcity` on an NVIDIA card on
 /// native Windows (clears 16x16 shadow stair-stepping on RTX 40/50 without affecting Wine/AMD),
 /// `stripped` forces the stripped forms anywhere, and `larpcity` enables them anywhere.
@@ -703,6 +721,31 @@ const TILED_SHADOW_LARPCITY: &[u64] = &[
     0xab5455fc6abb804f, // CS_ShadowRenderTiledCascadesAlpha
     0xd7db57731ada919b, // CS_ShadowRenderTiledCascadesAlphaPPPC
     0x804b342cb4b9d1e9, // CS_ShadowRenderTiledMiscCB
+];
+
+/// Every tiled shadow program (`CS_ShadowRenderTiled*`): the family whose fused multiply-adds
+/// come out wrong as DXIL `FMad` on NVIDIA (hard 16 x 16 blocks and an X-shaped cross on sunlit
+/// faces, seen with CascadesAlpha), so theirs are a product and a sum
+/// (`lower::fma_split_on`).
+const TILED_SHADOWS: &[u64] = &[
+    0x191ecaed66eea3b1, // CS_ShadowRenderTiledCascades
+    0xbe6ce5d849d51127, // CS_ShadowRenderTiledCascadesCB
+    0xce79e9eba7ae0348, // CS_ShadowRenderTiledCascadesPPPC
+    0x20b78ee12ecdb57d, // CS_ShadowRenderTiledCascadesCBPPPC
+    0xab5455fc6abb804f, // CS_ShadowRenderTiledCascadesAlpha
+    0x922e1d0ee1e19a85, // CS_ShadowRenderTiledCascadesAlphaCB
+    0xd7db57731ada919b, // CS_ShadowRenderTiledCascadesAlphaPPPC
+    0xf133e35efed2a48a, // CS_ShadowRenderTiledCascadesAlphaCBPPPC
+    0x65de113e23fa4fdd, // CS_ShadowRenderTiledMisc
+    0x804b342cb4b9d1e9, // CS_ShadowRenderTiledMiscCB
+    0x466ec41d3f9d24c0, // CS_ShadowRenderTiledMiscPPPC
+    0x56f3bf2d9388e5a7, // CS_ShadowRenderTiledMiscCBPPPC
+    0x31d703207b51549a, // CS_ShadowRenderTiledMiscAlpha
+    0xfa0bd10a35bfef3c, // CS_ShadowRenderTiledMiscAlphaPPPC
+    0x240cb516c1af0bc3, // CS_ShadowRenderTiledMiscHair
+    0xb4b0427232707598, // CS_ShadowRenderTiledMiscHairPPPC
+    0x1d44a723bdebbf27, // CS_ShadowRenderTiledMiscHairAlpha
+    0xabd7a22106898c66, // CS_ShadowRenderTiledMiscHairAlphaPPPC
 ];
 
 /// The hash `c` is known by, as a number (its 16 hex digits).
@@ -810,6 +853,8 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
             cube_array_sample,
             local_wave_body,
             uint_buffer,
+            split_fma,
+            unpromoted,
         } = l;
         f.u64(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -844,6 +889,12 @@ pub(super) fn rules_for_program(c: &Container, program: Option<&crate::native::N
             f.u64(16);
             f.usize(from);
             f.usize(to);
+        }
+        if split_fma {
+            f.u64(17);
+        }
+        if unpromoted {
+            f.u64(18);
         }
         any = true;
     }
@@ -965,8 +1016,18 @@ mod tests {
     }
 
     #[test]
+    fn listed_programs_keep_their_constants_raw() {
+        for h in [0x2f03_a2df_1050_3cef, 0x9991_e29f_eaa2_6e3e] {
+            assert!(lowering_of(h).unpromoted, "{h:016x}");
+        }
+        assert!(!lowering_of(0).unpromoted);
+    }
+
+    #[test]
     fn tables_name_each_program_once() {
-        let tables: [(&str, Vec<u64>); 16] = [
+        let tables: [(&str, Vec<u64>); 18] = [
+            ("TILED_SHADOWS", TILED_SHADOWS.to_vec()),
+            ("UNPROMOTED", UNPROMOTED.to_vec()),
             ("CUBE_ARRAYS", CUBE_ARRAYS.iter().map(|e| e.0).collect()),
             ("LOCAL_WAVE_BODY", LOCAL_WAVE_BODY.iter().map(|e| e.0).collect()),
             ("TABLE", TABLE.iter().map(|e| e.0).collect()),

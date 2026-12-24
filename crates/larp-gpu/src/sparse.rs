@@ -90,10 +90,76 @@ fn idle_us(room: Option<u64>) -> u64 {
     if room == Some(0) && *ON { PRESSURE_IDLE_US } else { IDLE_US }
 }
 
+/// How long a twin's memory stands with no user before some go, and which go then: all idle for
+/// the second time. (Unmapping waits for the compute queue's work in the air, so they go together
+/// and seldom.)
+const TWIN_IDLE_US: [u64; 2] = [5_000_000, 3_000_000];
+
+/// Whether twins idle since `front` (the oldest) are to go now, and if so those idle since when.
+fn twins_go(front: Option<u64>, now: u64) -> Option<u64> {
+    (front? + TWIN_IDLE_US[0] <= now).then(|| now - TWIN_IDLE_US[1])
+}
+
+/// Whether depth textures' colour twins have card memory only while they are used: on a card under
+/// 10 GB, not AMD's. `LARP_TWIN_TILES=0`: whole from the start, as before.
+fn twins_follow_use(host: &crate::host::Host) -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("LARP_TWIN_TILES").map_or(true, |v| v.trim() != "0"));
+    *ON && crate::heaps::small_card(host.adapter_memory()) && !host.is_amd() && !crate::host::on_wine()
+}
+
+/// Depth textures' twins, for `crate::hostmem`'s line: how many are mapped where they are used,
+/// their bytes and those with memory now, mappings and unmappings since the start.
+pub(crate) fn twins_line() -> String {
+    let at = |a: &[AtomicU64; CLASSES]| a[Class::Twins as usize].load(Ordering::Relaxed);
+    if at(&BUFFERS) == 0 {
+        return String::new();
+    }
+    format!(
+        "; depth textures' twins: {} of {} MB, {} MB of it with memory now, mapped {} times and unmapped {} since the start, \
+         {} left the shaders' layout before they were seen to enter it, {} of them with what they held lost",
+        at(&BUFFERS),
+        at(&RESERVED) >> 20,
+        at(&HELD) >> 20,
+        TWINS_MOVED[0].load(Ordering::Relaxed),
+        TWINS_MOVED[1].load(Ordering::Relaxed),
+        TWINS_MOVED[2].load(Ordering::Relaxed),
+        TWINS_MOVED[3].load(Ordering::Relaxed),
+    )
+}
+
+/// Twins mapped and unmapped since the start, and barriers out of the unordered access layout for
+/// a twin none of whose subresources was known to be in it (lists are recorded in any order), and
+/// those of them that found the twin with no memory and none into it near.
+static TWINS_MOVED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+
+/// What a twin held was gone when the title took the depth texture out of the layout.
+pub(crate) fn twin_lost() {
+    if TWINS_MOVED[3].fetch_add(1, Ordering::Relaxed) == 0 {
+        tracing::warn!(
+            "a depth texture's twin had no memory when the title was done writing it: it keeps its memory from now on \
+             (LARP_TWIN_TILES=0 keeps all from the start; said once, counted)"
+        );
+    }
+}
+
+/// A barrier took a twin out of the unordered access layout it was not known to be in.
+pub(crate) fn twin_left_unseen() {
+    TWINS_MOVED[2].fetch_add(1, Ordering::Relaxed);
+}
+
 /// The bytes of chunks streamed geometry's buffers hold, for `crate::hostmem`'s line.
 pub(crate) fn geometry_held() -> u64 {
     HELD[Class::Geometry as usize].load(Ordering::Relaxed)
 }
+
+/// Chunks of streamed geometry's buffers mapped and unmapped since the start, for
+/// `crate::hostmem`'s line.
+pub(crate) fn geometry_moved() -> [u64; 2] {
+    TOTAL.each_ref().map(|n| n.load(Ordering::Relaxed))
+}
+
+static TOTAL: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 /// What a buffer is for, for the counts.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,10 +171,13 @@ pub(crate) enum Class {
     Structures = 1,
     /// The buffers of streamed geometry's pieces.
     Geometry = 2,
+    /// The colour twins of depth textures (`crate::resource::Twin`): textures, each of one chunk
+    /// ([`Sparse::texture`]).
+    Twins = 3,
 }
 
 /// How many [`Class`]es there are.
-const CLASSES: usize = 3;
+const CLASSES: usize = 4;
 
 impl Class {
     /// The pool of the memory account its chunks' memory is counted in.
@@ -116,6 +185,7 @@ impl Class {
         match self {
             Class::Positions | Class::Structures => crate::hostmem::Pool::RayTracing,
             Class::Geometry => crate::hostmem::Pool::Geometry,
+            Class::Twins => crate::hostmem::Pool::Textures,
         }
     }
 
@@ -125,7 +195,7 @@ impl Class {
     fn tier(self) -> i32 {
         match self {
             Class::Positions | Class::Structures => D3D12_TILED_RESOURCES_TIER_1.0,
-            Class::Geometry => D3D12_TILED_RESOURCES_TIER_2.0,
+            Class::Geometry | Class::Twins => D3D12_TILED_RESOURCES_TIER_2.0,
         }
     }
 }
@@ -182,14 +252,22 @@ struct Registry {
     next: u64,
     to_map: BTreeSet<(u64, u32)>,
     idle: VecDeque<(u64, u64, u32)>,
+    /// The same of [`Class::Twins`], which stand idle for longer ([`TWIN_IDLE_US`]).
+    idle_twins: VecDeque<(u64, u64, u32)>,
     dead: Vec<u64>,
 }
 
 // SAFETY: D3D12 objects are free-threaded.
 unsafe impl Send for Registry {}
 
-static SPARSE: Mutex<Registry> =
-    Mutex::new(Registry { buffers: BTreeMap::new(), next: 0, to_map: BTreeSet::new(), idle: VecDeque::new(), dead: Vec::new() });
+static SPARSE: Mutex<Registry> = Mutex::new(Registry {
+    buffers: BTreeMap::new(),
+    next: 0,
+    to_map: BTreeSet::new(),
+    idle: VecDeque::new(),
+    idle_twins: VecDeque::new(),
+    dead: Vec::new(),
+});
 
 fn registry() -> std::sync::MutexGuard<'static, Registry> {
     SPARSE.lock().unwrap_or_else(|e| e.into_inner())
@@ -381,9 +459,79 @@ impl Sparse {
         Some(Arc::new(Sparse { id, resource, width, chunk, class }))
     }
 
+    /// A reserved texture of `desc` (one level, unordered access, no target) starting in `state`,
+    /// nothing mapped, its tiles one chunk: a colour twin whose memory follows its use. `None`
+    /// where [`twins_follow_use`] says no, the device's tier is too low, a level is smaller than a
+    /// tile (its tiles are the driver's to lay out), or it is larger than the heaps of its kind:
+    /// the caller makes it whole.
+    pub(crate) fn texture(desc: &D3D12_RESOURCE_DESC, state: D3D12_RESOURCE_STATES) -> Option<Arc<Sparse>> {
+        let class = Class::Twins;
+        let host = crate::host::host()?;
+        if !twins_follow_use(host) || tier(&host.device) < class.tier() || desc.MipLevels != 1 || desc.SampleDesc.Count > 1 {
+            return None;
+        }
+        // (A tile is 256 x 128 texels of 16 bits, 128 x 128 of 32.)
+        if desc.Width < 256 || desc.Height < 128 {
+            return None;
+        }
+        let desc = D3D12_RESOURCE_DESC { Alignment: 0, Layout: D3D12_TEXTURE_LAYOUT_64KB_UNDEFINED_SWIZZLE, ..*desc };
+        let mut made: Option<ID3D12Resource> = None;
+        // SAFETY: plain creation of a texture.
+        let r = unsafe { host.device.CreateReservedResource(&desc, state, None, &mut made) };
+        let Some(resource) = r.as_ref().ok().and(made) else {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                tracing::warn!(error = ?r.err(), ?desc, "a depth texture's twin could not be reserved: made whole instead (said once)");
+            });
+            return None;
+        };
+        let mut tiles = 0u32;
+        let mut packed = D3D12_PACKED_MIP_INFO::default();
+        // SAFETY: a plain query of a live reserved texture; the out pointers are ours.
+        unsafe { host.device.GetResourceTiling(&resource, Some(&mut tiles), Some(&mut packed), None, None, 0, std::ptr::null_mut()) };
+        let width = u64::from(tiles) * TILE;
+        if tiles == 0 || packed.NumPackedMips != 0 || width > crate::heaps::TWIN_HEAP {
+            return None;
+        }
+        let id = {
+            let mut r = registry();
+            let id = r.next;
+            r.next += 1;
+            r.buffers.insert(
+                id,
+                Entry { resource: resource.clone(), chunk: width, width, class, chunks: BTreeMap::new(), dead: false },
+            );
+            id
+        };
+        BUFFERS[class as usize].fetch_add(1, Ordering::Relaxed);
+        RESERVED[class as usize].fetch_add(width, Ordering::Relaxed);
+        Some(Arc::new(Sparse { id, resource, width, chunk: width, class }))
+    }
+
+    /// A span of all of it.
+    pub(crate) fn whole_span(self: &Arc<Self>) -> Option<Span> {
+        self.span(0, self.width)
+    }
+
+    /// Whether its first chunk has memory now.
+    pub(crate) fn held(&self) -> bool {
+        self.first_held(&[(0, 1)]).is_some()
+    }
+
     /// The buffer (its width the size asked for, on its chunk).
     pub(crate) fn resource(&self) -> &ID3D12Resource {
         &self.resource
+    }
+
+    /// The first of `ranges` (bytes at, length) whose every chunk has memory now (taken or
+    /// mapped): a span of it maps nothing new. One look under the lock for all of them. (Amer.)
+    pub(crate) fn first_held(&self, ranges: &[(u64, u64)]) -> Option<usize> {
+        let r = registry();
+        let entry = r.buffers.get(&self.id)?;
+        ranges.iter().position(|&(at, len)| {
+            span_chunks(self.width, self.chunk, at, len)
+                .is_some_and(|(first, last)| (first..=last).all(|c| entry.chunks.contains_key(&c)))
+        })
     }
 
     /// A span of the `len` bytes at `at` (from its start): every chunk they touch counts a user
@@ -403,14 +551,17 @@ impl Sparse {
                 continue;
             }
             let take = |kind| crate::heaps::tiles(&host.device, kind, self.class.pool(), self.chunk);
-            // Geometry's chunks from heaps of their own where asked; from the shared ones where
-            // such a heap cannot be made.
-            let own = if self.class == Class::Geometry && crate::heaps::geometry_heaps() {
-                take(crate::heaps::Kind::Geometry)
-            } else {
-                None
+            // Geometry's chunks and ray tracing's from heaps of their own where asked; from the
+            // shared ones where such a heap cannot be made.
+            let own = match self.class {
+                Class::Geometry if crate::heaps::geometry_heaps() => take(crate::heaps::Kind::Geometry),
+                Class::Positions | Class::Structures if crate::heaps::fixed_heaps() => take(crate::heaps::Kind::Fixed),
+                Class::Twins => take(crate::heaps::Kind::Twins),
+                _ => None,
             };
-            match own.or_else(|| take(crate::heaps::Kind::Card)) {
+            // (A texture's tiles lie in no heap of buffers.)
+            let shared = || if self.class == Class::Twins { None } else { take(crate::heaps::Kind::Card) };
+            match own.or_else(shared) {
                 Some(tiles) => {
                     entry.chunks.insert(c, Chunk { users: 1, tiles, mapped: false, idle_at: None });
                     to_map.insert((self.id, c));
@@ -487,8 +638,9 @@ impl Drop for Span {
 /// left with none gives its piece back if it is not mapped (nothing on a queue maps it), else
 /// stands idle from now.
 fn release(r: &mut Registry, id: u64, first: u32, last: u32) {
-    let Registry { buffers, to_map, idle, .. } = r;
+    let Registry { buffers, to_map, idle, idle_twins, .. } = r;
     let Some(entry) = buffers.get_mut(&id) else { return };
+    let idle = if entry.class == Class::Twins { idle_twins } else { idle };
     let now = crate::host::now_us();
     for c in first..=last {
         let Some(k) = entry.chunks.get_mut(&c) else { continue };
@@ -534,7 +686,7 @@ pub(crate) fn send(host: &crate::host::Host) {
     let idle_for = idle_us(crate::cardmem::room().1);
     {
         let mut r = registry();
-        let Registry { buffers, to_map, idle, dead, .. } = &mut *r;
+        let Registry { buffers, to_map, idle, idle_twins, dead, .. } = &mut *r;
         for (id, c) in std::mem::take(to_map) {
             let Some(e) = buffers.get_mut(&id) else { continue };
             let Some(k) = e.chunks.get_mut(&c) else { continue };
@@ -552,12 +704,15 @@ pub(crate) fn send(host: &crate::host::Host) {
             });
             MAPPED[e.class as usize].fetch_add(1, Ordering::Relaxed);
             MAPS[e.class as usize].fetch_add(1, Ordering::Relaxed);
+            TOTAL[0].fetch_add(u64::from(e.class == Class::Geometry), Ordering::Relaxed);
+            TWINS_MOVED[0].fetch_add(u64::from(e.class == Class::Twins), Ordering::Relaxed);
         }
-        while let Some(&(at, id, c)) = idle.front() {
-            if at + idle_for > now {
-                break;
-            }
-            idle.pop_front();
+        let twins_since = twins_go(idle_twins.front().map(|i| i.0), now);
+        loop {
+            // (The twins' last, those there were when the first was old enough.)
+            let next = idle.pop_front_if(|i| i.0 + idle_for <= now);
+            let next = next.or_else(|| idle_twins.pop_front_if(|i| twins_since.is_some_and(|since| i.0 <= since)));
+            let Some((at, id, c)) = next else { break };
             let Some(e) = buffers.get_mut(&id).filter(|e| !e.dead) else { continue };
             if !e.chunks.get(&c).is_some_and(|k| k.mapped && k.users == 0 && k.idle_at == Some(at)) {
                 continue;
@@ -567,6 +722,8 @@ pub(crate) fn send(host: &crate::host::Host) {
             let tiles = (e.chunk / TILE) as u32;
             unmaps.push(Op { resource: e.resource.clone(), tile: c * tiles, tiles, heap: None });
             back.push(k.tiles);
+            TOTAL[1].fetch_add(u64::from(e.class == Class::Geometry), Ordering::Relaxed);
+            TWINS_MOVED[1].fetch_add(u64::from(e.class == Class::Twins), Ordering::Relaxed);
             let class = e.class as usize;
             MAPPED[class].fetch_sub(1, Ordering::Relaxed);
             UNMAPS[class].fetch_add(1, Ordering::Relaxed);
@@ -587,7 +744,8 @@ pub(crate) fn send(host: &crate::host::Host) {
             BUFFERS[class].fetch_sub(1, Ordering::Relaxed);
             ended.push(e.resource);
         }
-        PENDING.store(!to_map.is_empty() || !idle.is_empty() || !dead.is_empty(), Ordering::Release);
+        let left = !to_map.is_empty() || !idle.is_empty() || !idle_twins.is_empty() || !dead.is_empty();
+        PENDING.store(left, Ordering::Release);
     }
     if geometry_mapped || geometry_unmapped {
         host.geometry_tiles_behind_copies();
@@ -689,6 +847,14 @@ mod span_tests {
         assert_eq!(super::idle_us(Some(0)), super::PRESSURE_IDLE_US);
     }
 
+    #[test]
+    fn twins_go_together_once_the_oldest_has_stood_for_long() {
+        let [first, rest] = super::TWIN_IDLE_US;
+        assert_eq!(super::twins_go(None, first), None);
+        assert_eq!(super::twins_go(Some(10), first + 9), None);
+        assert_eq!(super::twins_go(Some(10), first + 10), Some(first + 10 - rest));
+    }
+
     use super::{round_up_to_chunk, span_chunks};
 
     #[test]
@@ -712,5 +878,200 @@ mod span_tests {
     fn overflowing_span_end_saturates_at_buffer_end() {
         assert_eq!(span_chunks(16, 4, 15, u64::MAX), Some((3, 3)));
         assert_eq!(span_chunks(16, 4, 8, u64::MAX), Some((2, 3)));
+    }
+}
+
+/// A twin's memory on the card, end to end: mapped where a span is held, what is written there
+/// read back slice by slice beside another twin's, and given back once it has stood idle.
+#[cfg(test)]
+mod twin_hardware_tests {
+    use super::*;
+    use std::mem::ManuallyDrop;
+    use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R16_TYPELESS;
+    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+
+    const TEST: &str = "sparse::twin_hardware_tests::d3d12_twins_hold_what_is_written_while_mapped_and_give_it_back";
+    const CHILD: &str = "LARP_TEST_TWINS_CHILD";
+    const SIDE: u32 = 512;
+    const SLICES: u16 = 3;
+
+    fn transition(resource: &ID3D12Resource, before: D3D12_RESOURCE_STATES, after: D3D12_RESOURCE_STATES) -> D3D12_RESOURCE_BARRIER {
+        D3D12_RESOURCE_BARRIER {
+            Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+            Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+            Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                    // SAFETY: a borrowed pointer the barrier never releases.
+                    pResource: unsafe { std::mem::transmute_copy(resource) },
+                    Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                    StateBefore: before,
+                    StateAfter: after,
+                }),
+            },
+        }
+    }
+
+    fn buffer(host: &crate::host::Host, kind: D3D12_HEAP_TYPE, size: u64, state: D3D12_RESOURCE_STATES) -> ID3D12Resource {
+        let mut made = None;
+        // SAFETY: plain creation of a buffer.
+        unsafe {
+            host.device.CreateCommittedResource(
+                &D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() },
+                D3D12_HEAP_FLAG_NONE,
+                &D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                    Width: size,
+                    Height: 1,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                    ..Default::default()
+                },
+                state,
+                None,
+                &mut made,
+            )
+        }
+        .expect("a buffer");
+        made.expect("a buffer")
+    }
+
+    /// The texel at `x`, `y` of slice `slice` of twin `twin`.
+    fn texel(twin: usize, slice: usize, x: usize, y: usize) -> u16 {
+        (twin * 40_009 + slice * 7_919 + y * 257 + x * 31) as u16
+    }
+
+    #[test]
+    #[ignore = "requires D3D12 hardware with tiled resources tier 2 and under 10 GB"]
+    fn d3d12_twins_hold_what_is_written_while_mapped_and_give_it_back() {
+        if std::env::var(CHILD).is_err() {
+            let status = std::process::Command::new(std::env::current_exe().expect("test executable"))
+                .args(["--exact", TEST, "--ignored", "--test-threads=1", "--nocapture"])
+                .env(CHILD, "1")
+                .status()
+                .expect("the child");
+            assert!(status.success(), "{status}");
+            return;
+        }
+        larp_core::logging::init();
+        let host = crate::host::host().expect("D3D12 device");
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(SIDE),
+            Height: SIDE,
+            DepthOrArraySize: SLICES,
+            MipLevels: 1,
+            Format: DXGI_FORMAT_R16_TYPELESS,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let access = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        let twins = [0, 1].map(|_| Sparse::texture(&desc, access).expect("a twin mapped where it is used"));
+        assert_eq!(twins[0].width, u64::from(SLICES) * 512 << 10, "a level of 512 x 512 x 16 bits is 8 tiles");
+        assert!(twins.iter().all(|t| !t.held()), "nothing is mapped before a use");
+        let held = || HELD[Class::Twins as usize].load(Ordering::Relaxed);
+        assert_eq!(held(), 0);
+
+        let n = usize::from(SLICES);
+        let mut rows = vec![D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(); n];
+        let mut total = 0u64;
+        // SAFETY: a query with room for each slice.
+        unsafe { host.device.GetCopyableFootprints(&desc, 0, n as u32, 0, Some(rows.as_mut_ptr()), None, None, Some(&mut total)) };
+        let mut queue = None;
+        host.tiles_send(false, |q| queue = Some(q.clone()));
+        let queue: ID3D12CommandQueue = queue.expect("the graphics queue");
+
+        // Twice: the second time with the memory given back in between.
+        for round in 0..2usize {
+            let spans: Vec<Span> = twins.iter().map(|t| t.whole_span().expect("memory for a twin")).collect();
+            assert!(twins.iter().all(|t| t.held()));
+            assert_eq!(held(), 2 * twins[0].width);
+            send(host);
+            let up = [0, 1].map(|_| buffer(host, D3D12_HEAP_TYPE_UPLOAD, total, D3D12_RESOURCE_STATE_GENERIC_READ));
+            let down = [0, 1].map(|_| buffer(host, D3D12_HEAP_TYPE_READBACK, total, D3D12_RESOURCE_STATE_COPY_DEST));
+            // SAFETY: our buffers, mapped whole and written within their footprints; an open list
+            // and live resources, the queue waited for before any goes.
+            unsafe {
+                for (t, up) in up.iter().enumerate() {
+                    let mut at = std::ptr::null_mut();
+                    up.Map(0, None, Some(&mut at)).expect("Map");
+                    for (s, row) in rows.iter().enumerate() {
+                        for y in 0..SIDE as usize {
+                            let line = at.cast::<u8>().add(row.Offset as usize + y * row.Footprint.RowPitch as usize).cast::<u16>();
+                            for x in 0..SIDE as usize {
+                                line.add(x).write(texel(t + 2 * round, s, x, y));
+                            }
+                        }
+                    }
+                    up.Unmap(0, None);
+                }
+                let allocator: ID3D12CommandAllocator =
+                    host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("CreateCommandAllocator");
+                let list: ID3D12GraphicsCommandList = host
+                    .device
+                    .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None::<&ID3D12PipelineState>)
+                    .expect("CreateCommandList");
+                let placed = |buffer: &ID3D12Resource, s: usize| D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(buffer),
+                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: rows[s] },
+                };
+                let slice = |texture: &ID3D12Resource, s: usize| D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(texture),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: s as u32 },
+                };
+                // Every write before the first read: the twins' memory lies apart.
+                for (t, up) in twins.iter().zip(&up) {
+                    list.ResourceBarrier(&[transition(t.resource(), access, D3D12_RESOURCE_STATE_COPY_DEST)]);
+                    for s in 0..n {
+                        list.CopyTextureRegion(&slice(t.resource(), s), 0, 0, 0, &placed(up, s), None);
+                    }
+                    list.ResourceBarrier(&[transition(t.resource(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE)]);
+                }
+                for (t, down) in twins.iter().zip(&down) {
+                    for s in 0..n {
+                        list.CopyTextureRegion(&placed(down, s), 0, 0, 0, &slice(t.resource(), s), None);
+                    }
+                    list.ResourceBarrier(&[transition(t.resource(), D3D12_RESOURCE_STATE_COPY_SOURCE, access)]);
+                }
+                list.Close().expect("Close");
+                queue.ExecuteCommandLists(&[Some(windows::core::Interface::cast(&list).expect("command list"))]);
+                let done: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("CreateFence");
+                queue.Signal(&done, 1).expect("Signal");
+                let event = CreateEventW(None, false, false, None).expect("CreateEventW");
+                done.SetEventOnCompletion(1, event).expect("SetEventOnCompletion");
+                let waited = WaitForSingleObject(event, 10_000);
+                let _ = CloseHandle(event);
+                assert_eq!(waited, WAIT_OBJECT_0, "the queue never finished");
+                host.device.GetDeviceRemovedReason().expect("device removed");
+                for (t, down) in down.iter().enumerate() {
+                    let mut at = std::ptr::null_mut();
+                    down.Map(0, None, Some(&mut at)).expect("Map");
+                    for (s, row) in rows.iter().enumerate() {
+                        for y in 0..SIDE as usize {
+                            let line = at.cast::<u8>().add(row.Offset as usize + y * row.Footprint.RowPitch as usize).cast::<u16>();
+                            for x in 0..SIDE as usize {
+                                assert_eq!(line.add(x).read(), texel(t + 2 * round, s, x, y), "round {round} twin {t} slice {s} at {x}, {y}");
+                            }
+                        }
+                    }
+                    down.Unmap(0, None);
+                }
+            }
+            drop(spans);
+            send(host);
+            assert!(twins.iter().all(|t| t.held()), "a twin just used keeps its memory");
+            std::thread::sleep(std::time::Duration::from_micros(TWIN_IDLE_US[0] + 100_000));
+            send(host);
+            assert!(twins.iter().all(|t| !t.held()), "one idle for long gives it back");
+            assert_eq!(held(), 0);
+        }
+        // SAFETY: a plain query.
+        unsafe { host.device.GetDeviceRemovedReason() }.expect("device removed");
+        println!("{}", twins_line());
     }
 }

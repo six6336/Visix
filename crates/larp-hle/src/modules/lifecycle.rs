@@ -355,6 +355,11 @@ extern "system" fn window_proc(
     if message == wm::WM_SYSCOMMAND && wparam & 0xFFF0 == wm::SC_KEYMENU as usize {
         return 0;
     }
+    // Alt+Shift and Ctrl+Shift change Windows' keyboard layout, for a player who has two; in the
+    // game those are keys held together. Not passed on, the request is refused.
+    if message == wm::WM_INPUTLANGCHANGEREQUEST && super::gameinput::mouse::mnk_enabled() {
+        return 0;
+    }
     // Alt+Enter is the layer's (a console title has no such key): the
     // window the picture is shown in becomes a borderless one over its
     // monitor, or goes back.

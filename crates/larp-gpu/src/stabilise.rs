@@ -205,8 +205,9 @@ const STRONG_MOTION_PIXELS: f32 = 32.0;
 const SPREAD_START: f32 = 0.5;
 const SPREAD_RANGE: f32 = 1.5;
 
-/// The shader's source: the tuning above as defines, ahead of the file.
-fn source() -> String {
+/// The shader's source: the tuning above as defines, ahead of the file. `notches`: with the
+/// notch; without it the pass reads a smaller apron and gives the same as with a strength of 0.
+fn source(notches: bool) -> String {
     let defines = [
         ("NOTCH_LOW", NOTCH_LOW),
         ("NOTCH_HIGH", NOTCH_HIGH),
@@ -227,6 +228,7 @@ fn source() -> String {
         ("SPREAD_RANGE", SPREAD_RANGE),
     ];
     let mut text: String = defines.iter().map(|(name, value)| format!("#define {name} {value:?}\n")).collect();
+    text.push_str(if notches { "#define NOTCHES 1\n" } else { "#define NOTCHES 0\n" });
     text.push_str(SHADER);
     text
 }
@@ -311,7 +313,8 @@ struct Pass {
     step: u32,
     ring: Mutex<RingState<RING>>,
     root: ID3D12RootSignature,
-    pipeline: OnceLock<Option<ID3D12PipelineState>>,
+    /// Without the notch, and with it ([`source`]).
+    pipelines: [OnceLock<Option<ID3D12PipelineState>>; 2],
 }
 
 // SAFETY: D3D12 objects are free-threaded; the ring is behind its lock.
@@ -399,18 +402,20 @@ impl Pass {
                 views,
                 ring: Mutex::new(RingState::new()),
                 root,
-                pipeline: OnceLock::new(),
+                pipelines: [const { OnceLock::new() }; 2],
             })
         }
     }
 
-    fn pipeline(&self, device: &ID3D12Device) -> Option<&ID3D12PipelineState> {
-        self.pipeline.get_or_init(|| self.make(device).map_err(|e| give_up(format!("its pipeline ({e})"))).ok()).as_ref()
+    fn pipeline(&self, device: &ID3D12Device, notches: bool) -> Option<&ID3D12PipelineState> {
+        self.pipelines[usize::from(notches)]
+            .get_or_init(|| self.make(device, notches).map_err(|e| give_up(format!("its pipeline ({e})"))).ok())
+            .as_ref()
     }
 
-    fn make(&self, device: &ID3D12Device) -> windows::core::Result<ID3D12PipelineState> {
+    fn make(&self, device: &ID3D12Device, notches: bool) -> windows::core::Result<ID3D12PipelineState> {
         use windows::core::s;
-        let code = crate::host::compile(&source(), s!("main"), s!("cs_5_1"))?;
+        let code = crate::host::compile(&source(notches), s!("main"), s!("cs_5_1"))?;
         // SAFETY: the description points at the live code and root
         // signature through the call.
         unsafe {
@@ -651,7 +656,7 @@ pub(crate) fn record(list: &HostList, state: &mut crate::draw::State, frame: &Fr
     let Some(host) = crate::host::host() else { return };
     let device = &host.device;
     let Some(pass) = pass(device) else { return };
-    let Some(pipeline) = pass.pipeline(device) else { return };
+    let Some(pipeline) = pass.pipeline(device, parts.notch) else { return };
     // SAFETY: a live resource.
     let desc = unsafe { output.GetDesc() };
     if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 || desc.SampleDesc.Count != 1 {
@@ -817,9 +822,11 @@ mod tests {
 
     #[test]
     fn stabilise_hlsl_compiles_under_fxc() {
-        let code = crate::host::compile(&source(), windows::core::s!("main"), windows::core::s!("cs_5_1"));
-        let code = code.unwrap_or_else(|e| panic!("the stabiliser's pass does not compile: {e}"));
-        assert!(!code.is_empty());
+        for notches in [true, false] {
+            let code = crate::host::compile(&source(notches), windows::core::s!("main"), windows::core::s!("cs_5_1"));
+            let code = code.unwrap_or_else(|e| panic!("the stabiliser's pass does not compile: {e}"));
+            assert!(!code.is_empty());
+        }
     }
 
     #[test]
@@ -843,7 +850,7 @@ mod tests {
 
     #[test]
     fn every_define_the_shader_uses_is_given_once() {
-        let text = source();
+        let text = source(true);
         for name in ["NOTCH_LOW", "NOTCH_HIGH", "NOTCH_FLOOR", "FLICKER_RATE", "FLICKER_FADE", "FLICKER_FLOOR", "STILL_PIXELS", "LEAST_ALPHA", "MOTION_PIXELS", "SPREAD_START", "SPREAD_RANGE", "STRONG_NOTCH_LOW", "STRONG_NOTCH_HIGH", "FLICKER_BIAS", "STRONG_FLICKER_BIAS", "STRONG_STILL_PIXELS", "STRONG_MOTION_PIXELS"] {
             assert_eq!(text.matches(&format!("#define {name} ")).count(), 1, "{name}");
             assert!(SHADER.contains(name), "{name} is not used by the shader");
@@ -1092,13 +1099,19 @@ mod tests {
     /// RGBA32F `pixels` (the output and its copy alike), the notch alone,
     /// no history: the output read back.
     fn run_notch(device: &ID3D12Device, pixels: &[[f32; 4]]) -> Vec<[f32; 4]> {
+        run(device, pixels, true, (NOTCH_STRENGTH, 0.0, HDR))
+    }
+
+    /// The pass as compiled for `notches`, with the constants' (notch, temporal, flags) and a
+    /// history of zeros.
+    fn run(device: &ID3D12Device, pixels: &[[f32; 4]], notches: bool, asked: (f32, f32, u32)) -> Vec<[f32; 4]> {
         use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
         const FORMAT: DXGI_FORMAT = DXGI_FORMAT_R32G32B32A32_FLOAT;
         let pitch = (W * 16) as u32;
         assert_eq!(pitch % D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, 0);
         let bytes = u64::from(pitch) * H as u64;
         let pass = Pass::new(device).expect("the pass's heap and root signature");
-        let pipeline = pass.make(device).expect("the pass's pipeline");
+        let pipeline = pass.make(device, notches).expect("the pass's pipeline");
         let heap = |kind| D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
         let texture = |format, flags, state| {
             let desc = D3D12_RESOURCE_DESC {
@@ -1174,9 +1187,9 @@ mod tests {
             size: [W as u32, H as u32],
             mv_size: [W as u32, H as u32],
             mv_to_uv: [1.0 / W as f32, 1.0 / H as f32],
-            notch: NOTCH_STRENGTH,
-            temporal: 0.0,
-            flags: HDR,
+            notch: asked.0,
+            temporal: asked.1,
+            flags: asked.2,
         };
         let cpu = |at: usize| D3D12_CPU_DESCRIPTOR_HANDLE { ptr: pass.cpu + at * pass.step as usize };
         let read = |format| D3D12_SHADER_RESOURCE_VIEW_DESC {
@@ -1279,5 +1292,30 @@ mod tests {
         }
         // The positive control: the checker and the stripes were changed.
         assert!(changed >= 6 * H, "only {changed} pixels changed");
+    }
+
+    #[test]
+    fn without_the_notch_the_shorter_pass_gives_the_same_bits() {
+        let Some(device) = device() else {
+            eprintln!("skipped: no D3D12 device, not even the software one");
+            return;
+        };
+        let mut seed = 1u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 65536.0
+        };
+        let pixels: Vec<[f32; 4]> = (0..W * H).map(|n| {
+            let ground = if n % W < 16 { 0.4 } else { 3.0 * next() };
+            [ground + 0.2 * next(), ground, ground * next(), 0.25]
+        }).collect();
+        for flags in [HDR | HISTORY_VALID, HISTORY_VALID, HDR | HISTORY_VALID | STRONG, HDR] {
+            let asked = (0.0, 1.0, flags);
+            let (long, short) = (run(&device, &pixels, true, asked), run(&device, &pixels, false, asked));
+            let bits = |p: &[[f32; 4]]| p.iter().flatten().map(|v| v.to_bits()).collect::<Vec<u32>>();
+            assert_eq!(bits(&long), bits(&short), "flags {flags}");
+            let changed = long.iter().zip(&pixels).filter(|(a, b)| a != b).count();
+            assert_eq!(changed > 0, flags & HISTORY_VALID != 0, "flags {flags}: {changed} pixels changed");
+        }
     }
 }

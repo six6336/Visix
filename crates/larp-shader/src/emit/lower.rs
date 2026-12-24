@@ -188,6 +188,10 @@ mod halves;
 /// `v_perm_b32` and `v_movrels_b32` lowering, a child module likewise.
 #[path = "lower/perm.rs"]
 mod perm;
+/// Table words and constants from root constant buffers, a child module likewise.
+#[path = "lower/cbv.rs"]
+mod cbv;
+pub(super) use cbv::with_plain;
 
 type Why = &'static str;
 
@@ -219,6 +223,10 @@ pub(crate) struct Lowered {
     /// Bit n: immediate sampler n is used for comparisons.
     pub cmp_samplers: u64,
     pub root_cbvs: Vec<u8>,
+    /// See [`super::HostShader::flat_tables`].
+    pub flat_tables: Vec<(u8, u32)>,
+    /// See [`super::HostShader::promo_cbvs`].
+    pub promo_cbvs: Vec<super::PromoCbv>,
     pub root_srvs: Vec<u8>,
     pub root_uavs: Vec<u8>,
     /// See [`super::HostShader::half_views`].
@@ -791,6 +799,8 @@ struct Lower<'a> {
     /// being loaded ([`Self::user_at`]).
     user_zero: Option<V>,
     user_zero_loading: bool,
+    /// The constant views read as root constant buffers, once a load asks.
+    promoted: Option<cbv::Promoted>,
     /// `LARP_MESH_EXACT` for this lowering (off for every other stage).
     mesh_mode: MeshExact,
     /// Mesh: where the program's own counts are ([`super::meshexact::plan`]), while it holds.
@@ -3506,6 +3516,7 @@ impl<'a> Lower<'a> {
             ray_queries: HashMap::new(),
             user_zero: None,
             user_zero_loading: false,
+            promoted: None,
             mesh_mode,
             mesh_plan,
             mesh_class,
@@ -4247,6 +4258,10 @@ impl<'a> Lower<'a> {
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
+        let mut flat_tables: Vec<(u8, u32)> = self.s.flat_tables.iter().map(|t| (t.0, t.1)).collect();
+        flat_tables.sort_unstable();
+        let mut promo_cbvs: Vec<super::PromoCbv> = self.s.promo_cbvs.iter().map(|p| p.0).collect();
+        promo_cbvs.sort_unstable_by_key(|c| c.reg);
         let root_srvs = self.s.root_srvs.iter().map(|r| r.0).collect();
         let root_uavs = self.s.root_uavs.iter().map(|r| r.0).collect();
         let cmp_samplers = self.s.cmp_samplers;
@@ -4265,6 +4280,8 @@ impl<'a> Lower<'a> {
             wave_size,
             cmp_samplers,
             root_cbvs,
+            flat_tables,
+            promo_cbvs,
             root_srvs,
             root_uavs,
             half_views: std::mem::take(&mut self.half_views).into_iter().collect(),
@@ -4702,22 +4719,7 @@ impl<'a> Lower<'a> {
         };
         let entry = self.s.entry;
         let row = self.s.m.i32(index / 4);
-        // The row plus a dword the host sets to 0 (`USER_ZERO`, #2811).
-        let row = if self.user_zero_loading || !user_zero_wanted(self.x.native.stage) {
-            row
-        } else {
-            let zero = match self.user_zero {
-                Some(z) => z,
-                None => {
-                    self.user_zero_loading = true;
-                    let z = self.host_word(RootType::Other(super::shader::USER_ZERO), 0, 0);
-                    self.user_zero_loading = false;
-                    self.user_zero = Some(z);
-                    z
-                }
-            };
-            self.s.m.bin(entry, Bin::Add, row, zero)
-        };
+        let row = self.row_past_user_zero(row);
         let r = self.s.op(
             entry,
             "cbufferLoadLegacy.i32",
@@ -4727,6 +4729,26 @@ impl<'a> Lower<'a> {
             &[h, row],
         );
         self.s.m.extract(entry, r, index % 4)
+    }
+
+    /// The row `row` of a root constant buffer plus, in a graphics stage on NVIDIA, a dword the
+    /// host sets to 0 (`USER_ZERO`, #2811), in the entry block.
+    fn row_past_user_zero(&mut self, row: V) -> V {
+        if self.user_zero_loading || !user_zero_wanted(self.x.native.stage) {
+            return row;
+        }
+        let zero = match self.user_zero {
+            Some(z) => z,
+            None => {
+                self.user_zero_loading = true;
+                let z = self.host_word(RootType::Other(super::shader::USER_ZERO), 0, 0);
+                self.user_zero_loading = false;
+                self.user_zero = Some(z);
+                z
+            }
+        };
+        let entry = self.s.entry;
+        self.s.m.bin(entry, Bin::Add, row, zero)
     }
 
     /// Whether some instruction computes with `v` (scalar or vector
@@ -5517,8 +5539,8 @@ impl<'a> Lower<'a> {
     }
 
     /// A console f32 fused multiply-add (`v_fma_f32`, `v_fmaak_f32`, `v_fmamk_f32`,
-    /// `v_fmac_f32`): with [`fma_split_on`] a multiply then an add, each rounded,
-    /// else [`Self::fmad`] (dilih-stable 1.4, `LARP_FMA_SPLIT`).
+    /// `v_fmac_f32`): with [`fma_split_on`] (the tiled shadow programs) a multiply then an
+    /// add, each rounded, else [`Self::fmad`] (dilih-stable 1.4, `LARP_FMA_SPLIT`).
     fn fused(&mut self, a: V, b: V, c: V) -> V {
         if !fma_split_on() {
             return self.fmad(a, b, c);
@@ -9157,8 +9179,11 @@ impl<'a> Lower<'a> {
             }
             _ => None,
         };
-        // A table's constant view: its bytes where they lie
-        // ([`Self::table_constants`]).
+        // A table's constant view: from its root constant buffer if it has one ([`cbv`]), else
+        // its bytes where they lie ([`Self::table_constants`]).
+        if constant.is_some() && self.promoted_load(inst, src, code)? {
+            return Ok(());
+        }
         if let Some((h, at)) = self.table_constants(src)? {
             self.note_constants(src, constant.map(|base| base.saturating_add(4 * count)));
             let mut rows: HashMap<u32, V> = HashMap::new();
@@ -10992,6 +11017,9 @@ impl<'a> Lower<'a> {
             Some(root @ (RootType::Table | RootType::ResourceHeap | RootType::SamplerHeap)) => root,
             _ => return Err("a descriptor outside the heaps"),
         };
+        if !sampler && let Some(word) = self.flat_table_word(load, first) {
+            return Ok(word);
+        }
         let li: &Inst = &self.x.p.blocks[load.0].insts[load.1];
         let Fields::Smem {
             base,
@@ -11474,8 +11502,8 @@ impl<'a> Lower<'a> {
                 float(self, r)
             }
             "v_fma_f32" | "v_fmaak_f32" | "v_fmamk_f32" => {
-                // shortcut: DXIL has no fused f32 multiply-add: a product and a sum
-                // (`LARP_FMA_SPLIT`, on), or FMad, which the driver may fuse (`=0`).
+                // shortcut: DXIL has no fused f32 multiply-add: FMad, which the driver may
+                // fuse, or a product and a sum ([`fma_split_on`]).
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
                 let r = self.fused(a, bb, cc);
                 float(self, r)
@@ -16563,13 +16591,16 @@ thread_local! {
     pub(crate) static TEST_FMA_SPLIT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-/// `LARP_FMA_SPLIT` (on; `=0` turns it off; dilih-stable 1.4, from the bandaid larp fork,
-/// GPL-3.0): the console's fused f32 multiply-adds (`v_fma_f32`, `v_fmaak_f32`,
+/// `LARP_FMA_SPLIT` (dilih-stable 1.4, from the bandaid larp fork, GPL-3.0; there for every
+/// program, here for the tiled shadow programs alone, `by_hash::TILED_SHADOWS`; `=all`: every
+/// program, `=0`: none): the console's fused f32 multiply-adds (`v_fma_f32`, `v_fmaak_f32`,
 /// `v_fmamk_f32`, `v_fmac_f32`) as a multiply then an add instead of DXIL `FMad`, which a
 /// driver may or may not fuse. A difference of two near-equal fused products (a normal
 /// rebuilt from a depth slope) came out wrong under `FMad` on NVIDIA: a tiled shadow pass
 /// (0xab5455fc6abb804f) shadowed sunlit faces and skin in hard 16 x 16 blocks and an
-/// X-shaped cross; its twin with unfused `v_mad_f32` was fine. `v_mad_*`/`v_mac_*` are a
+/// X-shaped cross; its twin with unfused `v_mad_f32` was fine. Everywhere else a product and a
+/// sum, which the driver must not join, cost two instructions for the console's one and round
+/// once more than it does. `v_mad_*`/`v_mac_*` are a
 /// multiply and an add already; f16, f64 and mixed-precision multiply-adds and
 /// `v_div_fmas_f32` keep `FMad`. Part of the shader cache's key (`crate::SWITCHES`).
 fn fma_split_on() -> bool {
@@ -16577,8 +16608,13 @@ fn fma_split_on() -> bool {
     if let Some(on) = TEST_FMA_SPLIT.get() {
         return on;
     }
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::var_os("LARP_FMA_SPLIT").is_some_and(|v| v == "0"))
+    static FIXED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    let fixed = *FIXED.get_or_init(|| match std::env::var("LARP_FMA_SPLIT").ok().as_deref().map(str::trim) {
+        Some("0") => Some(false),
+        Some("all") => Some(true),
+        _ => None,
+    });
+    fixed.unwrap_or_else(|| super::by_hash::current_lowering().split_fma)
 }
 
 /// The DXIL interpolation mode of a kind of barycentrics (none for the
