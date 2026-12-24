@@ -2129,7 +2129,8 @@ impl Store {
         let card = crate::host::host_if_initialized().map_or(0, |h| h.adapter_memory());
         let Some(mut free) = counted_free(card, going, crate::texheap::bytes) else { return };
         // (What [`with_room`] lets grow goes back to the plain limit once the card fills.)
-        let floor = floor_at(kept_floor(), over).min(kept_limit(f.target(), kept_cap())).saturating_sub(loose);
+        let floor = floor_at(kept_floor(), over).min(kept_limit(f.target(), kept_cap()));
+        let floor = floor_beside(floor, loose, f.used > f.target());
         let mut most = if over { KEPT_DROP_A_FRAME } else { u64::MAX };
         while free < asked && self.kept_bytes > floor {
             let Some(bytes) = self.drop_oldest(frame) else { break };
@@ -2387,6 +2388,23 @@ fn floor_at(asked: u64, over: bool) -> u64 {
     if over { asked.min(KEPT_FLOOR_OVER) } else { asked }
 }
 
+/// What of `floor` the kept textures hold beside `loose` bytes of finer levels no one asked for.
+/// Past the card's target the two share it. Under the target, where only the reserve for the next
+/// frames' textures is short ([`crate::cardmem::Figures::reserve`]), the kept ones have all of it:
+/// shared there too, the finer levels took the whole floor of an 8 GB card. The kept side then stood
+/// at 0 MB with 300 MB of the card free, and in an hour a million textures were dropped of which
+/// 750,000 were asked for again (390,000 came back from the PC's memory, the rest from the disk); a
+/// drop of one gives the card nothing either while its heap has others.
+/// `LARP_KEPT_OWN_FLOOR=0`: shared always.
+fn floor_beside(floor: u64, loose: u64, past_target: bool) -> u64 {
+    if past_target || !own_floor() { floor.saturating_sub(loose) } else { floor }
+}
+
+fn own_floor() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| larp_core::switch::on_by_default("LARP_KEPT_OWN_FLOOR"));
+    crate::abab::way("kept_floor").unwrap_or(*ON)
+}
+
 /// Minimum kept mip textures retained even while over the VRAM target
 /// (`LARP_KEPT_FLOOR_MB`, default `384` MiB; `0` disables). Prevents dropping
 /// all kept textures to 0 MB and thrashing the streamer on tight budgets,
@@ -2425,6 +2443,14 @@ mod growth_tests {
         // Less kept than the plain ceiling: that one.
         assert_eq!(with_room(278 * MB, 0, 6500 * MB, 6676 * MB), 278 * MB);
         assert_eq!(with_room(278 * MB, 0, 0, 20_000 * MB), KEPT_MOST);
+    }
+
+    #[test]
+    fn finer_levels_take_nothing_of_the_kept_floor_while_the_card_is_under_its_target() {
+        const MB: u64 = 1 << 20;
+        assert_eq!(floor_beside(278 * MB, 400 * MB, false), 278 * MB);
+        assert_eq!(floor_beside(278 * MB, 208 * MB, true), 70 * MB);
+        assert_eq!(floor_beside(278 * MB, 400 * MB, true), 0);
     }
 
     #[test]
