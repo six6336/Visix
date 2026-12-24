@@ -629,6 +629,36 @@ pub(crate) fn landed(queue: usize, list: &HostList, sent: Sending) {
     landed_on(queue, &list.zones, sent);
 }
 
+/// `LARP_CARD_TIMES_FILE=<path>`, with the sums on: every stretch of the
+/// frames 20 to 22 of each report's window goes to that file too, a line
+/// each: the queue, the first and the last timestamp, and the mark's name,
+/// which for a draw then has its targets behind it. For seeing a frame in
+/// the order the card ran it.
+pub(crate) fn times_file() -> bool {
+    line_file().is_some()
+}
+
+fn line_file() -> Option<&'static Mutex<std::fs::File>> {
+    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    FILE.get_or_init(|| {
+        let path = std::env::var_os("LARP_CARD_TIMES_FILE").filter(|_| times())?;
+        std::fs::File::create(path).ok().map(Mutex::new)
+    })
+    .as_ref()
+}
+
+fn to_file(queue: usize, marks: &[Mark], t: &[u64]) {
+    let Some(file) = line_file().filter(|_| (20..23).contains(&FRAMES.load(Ordering::Relaxed))) else {
+        return;
+    };
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    for (k, mark) in marks.iter().enumerate() {
+        let _ = writeln!(text, "{queue}\t{}\t{}\t{}", t[k], t[k + 1], mark.name);
+    }
+    let _ = std::io::Write::write_all(&mut *file.lock().unwrap_or_else(|e| e.into_inner()), text.as_bytes());
+}
+
 /// [`landed`] for a list whose marks are `zones`.
 fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
     let m = zones.marks();
@@ -640,6 +670,7 @@ fn landed_on(queue: usize, zones: &OnList, sent: Sending) {
     let t = unsafe { std::slice::from_raw_parts(stamps.at, m.closed + usize::from(m.probed)) };
     if times() {
         sum(queue, &m.marks, t);
+        to_file(queue, &m.marks, t);
         // The list's end: its close, or behind the read-back a close that
         // measured it took first, so that the time to the next list holds
         // one read-back as any list's does.

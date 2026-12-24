@@ -47,8 +47,12 @@ fn needs(
     {
         return None;
     }
-    if made.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) {
-        (direct && clear_format(format).is_some()).then_some(Zeros::Clear)
+    if direct
+        && made.contains(D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)
+        && clear_format(format).is_some()
+        && !(made.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) && crate::abab::way("clear") == Some(false))
+    {
+        Some(Zeros::Clear)
     } else {
         made.contains(D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS).then_some(Zeros::Copy)
     }
@@ -379,6 +383,8 @@ mod tests {
         assert_eq!(needs(to(LAYOUT_UNORDERED_ACCESS), 1, uav, 28, 1, false), Some(Zeros::Copy));
         // A compute list has no clear of a render target.
         assert_eq!(needs(to(LAYOUT_SHADER_RESOURCE), 1, rt, 28, 1, false), None);
+        // One the shaders write too is copied over there.
+        assert_eq!(needs(to(LAYOUT_UNORDERED_ACCESS), 1, rt | uav, 28, 1, false), Some(Zeros::Copy));
         // Drawn over, kept, of several samples, or a depth texture.
         assert_eq!(needs(to(LAYOUT_RENDER_TARGET), 1, rt, 28, 1, true), None);
         assert_eq!(needs(to(LAYOUT_SHADER_RESOURCE), 0, rt, 28, 1, true), None);
@@ -545,6 +551,165 @@ mod tests {
                     let row = std::slice::from_raw_parts(at.cast::<u8>().add(y * pitch), width as usize * 8);
                     assert!(row.iter().all(|&b| b == 0), "{how:?}: row {y}");
                 }
+                back.Unmap(0, None);
+            }
+        }
+    }
+
+    /// A texture made a render target only to be cleared (`crate::poolheap::clearable`) and taken back
+    /// to be read without discard ([`read_keep`]) holds what the clear and the shaders' writes after it
+    /// left, on the card: in a heap, cleared as a target, written in its upper half through unordered
+    /// access, let go into the undefined layout and taken out of it again.
+    #[test]
+    #[ignore = "requires D3D12 hardware"]
+    fn d3d12_a_texture_let_go_and_taken_back_without_discard_keeps_its_content() {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        const NO_ACCESS: u32 = 0x8000_0000;
+        let host = crate::host::host().expect("D3D12 device");
+        let device: ID3D12Device10 = host.device.cast().expect("ID3D12Device10");
+        let (width, height) = (1920u32, 1080u32);
+        for (format, bytes) in [
+            (DXGI_FORMAT_R16G16B16A16_FLOAT, 8usize),
+            (DXGI_FORMAT_R8G8B8A8_UNORM, 4),
+            (DXGI_FORMAT_R16_FLOAT, 2),
+            (DXGI_FORMAT_R8_UNORM, 1),
+            (DXGI_FORMAT_R32G32_UINT, 8),
+        ] {
+            let desc = D3D12_RESOURCE_DESC1 {
+                Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                Width: u64::from(width),
+                Height: height,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                ..Default::default()
+            };
+            unsafe {
+                let mut heap: Option<ID3D12Heap> = None;
+                device
+                    .CreateHeap(
+                        &D3D12_HEAP_DESC {
+                            SizeInBytes: 32 << 20,
+                            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                            ..Default::default()
+                        },
+                        &mut heap,
+                    )
+                    .expect("heap");
+                let mut texture: Option<ID3D12Resource> = None;
+                device
+                    .CreatePlacedResource2(heap.as_ref().expect("heap"), 0, &desc, D3D12_BARRIER_LAYOUT_UNDEFINED, None, None, &mut texture)
+                    .expect("texture");
+                let texture = texture.expect("texture");
+                let plain = texture.GetDesc();
+                let (mut footprint, mut total) = (D3D12_PLACED_SUBRESOURCE_FOOTPRINT::default(), 0u64);
+                host.device.GetCopyableFootprints(&plain, 0, 1, 0, Some(&mut footprint), None, None, Some(&mut total));
+                let mut back: Option<ID3D12Resource> = None;
+                host.device
+                    .CreateCommittedResource(
+                        &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+                        D3D12_HEAP_FLAG_NONE,
+                        &D3D12_RESOURCE_DESC {
+                            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                            Width: total,
+                            Height: 1,
+                            DepthOrArraySize: 1,
+                            MipLevels: 1,
+                            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                            ..Default::default()
+                        },
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        None,
+                        &mut back,
+                    )
+                    .expect("buffer");
+                let back = back.expect("buffer");
+                let views = |flags| -> ID3D12DescriptorHeap {
+                    host.device
+                        .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC {
+                            Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                            NumDescriptors: 1,
+                            Flags: flags,
+                            NodeMask: 0,
+                        })
+                        .expect("views")
+                };
+                let (shown, plain_views) = (views(D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE), views(D3D12_DESCRIPTOR_HEAP_FLAG_NONE));
+                for at in [shown.GetCPUDescriptorHandleForHeapStart(), plain_views.GetCPUDescriptorHandleForHeapStart()] {
+                    host.device.CreateUnorderedAccessView(&texture, None::<&ID3D12Resource>, None, at);
+                }
+                let allocator: ID3D12CommandAllocator =
+                    host.device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).expect("allocator");
+                let list: ID3D12GraphicsCommandList7 = host
+                    .device
+                    .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None::<&ID3D12PipelineState>)
+                    .expect("list");
+                let go = |sync: [u32; 2], access: [u32; 2], layout: [u32; 2], flags| {
+                    record(&list, &[], &[Texture { sync, access, layout, resource: texture.as_raw(), sub: WHOLE, flags }])
+                };
+                go([0, SYNC_RENDER_TARGET], [NO_ACCESS, ACCESS_RENDER_TARGET], [LAYOUT_UNDEFINED, LAYOUT_RENDER_TARGET], BARRIER_FLAG_DISCARD);
+                clear_range(&list, &texture, WHOLE);
+                go(
+                    [SYNC_RENDER_TARGET, SYNC_ALL],
+                    [ACCESS_RENDER_TARGET, ACCESS_UNORDERED_ACCESS],
+                    [LAYOUT_RENDER_TARGET, LAYOUT_UNORDERED_ACCESS],
+                    0,
+                );
+                list.SetDescriptorHeaps(&[Some(shown.clone())]);
+                // (Ragged edges: parts of a compressed block.)
+                let half = RECT { left: 3, top: 5, right: width as i32 - 7, bottom: height as i32 / 2 + 3 };
+                list.ClearUnorderedAccessViewUint(
+                    shown.GetGPUDescriptorHandleForHeapStart(),
+                    plain_views.GetCPUDescriptorHandleForHeapStart(),
+                    &texture,
+                    &[0x41; 4],
+                    &[half],
+                );
+                go([SYNC_ALL, 0], [ACCESS_UNORDERED_ACCESS, NO_ACCESS], [LAYOUT_UNORDERED_ACCESS, LAYOUT_UNDEFINED], 0);
+                go([0, SYNC_ALL], [NO_ACCESS, ACCESS_COMMON], [LAYOUT_UNDEFINED, LAYOUT_SHADER_RESOURCE], 0);
+                go([SYNC_ALL, SYNC_ALL], [ACCESS_COMMON; 2], [LAYOUT_SHADER_RESOURCE, LAYOUT_COPY_SOURCE], 0);
+                list.CopyTextureRegion(
+                    &D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: std::mem::transmute_copy(&back),
+                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { PlacedFootprint: footprint },
+                    },
+                    0,
+                    0,
+                    0,
+                    &D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: std::mem::transmute_copy(&texture),
+                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                    },
+                    None,
+                );
+                list.Close().expect("Close");
+                let done: ID3D12Fence = host.device.CreateFence(0, D3D12_FENCE_FLAG_NONE).expect("fence");
+                host.tiles_send(false, |queue| {
+                    queue.ExecuteCommandLists(&[Some(list.cast().expect("list"))]);
+                    queue.Signal(&done, 1).expect("Signal");
+                });
+                done.SetEventOnCompletion(1, windows::Win32::Foundation::HANDLE::default()).expect("wait");
+                host.device.GetDeviceRemovedReason().expect("device removed");
+                let mut at = std::ptr::null_mut();
+                back.Map(0, None, Some(&mut at)).expect("Map");
+                let pitch = footprint.Footprint.RowPitch as usize;
+                let mut written = 0usize;
+                for y in 0..height as usize {
+                    let row = std::slice::from_raw_parts(at.cast::<u8>().add(y * pitch), width as usize * bytes);
+                    for (x, texel) in row.chunks(bytes).enumerate() {
+                        let inside = (half.left..half.right).contains(&(x as i32)) && (half.top..half.bottom).contains(&(y as i32));
+                        assert_eq!(texel.iter().any(|&b| b != 0), inside, "{format:?}: ({x}, {y})");
+                        written += usize::from(inside);
+                    }
+                }
+                assert!(written > 0);
                 back.Unmap(0, None);
             }
         }

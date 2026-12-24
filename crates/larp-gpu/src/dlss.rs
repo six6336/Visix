@@ -1807,7 +1807,10 @@ fn reconstruct(
 
 /// Plain DLSS's feature while Ray Reconstruction does the frames: given back
 /// after [`SrIdle::AFTER`] dispatches in a row without it, as the card need
-/// not hold both; kept for the run once it was needed again soon after.
+/// not hold both; once it was needed again soon after, only after
+/// [`SrIdle::KEPT`] of them (making it holds the game for half a second, and
+/// standing by it takes 170-220 MB that the textures and the geometry of a
+/// full card need).
 struct SrIdle {
     in_a_row: AtomicU64,
     last: AtomicU64,
@@ -1822,13 +1825,15 @@ static SR_IDLE: SrIdle =
 impl SrIdle {
     const AFTER: u64 = 180;
     const SOON: u64 = 900;
+    /// Two and a half minutes at 30 frames a second.
+    const KEPT: u64 = 4500;
 
     /// Ray Reconstruction did `dispatch`: whether the feature goes now.
     fn due(&self, dispatch: u64) -> bool {
         let follows = self.last.swap(dispatch, Relaxed).wrapping_add(1) == dispatch;
         let n = if follows { self.in_a_row.load(Relaxed) + 1 } else { 1 };
         self.in_a_row.store(n, Relaxed);
-        n == Self::AFTER && !self.keep.load(Relaxed)
+        n == if self.keep.load(Relaxed) { Self::KEPT } else { Self::AFTER }
     }
 
     fn after_reconstruction(&self, ctx: &Context, dispatch: u64) {
@@ -1847,7 +1852,7 @@ impl SrIdle {
     fn needed(&self, dispatch: u64) {
         let gone = self.gone_at.swap(0, Relaxed);
         if gone != 0 && dispatch.wrapping_sub(gone) < Self::SOON && !self.keep.swap(true, Relaxed) {
-            tracing::info!("DLSS: the plain feature was needed again soon; kept for this run");
+            tracing::info!("DLSS: the plain feature was needed again soon; from now on it is kept for {} dispatches without it", Self::KEPT);
         }
     }
 }
@@ -2319,7 +2324,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
     #[test]
-    fn plain_dlss_goes_after_a_run_of_reconstructed_frames_and_stays_once_needed_soon() {
+    fn plain_dlss_goes_after_a_run_of_reconstructed_frames_and_later_once_needed_soon() {
         let idle = SrIdle {
             in_a_row: AtomicU64::new(0),
             last: AtomicU64::new(0),
@@ -2334,7 +2339,8 @@ mod tests {
         idle.gone_at.store(400, Relaxed);
         idle.needed(500);
         assert!(idle.keep.load(Relaxed));
-        assert!((1000..2000).all(|d| !idle.due(d)));
+        assert!((1000..999 + SrIdle::KEPT).all(|d| !idle.due(d)));
+        assert!(idle.due(999 + SrIdle::KEPT));
     }
 
 

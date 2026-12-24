@@ -435,8 +435,42 @@ fn sleep_enabled() -> bool {
     })
 }
 
+/// Who waits before a game tick.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sleeper {
+    Nobody,
+    /// The driver (`NvAPI_D3D_Sleep`, or Streamline's).
+    Driver,
+    /// The layer ([`crate::leadpace`]).
+    Layer,
+}
+
+/// The layer, which keeps the card from standing between two frames; the driver while a frame
+/// generator is asked for, whose pictures it paces, and with `LARP_REFLEX_SLEEP=driver`.
+fn sleeper() -> Sleeper {
+    static DRIVER: OnceLock<bool> = OnceLock::new();
+    match (crate::abab::way("reflex_sleep"), crate::abab::way("reflex_lead"), crate::abab::way("reflex_none")) {
+        (Some(second), ..) => return if second { Sleeper::Nobody } else { Sleeper::Driver },
+        (_, Some(second), _) => return if second { Sleeper::Layer } else { Sleeper::Driver },
+        (.., Some(second)) => return if second { Sleeper::Layer } else { Sleeper::Nobody },
+        _ => {}
+    }
+    let driver = *DRIVER.get_or_init(|| std::env::var("LARP_REFLEX_SLEEP").is_ok_and(|v| v.trim().eq_ignore_ascii_case("driver")));
+    choose_sleeper(sleep_enabled(), driver, crate::dlssfg::asked_count() != 0 || crate::xefg::on())
+}
+
+fn choose_sleeper(enabled: bool, driver: bool, generated: bool) -> Sleeper {
+    if !enabled {
+        Sleeper::Nobody
+    } else if driver || generated {
+        Sleeper::Driver
+    } else {
+        Sleeper::Layer
+    }
+}
+
 /// The title's update thread is about to run a game tick: the driver's
-/// sleep, then the simulation of a new frame begins.
+/// sleep or the layer's wait, then the simulation of a new frame begins.
 pub fn tick_begin() {
     let Some(api) = api() else {
         larp_core::phase::tick_begin(0);
@@ -444,7 +478,15 @@ pub fn tick_begin() {
     };
     let frame = number();
     let mut slept_us = 0u64;
-    if sleep_enabled() {
+    let sleeper = sleeper();
+    if sleeper != Sleeper::Layer {
+        crate::leadpace::off();
+    }
+    if sleeper == Sleeper::Layer {
+        let _zone = larp_tracy::zone!("Reflex: the layer's wait before the game tick");
+        slept_us = crate::leadpace::before_tick();
+        slept(slept_us);
+    } else if sleeper == Sleeper::Driver {
         let _zone = larp_tracy::zone!("Reflex: the driver's sleep before the game tick");
         let before = Instant::now();
         let refused = if api.streamline {
@@ -529,6 +571,7 @@ pub fn frame_posted(token: u64) {
 pub(crate) fn submit_begin() {
     larp_core::phase::submit_begin();
     let Some(api) = api() else { return };
+    crate::leadpace::frame_begins();
     let frame = {
         let mut submitting = submitting();
         let frame = submitting.posted.pop_front().unwrap_or_else(|| (number(), false));
@@ -583,10 +626,11 @@ pub(crate) fn line() {
     }
     if sleeps != 0 {
         tracing::info!(
-            "  Reflex: {} sleeps before a game tick since the last line, {:.1} ms on average, the longest {:.1} ms",
+            "  Reflex: {} sleeps before a game tick since the last line, {:.1} ms on average, the longest {:.1} ms{}",
             sleeps,
             slept as f64 / 1e3 / sleeps as f64,
             longest as f64 / 1e3,
+            crate::leadpace::line().unwrap_or_default(),
         );
     }
     // Input latency from Reflex's frame reports (Skodar's Streamline), with the driver's
@@ -644,6 +688,15 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::parse_sleep_enabled;
+
+    #[test]
+    fn the_layer_waits_unless_pictures_are_generated_or_the_driver_is_asked_for() {
+        use super::{Sleeper, choose_sleeper};
+        assert_eq!(choose_sleeper(true, false, false), Sleeper::Layer);
+        assert_eq!(choose_sleeper(true, false, true), Sleeper::Driver);
+        assert_eq!(choose_sleeper(true, true, false), Sleeper::Driver);
+        assert_eq!(choose_sleeper(false, true, true), Sleeper::Nobody);
+    }
 
     #[test]
     fn reflex_sleep_defaults_on_and_honors_disable_values() {

@@ -296,6 +296,10 @@ pub fn run_on_gpu(
                 }
             }
         }
+        // The table's list as a constant buffer: the view at heap slot 0, as `t252`'s.
+        for k in 0..shader.flat_tables.len() {
+            list.SetComputeRootConstantBufferView((1 + views.len() + k) as u32, zero_va);
+        }
 
         let ud_len = shader.user_data_dwords().max(1) as usize;
         let mut ud = vec![0u32; ud_len];
@@ -560,6 +564,20 @@ unsafe fn create_compute_pipeline(
                 Descriptor: D3D12_ROOT_DESCRIPTOR1 {
                     ShaderRegister: u32::from(slot),
                     RegisterSpace: emit::ROOT_CBV_SPACE,
+                    Flags: D3D12_ROOT_DESCRIPTOR_FLAG_NONE,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        });
+    }
+    assert!(shader.promo_cbvs.is_empty(), "these kernels read no constant view of a table");
+    for &(slot, _) in &shader.flat_tables {
+        params.push(D3D12_ROOT_PARAMETER1 {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+            Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                    ShaderRegister: u32::from(slot),
+                    RegisterSpace: emit::FLAT_TABLE_SPACE,
                     Flags: D3D12_ROOT_DESCRIPTOR_FLAG_NONE,
                 },
             },

@@ -807,6 +807,11 @@ pub(crate) struct Read {
     /// texture what the twin holds ahead of the second (not where the
     /// other layout is UNDEFINED: nothing is held).
     twins: Vec<(bool, usize, std::sync::Arc<crate::resource::Twin>, [u32; 6])>,
+    /// The twins of the depth textures entries take into the unordered access
+    /// layout (`true`) or out of it, whether or not one is given the other's
+    /// content, with the entry's range and whether the twin had memory
+    /// before it (`crate::resource::Twin::moved`).
+    open: Vec<(bool, std::sync::Arc<crate::resource::Twin>, [u32; 6], bool)>,
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
@@ -985,6 +990,18 @@ fn twin_barrier_actions(from: u32, to: u32, flags: u32) -> (bool, Option<bool>) 
         None
     };
     (emit_global, copy)
+}
+
+/// Whether an entry from layout `from` to `to` takes a depth texture into the
+/// unordered access layouts, where shaders write its twin (`Some(true)`), or
+/// out of them.
+fn twin_opens(from: u32, to: u32) -> Option<bool> {
+    (shaders_write_in(from) != shaders_write_in(to)).then_some(shaders_write_in(to))
+}
+
+/// Whether `layout` is an unordered access layout, of any queue.
+pub(crate) fn shaders_write_in(layout: u32) -> bool {
+    matches!(layout, LAYOUT_UNORDERED_ACCESS | 20 | 26)
 }
 
 /// Tighter global-barrier check for a depth-twin texture barrier: avoids emitting
@@ -1168,6 +1185,12 @@ impl Read {
                 // entry does not name: its sync and access also as a global
                 // barrier when touching UAV or shader-visible COMMON.
                 self.take(Global { sync: r.sync, access: r.access });
+            }
+            if written_layout(r.layout[1]) {
+                twin.written.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if let Some(into) = twin_opens(r.layout[0], r.layout[1]) {
+                self.open.push((into, twin.clone(), r.sub, twin.has_memory()));
             }
             if let Some(into_twin) = twin_copy {
                 self.twins.push((into_twin, at, twin, r.sub));
@@ -2105,8 +2128,14 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         for (texture, &(at, says)) in read.textures.iter().zip(&read.says) {
             list.stated(&read.copies[at], texture.sub, texture.layout[1], says);
         }
+        for (_, twin, ..) in &read.open {
+            list.holds_twin(twin);
+        }
         for (_, at, twin, sub) in read.twins.iter().filter(|t| !t.0) {
             list.twin_out(&read.copies[*at], twin, *sub);
+        }
+        for (into, twin, sub, held) in read.open.drain(..) {
+            twin.moved(sub, into, held);
         }
         if crate::perf_flags::deep_barriers() && !read.textures.is_empty() {
             refine_textures(&mut read.textures);

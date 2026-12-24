@@ -25,6 +25,7 @@ use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
 pub mod mouse;
+mod altkeys;
 mod haptics;
 mod taps;
 mod playstation;
@@ -67,6 +68,46 @@ pub fn xinput_pad_present() -> bool {
 #[cfg(not(windows))]
 pub fn xinput_pad_present() -> bool {
     false
+}
+
+/// What the player's keyboard prints on the keys that carry a sign on the US layout (`;`, `[`,
+/// ...), in capitals: for the key-cap prompts (`larp_game::prompts::use_printed_signs`). The
+/// other keys print the same on every layout, or their virtual key follows the layout.
+#[cfg(windows)]
+pub fn printed_signs() -> Vec<(u8, char)> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_CHAR, MapVirtualKeyW};
+    (0xBA..=0xC0)
+        .chain(0xDB..=0xDE)
+        // SAFETY: a plain query of the thread's layout.
+        .filter_map(|vk| Some((vk, printed_sign(unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_CHAR) })?)))
+        .collect()
+}
+
+#[cfg(not(windows))]
+pub fn printed_signs() -> Vec<(u8, char)> {
+    Vec::new()
+}
+
+#[test]
+fn a_key_cap_shows_the_sign_the_keyboard_prints() {
+    assert_eq!(printed_sign(u32::from(';')), Some(';'));
+    assert_eq!(printed_sign(u32::from('\u{15F}')), Some('\u{15E}'));
+    assert_eq!(printed_sign(u32::from('i')), Some('\u{130}'));
+    assert_eq!(printed_sign(0x8000_0000 | u32::from('^')), Some('^'), "a dead key");
+    assert_eq!(printed_sign(u32::from('\u{DF}')), Some('\u{DF}'), "no single capital");
+    assert_eq!(printed_sign(0), None);
+}
+
+/// The capital a key cap shows for `MapVirtualKeyW`'s character of a key; none for a key without
+/// one. A dead key's has the top bit set.
+fn printed_sign(mapped: u32) -> Option<char> {
+    let sign = char::from_u32(mapped & 0xFFFF).filter(|c| !c.is_control() && !c.is_whitespace())?;
+    if sign == 'i' {
+        // Only a Turkish layout has the dotted letter on such a key.
+        return Some('\u{130}');
+    }
+    let mut capital = sign.to_uppercase();
+    Some(capital.next().filter(|_| capital.next().is_none()).unwrap_or(sign))
 }
 
 /// Installs the DualSense adaptive-trigger, R2 vehicle notch, PS5 rumble curve,
@@ -808,7 +849,7 @@ impl Hub {
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
-        let keys = perf_key(keys);
+        let keys = altkeys::without_windows_keys(perf_key(keys));
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
@@ -1728,7 +1769,8 @@ mod host {
     /// Keys held down while our process has focus, none without it.
     pub(super) fn keys() -> Vec<KeyState> {
         let mut down = Vec::new();
-        if focused() {
+        let focused = focused();
+        if focused {
             // Left/right modifier keys only, as devices report them; no
             // mouse buttons (below 0x08).
             let held: Vec<u8> = (0x08..=0xFE_u8)
@@ -1737,6 +1779,11 @@ mod host {
                 .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
                 .collect();
             down.extend(held);
+        }
+        const VK_ESCAPE: u8 = 0x1B;
+        let alt = down.iter().any(|vk| matches!(vk, 0xA4 | 0xA5));
+        if super::altkeys::hold(focused, alt && super::mouse::mnk_enabled()) && !down.contains(&VK_ESCAPE) {
+            down.push(VK_ESCAPE);
         }
         down.into_iter()
             .map(|vk| KeyState {

@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use larp_pipeline::{Cache, Converter};
-use larp_shader::emit::{HostShader, StaticSampler, UserData};
+use larp_shader::emit::{HostShader, PromoCbv, StaticSampler, UserData};
 use larp_shader::resource::RootIndexedView;
 use larp_shader::{HwStage, RootType};
 
@@ -82,6 +82,8 @@ fn build() -> &'static [u8; 32] {
             u8::from(larp_shader::emit::host_native_16bit()),
             u8::from(larp_shader::emit::heap_first_lane()),
         ]);
+        // And how many constant views a pixel program may read from root constant buffers.
+        hash.update(&(larp_shader::emit::promo_pixel_cap() as u32).to_le_bytes());
         // So are the switches a translation reads: without them here a
         // run with a translator switch set is served the translations an
         // earlier run of the same executable cached with the switch unset.
@@ -101,16 +103,27 @@ fn build() -> &'static [u8; 32] {
 }
 
 /// The translation of a console shader container, from the cache when
-/// there is one.
-pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
+/// there is one; with `plain` the one without root constant buffers for
+/// table words and constants (`larp_shader::emit::translate_plain`), an
+/// entry of its own.
+pub(crate) fn host_shader(container: &[u8], plain: bool) -> Result<HostShader, String> {
+    if plain {
+        let translate = |c: &[u8]| larp_shader::emit::translate_plain(c).map_err(|e| e.to_string());
+        return translation(container, "shader-plain.dxil", translate);
+    }
     let translate = |c: &[u8]| larp_shader::emit::translate(c).map_err(|e| e.to_string());
     translation(container, "shader.dxil", translate)
 }
 
 /// The quad mask variant of a pixel program's translation
 /// (`larp_shader::emit::translate_quad_masked`), from the cache when there
-/// is one: an entry of its own, beside the program's translation.
-pub(crate) fn host_shader_quad_masked(container: &[u8]) -> Result<HostShader, String> {
+/// is one: an entry of its own, beside the program's translation. `plain` as
+/// for [`host_shader`].
+pub(crate) fn host_shader_quad_masked(container: &[u8], plain: bool) -> Result<HostShader, String> {
+    if plain {
+        let translate = |c: &[u8]| larp_shader::emit::translate_quad_masked_plain(c).map_err(|e| e.to_string());
+        return translation(container, "shader-quad-mask-plain.dxil", translate);
+    }
     let translate = |c: &[u8]| larp_shader::emit::translate_quad_masked(c).map_err(|e| e.to_string());
     translation(container, "shader-quad-mask.dxil", translate)
 }
@@ -213,7 +226,7 @@ fn cached(
     (converter.translate)(container)
 }
 
-const MAGIC: &[u8; 4] = b"VSH1";
+const MAGIC: &[u8; 4] = b"VSH2";
 const STAGES: [HwStage; 8] = [
     HwStage::Ls,
     HwStage::Hs,
@@ -291,6 +304,17 @@ fn encode(s: &HostShader) -> Vec<u8> {
     for slots in [&s.root_cbvs, &s.root_srvs, &s.root_uavs] {
         word(&mut out, slots.len() as u32);
         out.extend(slots);
+    }
+    word(&mut out, s.flat_tables.len() as u32);
+    for &(slot, entries) in &s.flat_tables {
+        word(&mut out, u32::from(slot));
+        word(&mut out, entries);
+    }
+    word(&mut out, s.promo_cbvs.len() as u32);
+    for c in &s.promo_cbvs {
+        for value in [u32::from(c.slot), u32::from(c.entry), u32::from(c.reg), c.bytes] {
+            word(&mut out, value);
+        }
     }
     word(&mut out, s.root_indexed_views.len() as u32);
     for view in &s.root_indexed_views {
@@ -382,6 +406,21 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     let root_srvs = r.list()?;
     let root_uavs = r.list()?;
     let n = r.word()? as usize;
+    let mut flat_tables = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        flat_tables.push((u8::try_from(r.word()?).ok()?, r.word()?));
+    }
+    let n = r.word()? as usize;
+    let mut promo_cbvs = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        promo_cbvs.push(PromoCbv {
+            slot: u8::try_from(r.word()?).ok()?,
+            entry: u16::try_from(r.word()?).ok()?,
+            reg: u8::try_from(r.word()?).ok()?,
+            bytes: r.word()?,
+        });
+    }
+    let n = r.word()? as usize;
     let mut root_indexed_views = Vec::with_capacity(n.min(256));
     for _ in 0..n {
         root_indexed_views.push(RootIndexedView {
@@ -416,6 +455,8 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         samplers,
         static_samplers,
         root_cbvs,
+        flat_tables,
+        promo_cbvs,
         root_srvs,
         root_uavs,
         root_indexed_views,
@@ -430,6 +471,27 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
 #[cfg(test)]
 #[path = "../../larp-shader/tests/page_boundaries/dispatch.rs"]
 mod page_boundary;
+
+/// What a translation says of its root constant buffers comes back from the
+/// disk as it was.
+#[cfg(test)]
+#[test]
+fn root_constant_buffers_are_kept_on_disk() {
+    let mut shader = larp_shader::emit::host::stub_ps();
+    shader.flat_tables = vec![(1, 5), (7, 1 << 14)];
+    shader.promo_cbvs = vec![
+        PromoCbv { slot: 1, entry: 300, reg: 0, bytes: 65_280 },
+        PromoCbv { slot: 7, entry: 0, reg: 1, bytes: 12 },
+    ];
+    let deltas = RootType::Other(larp_shader::emit::USER_PROMO_DELTAS);
+    shader.user_data.push(UserData { index: 9, slot: 0, root: deltas, dword: 0 });
+    let back = decode(&encode(&shader)).expect("decodes");
+    assert_eq!(back.flat_tables, shader.flat_tables);
+    assert_eq!(back.promo_cbvs, shader.promo_cbvs);
+    assert_eq!(back.user_data.last().map(|u| (u.index, u.root)), Some((9, deltas)));
+    assert_eq!(back.root_indexed_views.len(), shader.root_indexed_views.len());
+    assert_eq!(back.dxil, shader.dxil);
+}
 
 #[cfg(test)]
 #[test]

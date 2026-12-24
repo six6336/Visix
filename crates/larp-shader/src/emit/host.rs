@@ -140,7 +140,8 @@ impl Host {
     }
 
     /// The root signature for these stages: user data of stage k is root
-    /// parameter k, root views follow.
+    /// parameter k, root views follow, then each stage's tables' lists as
+    /// constant buffers and its promoted constant views.
     pub fn root_signature_for(
         &self,
         stages: &[(&HostShader, D3D12_SHADER_VISIBILITY)],
@@ -186,6 +187,25 @@ impl Host {
                 },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
             });
+        }
+        for &(s, vis) in stages {
+            let lists = (s.flat_tables.iter())
+                .map(|t| (t.0, super::FLAT_TABLE_SPACE, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC_WHILE_SET_AT_EXECUTE));
+            let promoted =
+                (s.promo_cbvs.iter()).map(|c| (c.reg, super::PROMO_CBV_SPACE, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE));
+            for (register, space, flags) in lists.chain(promoted) {
+                params.push(D3D12_ROOT_PARAMETER1 {
+                    ParameterType: D3D12_ROOT_PARAMETER_TYPE_CBV,
+                    Anonymous: D3D12_ROOT_PARAMETER1_0 {
+                        Descriptor: D3D12_ROOT_DESCRIPTOR1 {
+                            ShaderRegister: u32::from(register),
+                            RegisterSpace: space,
+                            Flags: flags,
+                        },
+                    },
+                    ShaderVisibility: vis,
+                });
+            }
         }
         let mut samplers = Vec::new();
         for &(s, vis) in stages {
@@ -576,18 +596,26 @@ fn stub(pixel: bool, outputs: Vec<SigElement>) -> HostShader {
         })
         .collect();
     s.m.terminate(b, Term::Ret);
+    let stage = if pixel {
+        crate::native::HwStage::Ps
+    } else {
+        crate::native::HwStage::Vs
+    };
+    bare(stage, s.finish(), Vec::new())
+}
+
+/// The container `dxil` as a shader of `stage` that reads the root SRVs `root_srvs` alone.
+pub(super) fn bare(stage: crate::native::HwStage, dxil: Vec<u8>, root_srvs: Vec<u8>) -> HostShader {
     HostShader {
-        stage: if pixel {
-            crate::native::HwStage::Ps
-        } else {
-            crate::native::HwStage::Vs
-        },
-        dxil: s.finish(),
+        stage,
+        dxil,
         user_data: Vec::new(),
         samplers: Vec::new(),
         static_samplers: Vec::new(),
         root_cbvs: Vec::new(),
-        root_srvs: Vec::new(),
+        flat_tables: Vec::new(),
+        promo_cbvs: Vec::new(),
+        root_srvs,
         root_uavs: Vec::new(),
         root_indexed_views: Vec::new(),
         half_views: Vec::new(),

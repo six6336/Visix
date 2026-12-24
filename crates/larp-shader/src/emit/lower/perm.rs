@@ -328,6 +328,8 @@ mod tests {
                 static_samplers: Vec::new(),
                 samplers: l.samplers,
                 root_cbvs: l.root_cbvs,
+                flat_tables: l.flat_tables,
+                promo_cbvs: l.promo_cbvs,
                 root_srvs: l.root_srvs,
                 root_uavs: l.root_uavs,
                 root_indexed_views: res.root_indexed_views.clone(),
@@ -600,6 +602,11 @@ mod tests {
                         1 => list.SetComputeRootShaderResourceView(param, zero_va),
                         _ => list.SetComputeRootUnorderedAccessView(param, zero_va),
                     }
+                }
+                // The table's list as a constant buffer: the view at heap slot 0, as `t252`'s.
+                assert!(shader.promo_cbvs.is_empty(), "these programs read no constant view of a table");
+                for k in 0..shader.flat_tables.len() {
+                    list.SetComputeRootConstantBufferView((1 + views.len() + k) as u32, zero_va);
                 }
                 let dwords = shader.user_data_dwords().max(1) as usize;
                 for (i, case) in cases.iter().enumerate() {

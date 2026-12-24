@@ -210,6 +210,22 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         0x79 => "F10",
         0x7A => "F11",
         0x7B => "F12",
+        0x60 => "Num0",
+        0x61 => "Num1",
+        0x62 => "Num2",
+        0x63 => "Num3",
+        0x64 => "Num4",
+        0x65 => "Num5",
+        0x66 => "Num6",
+        0x67 => "Num7",
+        0x68 => "Num8",
+        0x69 => "Num9",
+        0x6A => "Num*",
+        0x6B => "Num+",
+        0x6D => "Num-",
+        0x6E => "Num.",
+        0x6F => "Num/",
+        0xBA..=0xC0 | 0xDB..=0xDE => sign_label(virtual_key)?,
         b'0'..=b'9' => {
             let at = usize::from(virtual_key - b'0');
             DIGITS.get(at..=at)?
@@ -222,6 +238,38 @@ fn key_label(virtual_key: u8) -> Option<&'static str> {
         }
         _ => return None,
     })
+}
+
+/// What a key cap shows for a key that prints a sign on the US layout: what the player's
+/// keyboard prints on it ([`use_printed_signs`]; on a Turkish one many of these keys print a
+/// letter), else the US sign.
+fn sign_label(virtual_key: u8) -> Option<&'static str> {
+    if let Some((_, printed)) = PRINTED_SIGNS.get().into_iter().flatten().find(|(vk, _)| *vk == virtual_key) {
+        return Some(printed);
+    }
+    Some(match virtual_key {
+        0xBA => ";",
+        0xBB => "=",
+        0xBC => ",",
+        0xBD => "-",
+        0xBE => ".",
+        0xBF => "/",
+        0xC0 => "`",
+        0xDB => "[",
+        0xDC => "\\",
+        0xDD => "]",
+        0xDE => "'",
+        _ => return None,
+    })
+}
+
+/// What the player's keyboard prints on the keys of [`sign_label`].
+static PRINTED_SIGNS: OnceLock<Vec<(u8, String)>> = OnceLock::new();
+
+/// Has the prompts name the keys that print a sign as `printed` gives them
+/// (`gameinput::printed_signs`). Called before the hook is placed; `false` when given already.
+pub fn use_printed_signs(printed: Vec<(u8, char)>) -> bool {
+    PRINTED_SIGNS.set(printed.into_iter().map(|(vk, sign)| (vk, sign.to_string())).collect()).is_ok()
 }
 
 /// The letter the player's keyboard prints where the US layout has each of A to Z, for
@@ -242,8 +290,8 @@ static BOUND_KEYS: OnceLock<Vec<(PadControl, Vec<u8>)>> = OnceLock::new();
 /// Has the prompts show `keys` (each control's keys, first choice first)
 /// instead of the stand-in pad's. Called before the hook is placed; `false`
 /// when keys were given already. A control that none of its keys can name
-/// (bound to the mouse wheel, or not at all: the right stick is the mouse)
-/// keeps its gamepad picture.
+/// (not bound at all) keeps its gamepad picture; the right stick's
+/// directions are the mouse then ([`mouse_labels`]).
 pub fn use_bound_keys(keys: Vec<(PadControl, Vec<u8>)>) -> bool {
     BOUND_KEYS.set(keys).is_ok()
 }
@@ -253,22 +301,47 @@ fn input_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
 }
 
 /// [`input_labels`] with the bound keys given: with them, a control shows
-/// the first of its keys that has a label; without, the stand-in pad's key.
+/// the first of its keys that has a label (an icon of several directions
+/// their arrow keys, when they have those); without, the stand-in pad's key.
 fn labels_for(
     bound: Option<&[(PadControl, Vec<u8>)]>,
     controls: &[PadControl],
 ) -> Option<Vec<&'static str>> {
+    let Some(bound) = bound else {
+        return controls.iter().map(|&control| key_label(fallback_key(control))).collect();
+    };
+    let keys = |control: PadControl| {
+        bound.iter().filter(move |(bound_to, _)| *bound_to == control).flat_map(|(_, keys)| keys).copied()
+    };
+    let arrow = |key: &u8| (VK_LEFT..=VK_DOWN).contains(key);
+    let arrows = controls.len() > 1 && controls.iter().all(|&control| keys(control).any(|key| arrow(&key)));
     controls
         .iter()
-        .map(|&control| match bound {
-            Some(bound) => bound
+        .map(|&control| keys(control).filter(|key| !arrows || arrow(key)).find_map(key_label))
+        .collect::<Option<_>>()
+        .or_else(|| mouse_labels(controls))
+}
+
+/// What the right stick's directions show when no key moves it: the mouse,
+/// which does. Only with mouse & keyboard's keys.
+///
+/// Ported from Beer (`crates/beer-game/src/prompts.rs`), GPL-3.0-or-later.
+fn mouse_labels(controls: &[PadControl]) -> Option<Vec<&'static str>> {
+    use PadControl as C;
+    match controls {
+        [C::RightStickUp] => Some(vec!["M\u{2191}"]),
+        [C::RightStickDown] => Some(vec!["M\u{2193}"]),
+        [C::RightStickLeft] => Some(vec!["M\u{2190}"]),
+        [C::RightStickRight] => Some(vec!["M\u{2192}"]),
+        [_, _, ..]
+            if controls
                 .iter()
-                .filter(|(bound_to, _)| *bound_to == control)
-                .flat_map(|(_, keys)| keys)
-                .find_map(|&key| key_label(key)),
-            None => key_label(fallback_key(control)),
-        })
-        .collect()
+                .all(|c| matches!(c, C::RightStickUp | C::RightStickDown | C::RightStickLeft | C::RightStickRight)) =>
+        {
+            Some(vec!["Mouse"])
+        }
+        _ => None,
+    }
 }
 
 /// The key cap: a rounded square, clockwise.
@@ -686,7 +759,7 @@ mod tests {
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
-    use larp_core::pad::{PadControl, VK_BACK, VK_RETURN, fallback_key};
+    use larp_core::pad::{PadControl, VK_BACK, VK_DOWN, VK_LEFT, VK_RETURN, VK_RIGHT, VK_UP, fallback_key};
     use larp_formats::gfx::{Contour, Edge, Point};
 
     use super::fixtures::{
@@ -1062,10 +1135,64 @@ mod tests {
         assert_eq!(labels_for(Some(&bound), &[PadControl::A]), Some(vec!["Shift"]));
         assert_eq!(labels_for(Some(&bound), &[PadControl::RightTrigger]), Some(vec!["LMB"]));
         assert_eq!(labels_for(Some(&bound), &[PadControl::X, PadControl::Y]), Some(vec!["Space", "5"]));
-        // Not bound (the right stick is the mouse): the gamepad picture stays.
-        assert_eq!(labels_for(Some(&bound), &[PadControl::RightStickUp]), None);
+        // Not bound: the gamepad picture stays.
+        assert_eq!(labels_for(Some(&bound), &[PadControl::RightStick]), None);
+        assert_eq!(labels_for(Some(&bound), &[]), Some(vec![]));
         // Without bindings, the stand-in pad's keys.
         assert_eq!(labels_for(None, &[PadControl::A]), Some(vec!["\u{21B5}"]));
+    }
+
+    /// Every icon of the right stick kept its picture with mouse & keyboard, whose mouse
+    /// is that stick.
+    #[test]
+    fn the_right_stick_without_keys_is_the_mouse() {
+        use super::labels_for;
+        let bound = vec![(PadControl::A, vec![0x20]), (PadControl::RightStick, vec![b'C'])];
+        let shown = |icon| labels_for(Some(&bound), controls(icon).unwrap());
+        assert_eq!(shown(21), Some(vec!["M\u{2191}"]));
+        assert_eq!(shown(24), Some(vec!["M\u{2192}"]));
+        for icon in [26, 27, 28, 29, 59] {
+            assert_eq!(shown(icon), Some(vec!["Mouse"]), "{icon}");
+        }
+        assert_eq!(shown(25), Some(vec!["C"]), "the click has a key");
+        // The left stick's keys not bound: not the mouse.
+        assert_eq!(shown(17), None);
+        // With keys of its own the stick shows them, and the stand-in pad has some.
+        let keys = vec![(PadControl::RightStickUp, vec![b'I'])];
+        assert_eq!(labels_for(Some(&keys), controls(21).unwrap()), Some(vec!["I"]));
+        assert_eq!(labels_for(None, controls(21).unwrap()), Some(vec!["I"]));
+    }
+
+    #[test]
+    fn a_direction_shows_its_first_key_and_several_their_arrows() {
+        use super::labels_for;
+        let bound = vec![
+            (PadControl::Up, vec![0x04, VK_UP, b'1']),
+            (PadControl::Down, vec![0x12, VK_DOWN, b'2']),
+            (PadControl::Left, vec![VK_LEFT, b'3']),
+            (PadControl::Right, vec![b'B', VK_RIGHT, b'4']),
+        ];
+        let shown = |icon| labels_for(Some(&bound), controls(icon).unwrap());
+        assert_eq!(shown(4), Some(vec!["MMB"]), "the wheel's click calls the phone");
+        assert_eq!(shown(5), Some(vec!["Alt"]));
+        assert_eq!(shown(6), Some(vec!["\u{2190}"]));
+        assert_eq!(shown(7), Some(vec!["B"]));
+        assert_eq!(shown(10), Some(vec!["\u{2191}", "\u{2193}"]));
+        assert_eq!(shown(11), Some(vec!["\u{2190}", "\u{2192}"]));
+        // One of them without its arrow: the first keys.
+        let bound = vec![(PadControl::Up, vec![0x04, VK_UP]), (PadControl::Down, vec![0x12])];
+        assert_eq!(labels_for(Some(&bound), controls(10).unwrap()), Some(vec!["MMB", "Alt"]));
+    }
+
+    #[test]
+    fn mouse_buttons_numpad_and_sign_keys_have_labels() {
+        for (vk, label) in [(0x01, "LMB"), (0x02, "RMB"), (0x04, "MMB"), (0x05, "M4"), (0x06, "M5"), (0x68, "Num8"), (0x6F, "Num/")] {
+            assert_eq!(key_label(vk), Some(label));
+        }
+        for vk in (0xBA..=0xC0).chain(0xDB..=0xDE) {
+            assert!(key_label(vk).is_some_and(|l| l.chars().count() == 1), "{vk:#x}");
+        }
+        assert_eq!(key_label(0xDF), None);
     }
 
     fn line(x: i32, y: i32) -> Edge {

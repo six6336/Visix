@@ -920,6 +920,7 @@ fn sweep() {
     }
     crate::pipeline::save_lists_soon();
     crate::shadow::let_go_idle();
+    crate::shadow::let_go_idle_objects();
     let finished = finished();
     crate::shadow::trim_uploads(finished, now);
     crate::heapfeed::trim_uploads(finished, now);
@@ -2616,7 +2617,8 @@ pub(crate) struct HostList {
     dirty: std::sync::atomic::AtomicBool,
     /// The twins of depth textures the list's commands name
     /// ([`HostList::holds_twin`]), by twin.
-    twins: Mutex<FastMap<usize, std::sync::Arc<crate::resource::Twin>>>,
+    /// With each its memory, where it is mapped only while used.
+    twins: Mutex<FastMap<usize, (std::sync::Arc<crate::resource::Twin>, Option<crate::sparse::Span>)>>,
     /// The pass that draws a depth plane's twin into the plane was
     /// recorded and left the list with its own heap, graphics root
     /// signature, pipeline, target, viewport, scissor and topology
@@ -8396,6 +8398,7 @@ impl Host {
         // The kept textures' look at the card's memory, once a submission.
         crate::mips::submission();
         let ops = crate::mips::take();
+        crate::mips::tighten();
         if ops.is_empty() {
             return;
         }
@@ -8784,6 +8787,13 @@ impl Host {
         };
         let _host = crate::submitzones::within(crate::submitzones::Kind::Host);
         let mut state = clock.state.lock().unwrap_or_else(|e| e.into_inner());
+        if queue == crate::queues::GRAPHICS && crate::leadpace::first() {
+            crate::leadpace::first_lists(std::time::Instant::now(), &clock.fences[queue], state.sent[queue], state.idle[queue]);
+        } else if queue == crate::queues::GRAPHICS
+            && let Some(since) = state.idle[queue]
+        {
+            crate::leadpace::stood(since);
+        }
         state.sent[queue] += 1;
         // SAFETY: our queue and the clock's fence.
         let _ = unsafe { self.queues[queue].Signal(&clock.fences[queue], state.sent[queue]) };
@@ -12508,7 +12518,7 @@ impl HostList {
     /// The list's commands name the twin of a depth texture (a view of it,
     /// a copy): held until the list is reset, whatever the title releases.
     pub(crate) fn holds_twin(&self, twin: &std::sync::Arc<crate::resource::Twin>) {
-        self.twins.lock().unwrap_or_else(|e| e.into_inner()).entry(std::sync::Arc::as_ptr(twin) as usize).or_insert_with(|| twin.clone());
+        self.twins.lock().unwrap_or_else(|e| e.into_inner()).entry(std::sync::Arc::as_ptr(twin) as usize).or_insert_with(|| (twin.clone(), twin.span()));
     }
 
     /// Records the copy of the subresources `sub` of depth texture `depth`
@@ -12911,19 +12921,21 @@ impl HostList {
     /// shaders wrote without the wait; title writes to them reach the copy
     /// first, through its refresh.
     pub(crate) fn card_constants(&self, shadow: &crate::shadow::Shadow, address: u64, len: u64) -> Option<u64> {
-        let (buffer, at) = self.card_constants_at(shadow, address, len)?;
+        let (buffer, at) = self.card_constants_at(shadow, address, len, 0)?;
         // SAFETY: a live buffer.
         Some(unsafe { buffer.GetGPUVirtualAddress() } + at)
     }
 
     /// [`Self::card_constants`], as the buffer and the byte in it (on 256
     /// bytes) the copy is at: what a raw view of the bytes is made from (a
-    /// table's constants, `crate::draw`).
+    /// table's constants, `crate::draw`). Up to `reach` bytes, if they are
+    /// more, zeros follow (`reach - len` of them, at most 64 KiB).
     pub(crate) fn card_constants_at(
         &self,
         shadow: &crate::shadow::Shadow,
         address: u64,
         len: u64,
+        reach: u64,
     ) -> Option<(ID3D12Resource, u64)> {
         const SIZE: u64 = 1 << 20;
         let host = host()?;
@@ -12931,7 +12943,11 @@ impl HostList {
         if len == 0 || shadow.left(address) < len {
             return None;
         }
-        let room = len.next_multiple_of(256);
+        let zeros = match reach.saturating_sub(len) {
+            0 => None,
+            n => Some((crate::shadow::zeros_buffer()?, n)),
+        };
+        let room = len.max(reach).next_multiple_of(256);
         let mut c = self.card_constants.lock().unwrap_or_else(|e| e.into_inner());
         if c.is_none() {
             let buffer = host.uav_buffer(Pool::Bind, SIZE)?;
@@ -12954,6 +12970,9 @@ impl HostList {
             // (the rain's live particles) were read stale.
             crate::barriers::card_copy_before(self, Some(&shadow.buffer), buffer, *readable);
             self.list.CopyBufferRegion(buffer, at, &shadow.buffer, offset, len);
+            if let Some((zeros, n)) = zeros {
+                self.list.CopyBufferRegion(buffer, at + len, zeros, 0, n);
+            }
             crate::barriers::card_copy_after(self, Some(&shadow.buffer), buffer);
             *readable = true;
             self.card_reads.lock().unwrap_or_else(|e| e.into_inner()).push((
@@ -13432,11 +13451,15 @@ impl HostList {
             .max(needed)
             .next_multiple_of(64 << 10);
         // A piece of a heap of ours (`crate::heaps`): a clamp writes a place
-        // of it before the execution it is for fetches there.
+        // of it before the execution it is for fetches there. It stays as
+        // long as the list, so not among the builds' scratch, which comes
+        // and goes: one of these kept a heap of 32 MB there.
         let host = host()?;
+        let small = alloc <= 1 << 20 && crate::heaps::fixed_heaps();
+        let kind = if small { crate::heaps::Kind::Fixed } else { crate::heaps::Kind::Card };
         let buffer = crate::heaps::buffer(
             &host.device,
-            crate::heaps::Kind::Card,
+            kind,
             Pool::Bind,
             alloc,
             D3D12_RESOURCE_STATE_COMMON,
@@ -15198,6 +15221,7 @@ impl Meter {
         let interval_us = if let Some(before) = self.presented.replace(now) {
             let us = (now - before).as_micros().min(u128::from(u32::MAX)) as u32;
             self.intervals.push(us);
+            crate::abab::frame(us);
             us
         } else {
             0

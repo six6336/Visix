@@ -662,6 +662,16 @@ pub fn is_radial_wheel_active() -> bool {
     false
 }
 
+/// Whether the title shows a shop's menu (`shop_menu`): a garage's, in a vehicle.
+pub fn shop_menu_open() -> bool {
+    let base = BASE.load(Ordering::Acquire);
+    // SAFETY: `BASE` is set only for the known build, whose HUD table this is.
+    base != 0
+        && unsafe {
+            hud_table(base).is_some_and(|(entries, count)| hud_comp_visible(base, entries, count, HUD_SHOP_MENU))
+        }
+}
+
 /// Places the look hook when `LARP_MOUSE_CAMERA=direct` and the image is
 /// build 1.0.2.1 (its hook's prologue matches).
 ///

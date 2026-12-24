@@ -2676,6 +2676,7 @@ mod tests {
             translated: OnceLock::new(),
             unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
+            quad_plain: OnceLock::new(),
         });
         Arc::new(Pending::new(vec![shader], None))
     }
@@ -2694,6 +2695,7 @@ mod tests {
             translated: OnceLock::new(),
             unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
+            quad_plain: OnceLock::new(),
         })
     }
 

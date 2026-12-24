@@ -715,8 +715,20 @@ fn record_in(slots: &mut [Slot], handle: u64) -> Result<&mut Record, usize> {
 /// with the store's texture of its name if it has one (no read), else a
 /// texture of its own.
 fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
-    let shape = crate::texevents::handle_shape(&r.key, first);
-    let name = r.range.content.filter(|_| !r.range.cpu_read).map(|c| Name { path: c.path, index: c.index, first });
+    // The title's first level; the texture's own may be a finer one ([`Store::nearest`]).
+    r.target = first;
+    let mut first = first;
+    let mut shape = crate::texevents::handle_shape(&r.key, first);
+    let mut name = r.range.content.filter(|_| !r.range.cpu_read).map(|c| Name { path: c.path, index: c.index, first });
+    if let (Some(_), Some(asked)) = (&shape, name) {
+        let nearest = store.nearest(asked, &r.key);
+        if nearest != asked
+            && let Some(finer) = crate::texevents::handle_shape(&r.key, nearest.first)
+        {
+            add(FROM_FINER, 1);
+            (first, shape, name) = (nearest.first, Some(finer), Some(nearest));
+        }
+    }
     let found = match (&shape, name) {
         (Some(_), Some(name)) => store.find(name, &r.key, r.range.texinfo),
         _ => None,
@@ -747,7 +759,6 @@ fn open_change(store: &mut Store, r: &mut Record, first: u32, new: (u32, u32)) {
     }
     let id = r.next_change;
     r.next_change += 1;
-    r.target = first;
     r.changes.push_back(Change {
         id,
         first,
@@ -846,6 +857,7 @@ fn free(m: &mut Mips, handle: u64) {
     slot.record = None;
     slot.generation = slot.generation.wrapping_add(1).max(1);
     m.free.push_back(index);
+    m.store.loose.unset(handle);
     crate::texevents::handle_released(handle);
 }
 
@@ -1675,6 +1687,7 @@ fn advance(store: &mut Store, handle: u64, r: &mut Record) {
         let Some(c) = r.changes.pop_front() else { break };
         complete(store, handle, r, c);
     }
+    note_loose(store, handle, r);
 }
 
 /// The change `c` of `handle` is complete: the levels it keeps are copied on
@@ -1879,12 +1892,18 @@ struct Store {
     looked: Option<u64>,
     /// The kept-side ceiling at that look (zero without a budget).
     limit: u64,
+    /// The most the finer levels no one asked for may take ([`Store::loose`]), of the same look.
+    most_loose: u64,
     /// `LARP_KEPT_AGAIN=1` (`crate::keptagain`): the names dropped lately and
     /// the protected ones, and this frame's passes over (the frame, how many).
     again: crate::keptagain::Guard,
     passes: (u64, usize),
     /// Kept textures dropped, parked in the PC's memory.
     ram: ram::Ram,
+    /// The handles that show a finer texture than the title asked for.
+    loose: Loose,
+    /// With [`census`]: the names dropped, when (ms) and their bytes.
+    left: HashMap<Name, (u64, u64)>,
 }
 
 impl Name {
@@ -1893,13 +1912,104 @@ impl Name {
     }
 }
 
+/// The handles that show a texture with finer levels than the title asked for
+/// ([`Store::nearest`]), least recently made so first, and the bytes a texture of the levels asked
+/// for alone would save of each.
+#[derive(Default)]
+struct Loose {
+    by_when: BTreeMap<u64, u64>,
+    of: HashMap<u64, (u64, u64)>,
+    bytes: u64,
+    tick: u64,
+}
+
+impl Loose {
+    /// `handle` could do with `bytes` less from now on (0: with none).
+    fn set(&mut self, handle: u64, bytes: u64) {
+        self.unset(handle);
+        if bytes > 0 {
+            self.tick += 1;
+            self.by_when.insert(self.tick, handle);
+            self.of.insert(handle, (self.tick, bytes));
+            self.bytes += bytes;
+        }
+    }
+
+    fn unset(&mut self, handle: u64) {
+        if let Some((when, bytes)) = self.of.remove(&handle) {
+            self.by_when.remove(&when);
+            self.bytes = self.bytes.saturating_sub(bytes);
+        }
+    }
+
+    /// The one that has been so the longest, taken out, and its bytes.
+    fn oldest(&mut self) -> Option<(u64, u64)> {
+        let (_, handle) = self.by_when.pop_first()?;
+        let (_, bytes) = self.of.remove(&handle)?;
+        self.bytes = self.bytes.saturating_sub(bytes);
+        Some((handle, bytes))
+    }
+}
+
+/// `LARP_KEPT_FINER` (on; `0` off): a level set the title asks for is answered from a texture on
+/// the card that holds it and finer levels ([`Store::nearest`]). Off with [`kept_check`], which
+/// compares a texture with a read of its own levels.
+fn finer() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| larp_core::switch::on_by_default("LARP_KEPT_FINER") && !kept_check());
+    *ON
+}
+
+/// What a texture of `bytes` would save as one `coarser` levels shorter: a quarter of it stays a
+/// level, and never less than a 64 KiB place.
+fn saves(bytes: u64, coarser: u32) -> u64 {
+    bytes.saturating_sub((bytes >> (2 * coarser.min(16))).max(64 << 10))
+}
+
+/// `handle` shows a finer texture than its last change asked for, or no longer does.
+fn note_loose(store: &mut Store, handle: u64, r: &Record) {
+    let bytes = match &r.shown {
+        Some((first, _, hosted)) if r.changes.is_empty() && r.shown_name.is_some() && *first < r.target => {
+            saves(hosted.bytes().unwrap_or(0), r.target - first)
+        }
+        _ => 0,
+    };
+    store.loose.set(handle, bytes);
+}
+
 impl Store {
+    /// `name`, or, with no texture of it on the card, the next finer one of the same file and
+    /// index that is: it holds every level of `name`'s, and a view from `name.first` on reads the
+    /// same texels in it (`crate::texevents` `from_level`). The title takes a level from hundreds
+    /// of textures a second and gives it back moments later while it streams at its budget; a
+    /// texture of its own each time was a making, a card copy or a read, and a drop, for a level
+    /// set that lay on the card. [`tighten`] makes the smaller one once the card wants the room.
+    fn nearest(&self, name: Name, key: &[u32; 14]) -> Name {
+        let on_card = |name: &Name| self.by_name.get(name).is_some_and(|s| s.key == *key && !s.hosted.unmade());
+        if !finer() || on_card(&name) {
+            return name;
+        }
+        (0..name.first).rev().map(|first| Name { first, ..name }).find(on_card).unwrap_or(name)
+    }
+
+    /// The kept texture of `name`, if no one uses it, leaves the store now.
+    fn drop_now(&mut self, name: Name, frame: u64) {
+        let Some(s) = self.by_name.get(&name).filter(|s| s.users == 0) else { return };
+        self.kept.remove(&s.since);
+        self.take_named(frame, name);
+    }
+
     /// The texture of `name` for a change of a handle of description `key`
     /// (texinfo `texinfo`, for the premise), now one of its users, with its
     /// hashes; none: not on the card (counted).
     fn find(&mut self, name: Name, key: &[u32; 14], texinfo: usize) -> Option<(Arc<Hosted>, Option<Arc<Hashes>>)> {
         let Some(s) = self.by_name.get_mut(&name) else {
             add(NOT_FOUND, 1);
+            if census()
+                && let Some((at, bytes)) = self.left.remove(&name)
+            {
+                came_back(crate::keptagain::now_ms().saturating_sub(at), bytes);
+            }
             if crate::keptagain::on() {
                 let limit = crate::keptagain::limit(self.kept.len());
                 self.again.asked(name.guard_key(), crate::keptagain::now_ms(), limit);
@@ -1979,7 +2089,7 @@ impl Store {
     /// is kept. The card is queried once a frame. The ceiling is enforced
     /// at every keep because a frame can release tens of textures.
     fn trim(&mut self) {
-        if self.kept.is_empty() {
+        if self.kept.is_empty() && self.loose.of.is_empty() {
             return;
         }
         let frame = crate::frame::current();
@@ -1995,11 +2105,21 @@ impl Store {
         self.going.retain(|&(started, at, _)| finished < started || frame < at + GOING_FRAMES);
         let Some(f) = crate::cardmem::figures() else {
             premise(KEPT_NO_BUDGET, || "the system reports no budget for the card's memory: nothing is kept".into());
-            self.limit = 0;
+            (self.limit, self.most_loose) = (0, 0);
             self.trim_to_limit(frame);
             return;
         };
-        self.limit = kept_limit(f.target(), kept_cap());
+        self.limit = match kept_cap() {
+            None if kept_room() => {
+                with_room(kept_limit(f.target(), None), self.kept_bytes + self.loose.bytes, f.used, f.target())
+            }
+            cap => kept_limit(f.target(), cap),
+        };
+        let over = f.used > f.budget;
+        let most_loose = loose_share(if over { KEPT_FLOOR_OVER } else { self.limit });
+        self.most_loose = most_loose;
+        let loose = self.loose.bytes.min(most_loose);
+        self.limit -= loose;
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -2008,10 +2128,16 @@ impl Store {
         }
         let card = crate::host::host_if_initialized().map_or(0, |h| h.adapter_memory());
         let Some(mut free) = counted_free(card, going, crate::texheap::bytes) else { return };
-        let floor = kept_floor().min(self.limit);
+        // (What [`with_room`] lets grow goes back to the plain limit once the card fills.)
+        let floor = floor_at(kept_floor(), over).min(kept_limit(f.target(), kept_cap())).saturating_sub(loose);
+        let mut most = if over { KEPT_DROP_A_FRAME } else { u64::MAX };
         while free < asked && self.kept_bytes > floor {
             let Some(bytes) = self.drop_oldest(frame) else { break };
             free += bytes;
+            most = most.saturating_sub(bytes);
+            if most == 0 {
+                break;
+            }
         }
     }
 
@@ -2079,6 +2205,12 @@ impl Store {
         let s = self.by_name.remove(&name)?;
         self.kept_bytes = self.kept_bytes.saturating_sub(s.bytes);
         self.going.push_back((crate::host::started(), frame, s.bytes));
+        if census() {
+            if self.left.len() >= 1 << 17 {
+                self.left.clear();
+            }
+            self.left.insert(name, (crate::keptagain::now_ms(), s.bytes));
+        }
         if let Some(park) = self.ram.park(name, s.key, &s.hosted, frame) {
             queue([park]);
         }
@@ -2114,6 +2246,100 @@ fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
     cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
 }
 
+/// Of the bytes `limit` lets the kept textures and the finer levels no one asked for hold
+/// together, the most of the latter: they save a whole read where the title asks again, for three
+/// quarters of what a kept texture beside the shown one takes.
+fn loose_share(limit: u64) -> u64 {
+    limit / 4 * 3
+}
+
+/// The most handles looked at, textures made smaller and bytes copied for it in one submission.
+const TIGHTEN_LOOKS: usize = 64;
+const TIGHTEN_MOST: usize = 16;
+const TIGHTEN_BYTES: u64 = 16 << 20;
+
+/// While the finer levels no one asked for take more than they may ([`Store::most_loose`]), the
+/// handles that have shown them the longest get a texture of the levels asked for, copied on the
+/// card, and the finer one goes (parked in the PC's memory, `ram`). Called once a submission after
+/// its drain took the ops: these go with the next one's, and their textures are made meanwhile
+/// ([`ram::make_ahead`]).
+pub(crate) fn tighten() {
+    let made = with_mips(|m| {
+        let mut made = Vec::new();
+        let (mut bytes, mut looks) = (0, 0);
+        while m.store.loose.bytes > m.store.most_loose
+            && made.len() < TIGHTEN_MOST
+            && bytes < TIGHTEN_BYTES
+            && looks < TIGHTEN_LOOKS
+        {
+            looks += 1;
+            let Some((handle, saved)) = m.store.loose.oldest() else { break };
+            let Ok(r) = record_in(&mut m.slots, handle) else { continue };
+            // (With a change open, its end notes the handle again.)
+            if !r.changes.is_empty() {
+                continue;
+            }
+            let (Some((_, old_shape, old)), Some(old_name)) = (r.shown.clone(), r.shown_name) else { continue };
+            if old_name.first >= r.target {
+                continue;
+            }
+            // Another handle shows it: a second texture would save nothing.
+            if m.store.by_name.get(&old_name).is_some_and(|s| s.users > 1) {
+                m.store.loose.set(handle, saved);
+                continue;
+            }
+            let Some(shape) = crate::texevents::handle_shape(&r.key, r.target) else { continue };
+            let Some(hosted) = Hosted::for_handle(&shape) else { continue };
+            let layout = shape.layout();
+            let slices = if layout.desc.dimension == larp_formats::texture::Dimension::Tex3d { 1 } else { layout.slices };
+            let pieces: Option<Vec<(u32, u32)>> = (r.target..layout.desc.mips)
+                .flat_map(|level| (0..slices).map(move |slice| (level, slice)))
+                .map(|(level, slice)| {
+                    Some((subresource(&old_shape, &old, level, slice)?, subresource(&shape, &hosted, level, slice)?))
+                })
+                .collect();
+            let Some(subresources) = pieces.filter(|p| !p.is_empty()) else { continue };
+            add(CARD_COPIES, subresources.len() as u64);
+            add(TIGHTENED, 1);
+            bytes += old.bytes().unwrap_or(0).saturating_sub(saved);
+            let copy = Op::Copy { from: old.clone(), into: hosted.clone(), subresources };
+            exchange(handle, r.key, r.target, shape.clone(), hosted.clone(), vec![copy]);
+            let name = Name { first: r.target, ..old_name };
+            let indexed = m.store.enter(name, r.key, &hosted, None).then_some(name);
+            r.shown = Some((r.target, shape, hosted.clone()));
+            (r.shown_name, r.shown_whole, r.shown_hashes) = (indexed, true, None);
+            m.store.release(old_name, &old);
+            m.store.drop_now(old_name, crate::frame::current());
+            made.push(hosted);
+        }
+        made
+    });
+    for hosted in made {
+        ram::make_ahead(Some(hosted));
+    }
+}
+
+/// The most [`with_room`] lets the kept side hold.
+const KEPT_MOST: u64 = 2 << 30;
+/// The card's memory [`with_room`] leaves free under the target.
+const KEPT_ROOM_LEFT: u64 = 128 << 20;
+
+/// The kept side's ceiling with `used` of `target` bytes in use, `kept` of them kept: `plain`, or
+/// what is kept and what the target leaves past [`KEPT_ROOM_LEFT`], whichever is more. The plain
+/// one is a share of the card whatever its use: on an 8 GB card 278 MB, and textures the title let
+/// go of were read again from the disk seconds later with a gigabyte of the card empty.
+fn with_room(plain: u64, kept: u64, used: u64, target: u64) -> u64 {
+    let room = target.saturating_sub(used.saturating_add(KEPT_ROOM_LEFT));
+    if room == 0 { plain } else { plain.max((kept + room).min(KEPT_MOST)) }
+}
+
+/// `LARP_KEPT_ROOM` (on; `0`: [`kept_limit`] alone): see [`with_room`].
+fn kept_room() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| !std::env::var("LARP_KEPT_ROOM").is_ok_and(|v| v.trim() == "0"));
+    *ON
+}
+
 /// `LARP_MIPS_PRECREATE` (default ON): pre-create host D3D12 textures for
 /// mip handles and loaded handles on the detiling worker (`dstorage` / placing
 /// thread) with no locks held, instead of synchronously on `Host::submit`
@@ -2146,6 +2372,21 @@ fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
     Some(mb.min(1 << 20) << 20)
 }
 
+/// What is kept with the card's use past its *budget*, where the system moves
+/// memory the frame reads to the PC: the floor of a quarter gigabyte was as large
+/// as the limit there, so that nothing kept ever went (959 of 959 looks past the
+/// target, 261-278 MB kept, at 8058 MB of 7122). No level shown is taken down: a
+/// kept texture is one the title let go of.
+const KEPT_FLOOR_OVER: u64 = 64 << 20;
+/// The most bytes that leave in one frame then: what the title asks for again is
+/// read again, spread out so.
+const KEPT_DROP_A_FRAME: u64 = 32 << 20;
+
+/// The floor `asked` for, under [`KEPT_FLOOR_OVER`] while the card is `over` its budget.
+fn floor_at(asked: u64, over: bool) -> u64 {
+    if over { asked.min(KEPT_FLOOR_OVER) } else { asked }
+}
+
 /// Minimum kept mip textures retained even while over the VRAM target
 /// (`LARP_KEPT_FLOOR_MB`, default `384` MiB; `0` disables). Prevents dropping
 /// all kept textures to 0 MB and thrashing the streamer on tight budgets,
@@ -2172,6 +2413,26 @@ fn parse_kept_floor(value: Option<&str>) -> u64 {
 #[cfg(test)]
 mod growth_tests {
     use super::*;
+
+    #[test]
+    fn the_kept_side_grows_into_the_room_the_target_leaves_and_no_further() {
+        const MB: u64 = 1 << 20;
+        // No room: the plain ceiling, whatever is kept.
+        assert_eq!(with_room(278 * MB, 900 * MB, 6676 * MB, 6676 * MB), 278 * MB);
+        assert_eq!(with_room(278 * MB, 278 * MB, 6600 * MB, 6676 * MB), 278 * MB);
+        // Room: what is kept and the room, less what is left free.
+        assert_eq!(with_room(278 * MB, 278 * MB, 5676 * MB, 6676 * MB), (278 + 1000 - 128) * MB);
+        // Less kept than the plain ceiling: that one.
+        assert_eq!(with_room(278 * MB, 0, 6500 * MB, 6676 * MB), 278 * MB);
+        assert_eq!(with_room(278 * MB, 0, 0, 20_000 * MB), KEPT_MOST);
+    }
+
+    #[test]
+    fn past_the_budget_less_is_kept_than_past_the_target() {
+        assert_eq!(floor_at(384 << 20, false), 384 << 20);
+        assert_eq!(floor_at(384 << 20, true), KEPT_FLOOR_OVER);
+        assert_eq!(floor_at(0, true), 0);
+    }
 
     /// An in-place RGBA8 texture of seven levels and `slices` slices, holding
     /// the levels from 2 on.
@@ -2747,6 +3008,52 @@ mod compaction_tests {
             store.kept_bytes += bytes;
         }
         hosted
+    }
+
+    #[test]
+    fn levels_asked_for_are_answered_from_the_next_finer_texture_on_the_card() {
+        let mut store = Store::default();
+        let n = |path, first| Name { path, index: 4, first };
+        let key = [0; 14];
+        stored(&mut store, n(1, 0), 7, 1, 0);
+        stored(&mut store, n(1, 2), 7, 0, 1 << 20);
+        // The one asked for, if it is there; else the next finer, never a coarser one.
+        assert_eq!(store.nearest(n(1, 2), &key), n(1, 2));
+        assert_eq!(store.nearest(n(1, 4), &key), n(1, 2));
+        assert_eq!(store.nearest(n(1, 1), &key), n(1, 0));
+        // Another file's, another index's or another description's is not the texture.
+        assert_eq!(store.nearest(n(2, 4), &key), n(2, 4));
+        assert_eq!(store.nearest(Name { index: 5, ..n(1, 4) }, &key), Name { index: 5, ..n(1, 4) });
+        assert_eq!(store.nearest(n(1, 4), &[1; 14]), n(1, 4));
+        // Dropped now: gone if kept, not while shown.
+        store.drop_now(n(1, 2), 0);
+        store.drop_now(n(1, 0), 0);
+        assert!(!store.by_name.contains_key(&n(1, 2)) && store.by_name.contains_key(&n(1, 0)));
+        assert_eq!((store.kept.len(), store.kept_bytes), (0, 0));
+        assert_eq!(store.nearest(n(1, 4), &key), n(1, 0));
+    }
+
+    #[test]
+    fn handles_finer_than_asked_are_counted_once_and_leave_oldest_first() {
+        let mut l = Loose::default();
+        l.set(10, 300);
+        l.set(11, 200);
+        l.set(12, 0);
+        assert_eq!((l.bytes, l.of.len()), (500, 2));
+        // Noted again it is the newest, with its new bytes.
+        l.set(10, 100);
+        assert_eq!(l.bytes, 300);
+        assert_eq!(l.oldest(), Some((11, 200)));
+        l.unset(10);
+        l.unset(10);
+        assert_eq!((l.bytes, l.oldest()), (0, None));
+        assert!(l.by_when.is_empty() && l.of.is_empty());
+        // A level less is three quarters of the bytes, a place at least left.
+        assert_eq!(saves(16 << 20, 1), 12 << 20);
+        assert_eq!(saves(16 << 20, 2), 15 << 20);
+        assert_eq!(saves(128 << 10, 3), 64 << 10);
+        assert_eq!(saves(64 << 10, 1), 0);
+        assert_eq!(loose_share(KEPT_FLOOR_OVER), 48 << 20);
     }
 
     #[test]
@@ -3663,16 +3970,100 @@ const NOT_INDEXED: usize = 40;
 const CHECK_COMPARED: usize = 41;
 const CHECK_DIFFERENT: usize = 42;
 const CHECK_UNCOMPARED: usize = 43;
-const COUNTS: usize = 44;
+/// Changes answered from a finer texture ([`Store::nearest`]), and textures made smaller after
+/// ([`tighten`]).
+const FROM_FINER: usize = 44;
+const TIGHTENED: usize = 45;
+const COUNTS: usize = 46;
 
 static FRAME: [AtomicU64; COUNTS] = [const { AtomicU64::new(0) }; COUNTS];
 
 #[inline]
 fn add(i: usize, n: u64) {
-    #[cfg(feature = "diagnostics")]
-    FRAME[i].fetch_add(n, Relaxed);
-    #[cfg(not(feature = "diagnostics"))]
-    let _ = (i, n, &FRAME);
+    if cfg!(feature = "diagnostics") || census() {
+        FRAME[i].fetch_add(n, Relaxed);
+    }
+}
+
+/// `LARP_MIP_CENSUS=1`: every ten seconds, what the title's changes of the streamed textures'
+/// levels were and what they cost ([`census_line`]).
+fn census() -> bool {
+    static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| larp_core::switch::on("LARP_MIP_CENSUS"));
+    *ON
+}
+
+/// The ages (ms) dropped textures asked for again are told apart by, the last without end, and by
+/// each how many came back and their KiB.
+const AGES: [u64; 7] = [500, 1_000, 3_000, 10_000, 30_000, 60_000, u64::MAX];
+static BACK: [[AtomicU64; 2]; AGES.len()] = [const { [const { AtomicU64::new(0) }; 2] }; AGES.len()];
+
+fn came_back(age: u64, bytes: u64) {
+    let i = AGES.iter().position(|&a| age <= a).unwrap_or(AGES.len() - 1);
+    BACK[i][0].fetch_add(1, Relaxed);
+    BACK[i][1].fetch_add(bytes >> 10, Relaxed);
+}
+
+/// The line of [`census`], per second since the last.
+#[cfg(not(feature = "diagnostics"))]
+fn census_line() {
+    static LAST: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if !census() {
+        return;
+    }
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    let t = last.get_or_insert_with(std::time::Instant::now);
+    let seconds = t.elapsed().as_secs_f64();
+    if seconds < 10.0 {
+        return;
+    }
+    *t = std::time::Instant::now();
+    let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / seconds);
+    let mb = |i: usize| c[i] / 1048576.0;
+    let (kept, kept_bytes, limit, stored, loose, loose_bytes, most_loose) = with_mips(|m| {
+        let s = &m.store;
+        let mb = |b: u64| b >> 20;
+        (s.kept.len(), mb(s.kept_bytes), mb(s.limit), s.by_name.len(), s.loose.of.len(), mb(s.loose.bytes), mb(s.most_loose))
+    });
+    let back: Vec<String> = AGES
+        .iter()
+        .zip(&BACK)
+        .map(|(age, [n, kib])| {
+            let until = if *age == u64::MAX { "later".to_owned() } else { format!("{} s", *age as f64 / 1e3) };
+            format!("{until} {:.0} ({:.1} MB)", n.swap(0, Relaxed) as f64 / seconds, kib.swap(0, Relaxed) as f64 / 1024.0 / seconds)
+        })
+        .collect();
+    tracing::info!(
+        "streamed textures' changes a second (LARP_MIP_CENSUS): handed out {:.0} whole, {:.0} in place, released {:.0}; \
+         level sets grown {:.0}, shrunk {:.0}; from a shown texture {:.0}, from a kept one {:.0}, not on the card {:.0} (of the \
+         found, finer ones {:.0}; made smaller after {:.0}); \
+         read {:.0} ({:.1} MB), not read {:.0} ({:.1} MB); copied on the card {:.0} subresources ({:.1} MB); exchanged {:.0}, \
+         slots made again {:.0}; kept {:.0}, dropped {:.0} ({:.1} MB); dropped ones back within {}; now {kept} kept of \
+         {kept_bytes} MB (at most {limit}), {} shown, {loose} of them finer than asked by {loose_bytes} MB (at most \
+         {most_loose})",
+        c[HANDED_WHOLE],
+        c[HANDED_IN_PLACE],
+        c[RELEASED],
+        c[GROWN],
+        c[SHRUNK],
+        c[FROM_SHOWN],
+        c[FROM_KEPT],
+        c[NOT_FOUND],
+        c[FROM_FINER],
+        c[TIGHTENED],
+        c[READS],
+        mb(READ_BYTES),
+        c[READS_SAVED],
+        mb(READ_BYTES_SAVED),
+        c[CARD_COPIES],
+        mb(CARD_BYTES),
+        c[EXCHANGED],
+        c[SLOTS_REMADE],
+        c[KEPT_ENTERED],
+        c[DROPPED],
+        mb(DROPPED_BYTES),
+        back.join(", "),
+        stored - kept,
+    );
 }
 
 /// The drain made `n` slots showing a handle again (`Host::texture_send`).
@@ -3687,6 +4078,9 @@ pub(crate) fn remade(n: u64) {
 pub(crate) fn line(frames: f64) {
     crate::keptagain::second();
     ram::line();
+    if let Some(free) = ram::pc_free() {
+        with_mips(|m| m.store.ram.breathe(free));
+    }
     #[cfg(feature = "diagnostics")]
     {
         let c: [f64; COUNTS] = std::array::from_fn(|i| FRAME[i].swap(0, Relaxed) as f64 / frames);
@@ -3782,7 +4176,10 @@ pub(crate) fn line(frames: f64) {
         }
     }
     #[cfg(not(feature = "diagnostics"))]
-    let _ = frames;
+    {
+        let _ = frames;
+        census_line();
+    }
     // Said when a count moved since the line last said them: the counts
     // only rise, so their sum tells.
     static SAID: AtomicU64 = AtomicU64::new(0);

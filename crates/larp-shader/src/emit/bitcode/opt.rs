@@ -821,6 +821,23 @@ impl Module {
         }
     }
 
+    /// [`FOLD`], [`LOADS`] and [`DEAD`] of `passes` alone, after a rewrite of the finished
+    /// module ([`super::mesh_fold`]).
+    pub(crate) fn optimise_cleanup(&mut self, passes: u32) {
+        for _ in 0..4 {
+            let mut changed = self.merge(passes & (FOLD | LOADS));
+            if passes & FOLD != 0 {
+                changed |= self.prune();
+            }
+            if !changed {
+                break;
+            }
+        }
+        if passes & DEAD != 0 {
+            self.drop_dead();
+        }
+    }
+
     /// Per function: what a call of it does.
     pub(super) fn effects(&self) -> Vec<Effect> {
         self.funcs.iter().map(effect).collect()

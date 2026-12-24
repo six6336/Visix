@@ -656,13 +656,33 @@ fn make_empty(host: &'static crate::host::Host, device: &ID3D12Device5) -> Optio
 /// caller is.
 #[track_caller]
 fn buffer(size: u64, state: D3D12_RESOURCE_STATES, what: &'static str) -> Option<ID3D12Resource> {
+    buffer_in(crate::heaps::Kind::Card, size, state, what)
+}
+
+/// [`buffer`] for one that stands for minutes (a [`Slab`], a structure's decoded indices): with ray tracing's chunks
+/// (`crate::heaps::fixed_heaps`), whose heaps are as large as a slab, and committed where it is
+/// larger. Among the calls' transient buffers each of them kept a heap of 32 MB: a street scene
+/// had 137 MB free in 15 such heaps that could not go back.
+#[track_caller]
+fn lasting_buffer(size: u64, state: D3D12_RESOURCE_STATES, what: &'static str) -> Option<ID3D12Resource> {
+    let kind = if crate::heaps::fixed_heaps() { crate::heaps::Kind::Fixed } else { crate::heaps::Kind::Card };
+    buffer_in(kind, size, state, what)
+}
+
+#[track_caller]
+fn buffer_in(
+    kind: crate::heaps::Kind,
+    size: u64,
+    state: D3D12_RESOURCE_STATES,
+    what: &'static str,
+) -> Option<ID3D12Resource> {
     let host = host()?;
     // A piece of a heap of ours (`crate::heaps`): a build writes its
     // structure and uses its scratch as it likes, and the decoded inputs and
     // instance arrays are written before the build reads them.
     if let Some(made) = crate::heaps::buffer(
         &host.device,
-        crate::heaps::Kind::Card,
+        kind,
         crate::hostmem::Pool::RayTracing,
         size.max(256).next_multiple_of(256),
         state,
@@ -1944,9 +1964,7 @@ struct Slabs {
     by_id: BTreeMap<u64, Slab>,
     next: u64,
     /// Leases alive and their bytes, for the report.
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     leases: u64,
-    #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     leased: u64,
 }
 
@@ -2042,6 +2060,29 @@ impl Drop for Lease {
     }
 }
 
+/// For `crate::heaps::census`: the slabs and the transient buffers standing by.
+pub(crate) fn memory_line() -> String {
+    let (leases, leased, n, bytes) = {
+        let s = slabs();
+        (s.leases, s.leased, s.by_id.len(), s.by_id.values().map(|b| b.len).sum::<u64>())
+    };
+    let spare = |pool: &Mutex<(Vec<SpareUav>, u64)>| {
+        let g = pool.lock().unwrap_or_else(|e| e.into_inner());
+        (g.0.len(), g.1 >> 20)
+    };
+    let (srv, uav) = (spare(&TRANSIENT_SRV_SPARES), spare(&TRANSIENT_UAV_SPARES));
+    format!(
+        "\n    ray tracing: {leases} prebuilt structures of {} MB in {n} slabs of {} MB; transient buffers standing by: {} of {} MB \
+         and {} of {} MB",
+        leased >> 20,
+        bytes >> 20,
+        srv.0,
+        srv.1,
+        uav.0,
+        uav.1
+    )
+}
+
 /// The slabs now: (leases, their bytes, slabs, their bytes, slabs of one structure each).
 #[cfg(feature = "diagnostics")]
 fn slab_counts() -> (u64, u64, usize, u64, usize) {
@@ -2129,7 +2170,7 @@ fn structure_buffer(size: u64, what: &'static str, reserved: bool) -> Option<(ID
                 if reserved {
                     crate::sparse::whole(Class::Structures);
                 }
-                (buffer(size, STATE, what)?, None)
+                (if reserved { buffer(size, STATE, what)? } else { lasting_buffer(size, STATE, what)? }, None)
             }
         };
         // SAFETY: a live buffer.
@@ -4210,7 +4251,7 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
         if ib_bytes == 0 || ib_bytes > 16 * 1024 * 1024 {
             continue;
         }
-        let Some(buf) = buffer(ib_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing cached decoded ibs") else {
+        let Some(buf) = lasting_buffer(ib_bytes, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, "ray tracing cached decoded ibs") else {
             continue;
         };
         if !pre_decode_ordered {

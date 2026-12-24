@@ -52,7 +52,7 @@ impl SizeCache {
     }
 
     fn reset(&mut self, keep_frame: Option<u64>) {
-        self.entries.retain(|bound| Some(bound.frame) == keep_frame);
+        self.entries.retain(|bound| kept_over_a_cut(bound.frame, keep_frame));
     }
 
     fn latest_for(&self, render: [u32; 2]) -> Option<Bound> {
@@ -62,6 +62,19 @@ impl SizeCache {
     fn latest(&self) -> Option<Bound> {
         self.entries.iter().max_by_key(|b| b.frame).cloned()
     }
+}
+
+/// Whether what was noted in `frame` outlives a camera cut dispatched in
+/// frame `keep` (`None`: nothing does, the targets are made again): of that
+/// frame, or stamped one before it. The stamps count presents, and the
+/// present of the frame before can come between the pass and the dispatch:
+/// the cut's own G-buffer then stands one behind and was thrown away, the
+/// frame fell back to plain DLSS, and making that feature again held the
+/// game for 0.53-0.6 s and kept 170-220 MB of the card from then on (seen in
+/// six sessions, 2026-12-22 and 23). What is kept is where the targets are,
+/// not what is in them.
+pub(super) fn kept_over_a_cut(frame: u64, keep: Option<u64>) -> bool {
+    keep.is_some_and(|keep| frame == keep || frame + 1 == keep)
 }
 
 static LATEST: Mutex<SizeCache> = Mutex::new(SizeCache { entries: Vec::new() });
@@ -410,11 +423,17 @@ mod tests {
         let mut cache = SizeCache::default();
         let main = [1920, 1080];
         let aux = [1280, 720];
-        cache.record(Bound { frame: 12, slots: smallvec::smallvec![1], size: main });
+        cache.record(Bound { frame: 11, slots: smallvec::smallvec![1], size: main });
         cache.record(Bound { frame: 13, slots: smallvec::smallvec![2], size: aux });
         cache.reset(Some(13));
         assert!(cache.latest_for(main).is_none());
         assert_eq!(cache.latest_for(aux).unwrap().frame, 13);
+        // A present between the pass and the dispatch: stamped one behind.
+        cache.reset(Some(14));
+        assert_eq!(cache.latest_for(aux).unwrap().frame, 13);
+        cache.reset(Some(15));
+        assert!(cache.latest_for(aux).is_none());
+        cache.record(Bound { frame: 16, slots: smallvec::smallvec![2], size: aux });
         cache.reset(None);
         assert!(cache.latest().is_none());
     }

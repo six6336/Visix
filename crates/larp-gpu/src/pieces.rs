@@ -132,8 +132,25 @@ const OWN: u64 = LARGE / 2;
 /// that the pieces made and released each frame map and unmap few of them
 /// (a mapping is an operation on the graphics queue, which the copy queue
 /// then waits for: `Host::copies_behind_tiles`), small against what a
-/// buffer holds.
-pub(crate) const CHUNK: u64 = 4 << 20;
+/// buffer holds. 4 MB until 2026-12-23: chunks held 64-623 MB past their
+/// live pieces, 241 MB of them where the card was 936 MB over its budget. 1
+/// MB with [`State::held_fit`] is Amer's (GPL-3.0-or-later; 256 KB moved
+/// 6.4 times as much there on 6 GB).
+pub(crate) const CHUNK: u64 = 1 << 20;
+
+/// [`CHUNK`], or `LARP_GEOMETRY_CHUNK_KB` (64 to 4096, a power of two).
+fn chunk() -> u64 {
+    static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let asked = std::env::var("LARP_GEOMETRY_CHUNK_KB").ok().and_then(|v| v.trim().parse::<u64>().ok());
+        let bytes = asked.filter(|kb| kb.is_power_of_two() && (64..=4096).contains(kb)).map_or(CHUNK, |kb| kb << 10);
+        tracing::info!(kb = bytes >> 10, "streamed geometry: the card's memory taken in chunks (LARP_GEOMETRY_CHUNK_KB)");
+        bytes
+    })
+}
+/// Free runs of a large buffer looked at for room in chunks that already
+/// have memory ([`State::held_fit`]) before the first fit is taken.
+const FIT_LOOK: usize = 128;
 /// Upload memory is cut from buffers of this size; a request over
 /// [`OWN_UPLOAD`] gets a buffer of its own.
 const UPLOAD: u64 = 32 << 20;
@@ -435,7 +452,7 @@ impl State {
         let sparse = if large {
             let sparse = crate::sparse::Sparse::new(
                 size,
-                CHUNK,
+                chunk(),
                 windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_STATE_COMMON,
                 crate::sparse::Class::Geometry,
             );
@@ -495,12 +512,14 @@ impl State {
             return Some((slot, 0, None));
         }
         let n = (len / UNIT) as u32;
-        let mut found = None;
-        for (&slot, b) in &mut self.buffers {
-            let Some(free) = b.free.as_mut() else { continue };
-            if let Some(first) = take_units(free, n) {
-                found = Some((slot, first));
-                break;
+        let mut found = self.held_fit(n);
+        if found.is_none() {
+            for (&slot, b) in &mut self.buffers {
+                let Some(free) = b.free.as_mut() else { continue };
+                if let Some(first) = take_units(free, n) {
+                    found = Some((slot, first));
+                    break;
+                }
             }
         }
         let (slot, first) = match found {
@@ -527,6 +546,31 @@ impl State {
             None => None,
         };
         Some((slot, offset, span))
+    }
+
+    /// Room for `n` units in chunks of a reserved large buffer that have
+    /// memory already: its slot and first unit, taken. Each free run that
+    /// holds them is tried at its start and at its end (beside the next
+    /// piece), the first [`FIT_LOOK`] of a buffer. A piece placed so maps
+    /// nothing new, and the chunks a released piece left partly used fill
+    /// again before an empty one is mapped: the first fit alone took the
+    /// lowest free units, whether their chunk had memory or not. (Amer.)
+    fn held_fit(&mut self, n: u32) -> Option<(u32, u32)> {
+        let len = u64::from(n) * UNIT;
+        for (&slot, b) in &mut self.buffers {
+            let (Some(free), Some(sparse)) = (b.free.as_mut(), b.sparse.as_ref()) else { continue };
+            let tries = fit_tries(free, n, FIT_LOOK);
+            if tries.is_empty() {
+                continue;
+            }
+            let ranges: Vec<(u64, u64)> = tries.iter().map(|&(_, at)| (u64::from(at) * UNIT, len)).collect();
+            if let Some(i) = sparse.first_held(&ranges) {
+                let (run, at) = tries[i];
+                take_at(free, run, at, n);
+                return Some((slot, at));
+            }
+        }
+        None
     }
 
     /// The piece at `address` is released: its space rests until the
@@ -658,6 +702,56 @@ fn take_units(free: &mut BTreeMap<u32, u32>, n: u32) -> Option<u32> {
         free.insert(first + n, len - n);
     }
     Some(first)
+}
+
+/// Where `n` units may go, from the first `most` free runs that hold them:
+/// (the run's first unit, the first unit taken), at the run's start and,
+/// where it is longer, at its end.
+fn fit_tries(free: &BTreeMap<u32, u32>, n: u32, most: usize) -> Vec<(u32, u32)> {
+    let mut tries = Vec::new();
+    for (&run, &len) in free.iter().filter(|&(_, &len)| len >= n).take(most) {
+        tries.push((run, run));
+        if len > n {
+            tries.push((run, run + len - n));
+        }
+    }
+    tries
+}
+
+/// Units `[at, at + n)` taken from the free run that starts at `run` (and
+/// holds them): what is left of the run before and after them stays free.
+fn take_at(free: &mut BTreeMap<u32, u32>, run: u32, at: u32, n: u32) {
+    let Some(len) = free.remove(&run) else { return };
+    debug_assert!(run <= at && at + n <= run + len);
+    if at > run {
+        free.insert(run, at - run);
+    }
+    if run + len > at + n {
+        free.insert(at + n, run + len - at - n);
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{fit_tries, give, take_at, take_units};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn a_piece_is_tried_at_both_ends_of_the_free_runs_and_taken_there() {
+        let mut free = BTreeMap::from([(0, 4), (6, 2), (10, 20)]);
+        assert_eq!(fit_tries(&free, 3, 8), vec![(0, 0), (0, 1), (10, 10), (10, 27)]);
+        assert_eq!(fit_tries(&free, 3, 1), vec![(0, 0), (0, 1)]);
+        assert_eq!(fit_tries(&free, 4, 8)[0], (0, 0));
+        assert!(fit_tries(&free, 21, 8).is_empty());
+        take_at(&mut free, 10, 27, 3);
+        assert_eq!(free, BTreeMap::from([(0, 4), (6, 2), (10, 17)]));
+        take_at(&mut free, 10, 12, 3);
+        assert_eq!(free, BTreeMap::from([(0, 4), (6, 2), (10, 2), (15, 12)]));
+        give(&mut free, 12, 3);
+        give(&mut free, 27, 3);
+        assert_eq!(free, BTreeMap::from([(0, 4), (6, 2), (10, 20)]));
+        assert_eq!(take_units(&mut free, 5), Some(10));
+    }
 }
 
 /// Units `[first, first + n)` free again, joined with their neighbours.

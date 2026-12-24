@@ -217,7 +217,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "reload",
         aliases: &["b"],
         label: "Reload / Cancel (B)",
-        about: "Xbox B: reload weapon, melee/cancel, back in menus.",
+        about: "Xbox B: reload weapon, melee/cancel, back in menus. In a vehicle Shift and Ctrl lean; bound here, they are B while the phone is up.",
         default_text: "R",
     },
     ControlMeta {
@@ -259,7 +259,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "look_behind",
         aliases: &["rs"],
         label: "Look behind (RS)",
-        about: "Right stick click: look behind you (MMB also triggers RS).",
+        about: "Right stick click: look behind you (so does MMB while nothing is bound to it).",
         default_text: "C",
     },
     ControlMeta {
@@ -294,7 +294,7 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         key: "dpad_down",
         aliases: &["dpaddown"],
         label: "D-pad Down",
-        about: "D-pad Down: character switch / menu down.",
+        about: "D-pad Down: info / menu down. Held, the quick navigation: Menu, LB, RB and X choose in it, also in a vehicle, and the mouse wheel is LB / RB.",
         default_text: "Down",
     },
     ControlMeta {
@@ -1892,7 +1892,7 @@ pub(crate) fn reset_standard_fps() -> Result<PathBuf, String> {
 /// The keys mouse & keyboard binds to each gamepad control (`controls.ini`,
 /// or the defaults), first choice first: what the key-cap prompts show
 /// (`larp_game::prompts::use_bound_keys`). The right stick's directions are
-/// the mouse and are left out, so their prompts keep the stick's picture.
+/// the mouse and are left out: their prompts show the mouse.
 pub fn bound_keys() -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     let cfg = load_config();
     bound_keys_of(&cfg)
@@ -1907,6 +1907,16 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
     const VK_XBUTTON1: u8 = 0x05;
     const VK_XBUTTON2: u8 = 0x06;
 
+    // The named key first; a cap has room for one, and every control of the D-pad has an
+    // arrow and a digit besides, which would hide the wheel's click, Alt and the like. A key
+    // that gets out of the vehicle (Y) comes last: a prompt at the wheel must not name it for
+    // the button it is on foot.
+    let extra = |vk: u8, bit: u32| match vk {
+        _ if bit != Y && cfg.exit_vks.contains(&vk) => 3,
+        b'1'..=b'4' => 2,
+        0x25..=0x28 => 1,
+        _ => 0,
+    };
     // In the order `load_config` binds them, which puts a control's named
     // action (sprint, enter_vehicle, interact, ...) before its extra keys.
     let keys = |bit: u32| -> Vec<u8> {
@@ -1916,6 +1926,7 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
                 found.push(vk);
             }
         }
+        found.sort_by_key(|&vk| extra(vk, bit));
         found
     };
     let then = |mut first: Vec<u8>, more: &[u8]| -> Vec<u8> {
@@ -2292,6 +2303,8 @@ pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
     if prev == capture {
         return;
     }
+    // One let go outside the window was not seen, and would stay down in the game.
+    MOUSE_BUTTONS.store(0, Ordering::Relaxed);
     unsafe {
         if capture {
             clip_cursor_to_client_center(hwnd);
@@ -2300,7 +2313,6 @@ pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) {
         } else {
             ClipCursor(std::ptr::null());
             while ShowCursor(1) < 0 {}
-            MOUSE_BUTTONS.store(0, Ordering::Relaxed);
             RIGHT_STICK_MOUSE_ACTIVE.store(false, Ordering::Relaxed);
             discard_motion();
             tracing::debug!("mouse: released");
@@ -2636,6 +2648,89 @@ fn is_mouse_vk(vk: u8) -> bool {
     matches!(vk, 0x01 | 0x02 | 0x04 | 0x05 | 0x06)
 }
 
+/// At the wheel Shift and Ctrl lean, in place of what they do on foot.
+fn lean_key(vk: u8) -> bool {
+    matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3)
+}
+
+/// D-pad Down is held (Alt in the Visix layout), which opens the game's quick navigation: its
+/// choices are Menu, LB, RB and X, as on foot. The vehicle's keys that replace those buttons
+/// (radio, get out, handbrake, rudder, ...) then give way to the on-foot ones, or most of the
+/// choices could not be pressed there; gas, brake, steering and leaning stay.
+///
+/// The rule is Beer's (`quick_nav_held` in its `gameinput/mnk.rs`), GPL-3.0-or-later.
+fn quick_navigation(cfg: &Bindings, keys: &[KeyState], mb: u32) -> bool {
+    cfg.buttons.iter().any(|&(vk, bit)| bit == DOWN && bound_vk_held(keys, mb, vk))
+}
+
+/// The pad's button for turning the wheel: D-pad Left (up) and Right. In the quick navigation
+/// LB and RB: LB's own key is Tab, and with Alt held that is Windows' (another window).
+fn wheel_button(turned: i32, quick_navigation: bool) -> u32 {
+    match (turned.signum(), quick_navigation) {
+        (1, false) => LEFT,
+        (-1, false) => RIGHT,
+        (1, true) => LEFT_SHOULDER,
+        (-1, true) => RIGHT_SHOULDER,
+        _ => 0,
+    }
+}
+
+/// How long the phone is taken as up after B was first sent to it: B goes back one screen, and
+/// the phone may be in one of its apps.
+const PHONE_LINGER_US: u64 = 10_000_000;
+
+/// Whether the phone may be up, as the keys tell; the title's own state of it is not read. In a
+/// vehicle this decides what a lean key that is B on foot (Ctrl in the Visix layout) does: B is
+/// how the phone is put away, but at the wheel it is the lights, so it cannot be sent always.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Phone {
+    up: bool,
+    /// When B was first sent since the phone was called.
+    back_at: Option<u64>,
+    /// The keys that call it were held at the last poll.
+    calling: bool,
+    /// The lean key was held at the last poll, and what it does until it is let go.
+    held: bool,
+    goes_back: bool,
+}
+
+/// `buttons` or the keys bring the phone up or are used in it: D-pad Up, or in a vehicle
+/// (`seated`) a key bound to A other than the vehicle's own (Enter), which answers a call and
+/// picks in the apps (and in other menus that B closes) and does nothing else there.
+fn calls_phone(cfg: &Bindings, keys: &[KeyState], mb: u32, buttons: u32, seated: bool) -> bool {
+    let own = |vk: u8| vk != cfg.handbrake_vk && !lean_key(vk) && !cfg.flight.claims(vk);
+    buttons & UP != 0
+        || (seated && cfg.buttons.iter().any(|&(vk, bit)| bit == A && own(vk) && bound_vk_held(keys, mb, vk)))
+}
+
+impl Phone {
+    /// One poll at `now` (microseconds). `calling`: [`calls_phone`]. `held`: the lean key.
+    /// `menu`: a menu of the title that B closes is up. `b`: another key sends B. Whether the
+    /// lean key sends B now instead of leaning.
+    fn step(&mut self, now: u64, calling: bool, held: bool, menu: bool, b: bool) -> bool {
+        if self.back_at.is_some_and(|at| now.saturating_sub(at) >= PHONE_LINGER_US) {
+            self.up = false;
+            self.back_at = None;
+        }
+        if calling && !self.calling {
+            self.up = true;
+            self.back_at = None;
+        }
+        self.calling = calling;
+        // Decided as the key is pressed: one held to lean goes on leaning when the phone comes up.
+        if !held {
+            self.goes_back = false;
+        } else if !self.held {
+            self.goes_back = self.up || menu;
+        }
+        self.held = held;
+        if self.up && (b || self.goes_back) {
+            self.back_at.get_or_insert(now);
+        }
+        self.goes_back
+    }
+}
+
 /// `F5` temporarily overrides `keyboard_driving` back to on-foot bindings
 /// (useful in scripted vehicle seats where the game expects normal prompts).
 static FORCE_ON_FOOT_MODE: AtomicBool = AtomicBool::new(false);
@@ -2643,6 +2738,12 @@ static FORCE_ON_FOOT_MODE: AtomicBool = AtomicBool::new(false);
 fn normalize_unit_circle(x: f32, y: f32) -> (f32, f32) {
     let len = x.hypot(y);
     if len > 1.0 { (x / len, y / len) } else { (x, y) }
+}
+
+/// A lean key that is B on foot is held (Ctrl in the Visix layout): in a vehicle it goes back
+/// while the phone is up ([`Phone`]).
+fn lean_back_held(cfg: &Bindings, keys: &[KeyState], mb: u32) -> bool {
+    cfg.buttons.iter().any(|&(vk, bit)| bit == B && lean_key(vk) && bound_vk_held(keys, mb, vk))
 }
 
 fn eval_buttons(
@@ -2653,14 +2754,14 @@ fn eval_buttons(
     cinematic: bool,
     direct_active: bool,
 ) -> u32 {
+    let quick_nav = quick_navigation(cfg, keys, mb);
     // Horn / radio / headlights keys act only at the wheel; their on-foot action stays on foot.
-    let in_vehicle = driving;
+    let in_vehicle = driving && !quick_nav;
     // At the wheel Shift / Ctrl lean, and the configurable handbrake key (default
     // Space) acts as Xbox A handbrake instead of its on-foot binding — yielding
     // back to its on-foot binding (Xbox X) in Cinematic Camera so holding Space
     // enables/disables Auto Drive as prompted on screen.
-    let lean_key = |vk: u8| matches!(vk, 0x10 | 0x11 | 0xA0..=0xA3);
-    let handbrake_active = driving && !cinematic && cfg.handbrake_vk != 0;
+    let handbrake_active = driving && !cinematic && !quick_nav && cfg.handbrake_vk != 0;
     let mut buttons = cfg
         .buttons
         .iter()
@@ -2709,7 +2810,7 @@ fn eval_buttons(
             || cfg.walk_vks.contains(&vk)
             || cfg.left_drag_vks.contains(&vk)
             || cfg.right_drag_vks.contains(&vk)
-            || (in_vehicle
+            || (driving
                 && (cfg.horn_vks.contains(&vk)
                     || cfg.radio_vks.contains(&vk)
                     || cfg.headlights_vks.contains(&vk)
@@ -2826,15 +2927,23 @@ fn drag_range() -> f32 {
 
 /// `eval_buttons` in the pilot's seat: keys bound to flying do that only.
 fn eval_flight_buttons(cfg: &Bindings, keys: &[KeyState], mb: u32, direct_active: bool) -> u32 {
+    if quick_navigation(cfg, keys, mb) {
+        return eval_buttons(cfg, keys, mb, false, false, direct_active);
+    }
+    let flown = |bit: u32| match bit {
+        X | B => !cfg.flight.yaw_left.is_empty(),
+        LEFT_STICK => !cfg.flight.gear.is_empty(),
+        _ => false,
+    };
     let mut free = Bindings {
-        // X and B are the rudder in the air: where keys of its own turn it, melee's, reload's
-        // and crouch's do not (Backspace still goes back).
+        // X and B are the rudder in the air, and LS the landing gear: where keys of their own
+        // work those, melee's, reload's, crouch's and run's do not (Backspace still goes back).
         buttons: cfg
             .buttons
             .iter()
             .copied()
             .filter(|&(vk, bit)| {
-                !cfg.flight.claims(vk) && !cfg.exit_vks.contains(&vk) && !(matches!(bit, X | B) && vk != 0x08 && !cfg.exit_vks.is_empty() && !cfg.flight.yaw_left.is_empty())
+                !cfg.flight.claims(vk) && !cfg.exit_vks.contains(&vk) && !(flown(bit) && vk != 0x08 && !cfg.exit_vks.is_empty())
             })
             .collect(),
         focus_vks: cfg.focus_vks.iter().copied().filter(|&vk| !cfg.flight.claims(vk)).collect(),
@@ -2876,6 +2985,9 @@ fn apply_flight_overrides(
     *left_y = (held(&f.pitch_down) - held(&f.pitch_up) + free(&[cfg.move_up]) - free(&[cfg.move_down])).clamp(-1.0, 1.0);
     *right_trigger = right_trigger.max(held(&f.throttle_up));
     *left_trigger = left_trigger.max(held(&f.throttle_down));
+    if quick_navigation(cfg, keys, mb) {
+        return;
+    }
     // the game's aircraft scheme (as documented in upstream PRs #482 and #794):
     // yaw left / right are X / B, fire is RB, the landing gear is L3.
     if held(&f.yaw_left) > 0.0 {
@@ -2954,9 +3066,10 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     }
 
     let cinematic = driving && crate::vehicle::is_cinematic_camera_active();
+    let quick_nav = quick_navigation(&cfg, keys, mb);
     let mut buttons = if flying {
         eval_flight_buttons(&cfg, keys, mb, direct_active)
-    } else if !driving && seat != crate::vehicle::Seat::None && any_bound_vk_held(keys, mb, &cfg.exit_vks) {
+    } else if !driving && !quick_nav && seat != crate::vehicle::Seat::None && any_bound_vk_held(keys, mb, &cfg.exit_vks) {
         // A passenger, or a driver whose keys are not the wheel's: that key leaves here too.
         let mut free = (*cfg).clone();
         free.buttons.retain(|(vk, _)| !cfg.exit_vks.contains(vk));
@@ -2965,11 +3078,31 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         eval_buttons(&cfg, keys, mb, driving, cinematic, direct_active)
     };
 
-    let wheel = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
-    if wheel > 0 {
-        buttons |= LEFT;
-    } else if wheel < 0 {
-        buttons |= RIGHT;
+    buttons |= wheel_button(WHEEL_ACCUM.swap(0, Ordering::Relaxed), quick_nav);
+    // Ctrl puts the phone away in a vehicle too, where it leans otherwise.
+    let goes_back = {
+        static PHONE: Mutex<Phone> = Mutex::new(Phone {
+            up: false,
+            back_at: None,
+            calling: false,
+            held: false,
+            goes_back: false,
+        });
+        let seated = driving || flying;
+        let held = seated && lean_back_held(&cfg, keys, mb);
+        let menu = held && crate::mousehook::shop_menu_open();
+        // In the pause menu and on the map the keys are those', not the phone's.
+        crate::vehicle::in_world()
+            && PHONE.lock().unwrap_or_else(|e| e.into_inner()).step(
+                super::now(),
+                calls_phone(&cfg, keys, mb, buttons, seated),
+                held,
+                menu,
+                buttons & B != 0,
+            )
+    };
+    if goes_back {
+        buttons |= B;
     }
 
     // Triggers: a mouse-button bind (e.g. `rt = Mouse4`) is read from the
@@ -3003,6 +3136,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
             &mut right_trigger,
             &mut left_y,
         );
+        if goes_back {
+            left_y = 0.0;
+        }
     } else if flying {
         apply_flight_overrides(
             &cfg,
@@ -3350,13 +3486,83 @@ mod tests {
         assert_eq!(fly(&b, &[ks(b'F')], 0).0, Y, "out");
         assert_eq!(fly(&b, &[ks(b'R')], 0).0, 0, "no rudder by the reload key");
         assert_eq!(fly(&b, &[ks(0x11)], 0).0, 0, "nor by the crouch key");
+        assert_eq!(fly(&b, &[ks(0x10)], 0).0, 0, "nor the landing gear by the run key");
         assert_eq!(fly(&b, &[ks(0x08)], 0).0, B, "back");
         assert_eq!(fly(&b, &[ks(b'G')], 0).0, LEFT_STICK);
         assert_eq!(fly(&b, &[], MB_LEFT).0, RIGHT_SHOULDER, "fires");
         let shown = bound_keys_of(&b);
-        for (c, vk) in [(C::LeftStick, 0x10), (C::A, 0x20), (C::B, 0x11), (C::X, b'F'), (C::Y, b'E'), (C::LeftShoulder, 0x09), (C::RightShoulder, b'Q'), (C::RightTrigger, 0x01), (C::LeftTrigger, 0x02)] {
+        for (c, vk) in [(C::LeftStick, 0x10), (C::A, 0x20), (C::B, 0x11), (C::X, b'R'), (C::Y, b'E'), (C::Up, 0x04), (C::Down, 0x12), (C::Left, 0x25), (C::Right, b'B'), (C::LeftShoulder, 0x09), (C::RightShoulder, b'Q'), (C::RightTrigger, 0x01), (C::LeftTrigger, 0x02)] {
             assert_eq!(keys_of(&shown, c).first(), Some(&vk), "{c:?}");
         }
+    }
+
+    /// What the quick navigation offers (Menu, LB, RB, X) can be pressed with Alt held in a
+    /// vehicle, where other keys had those buttons.
+    #[test]
+    fn with_dpad_down_held_a_vehicle_s_keys_are_the_on_foot_ones() {
+        const ALT: u8 = 0xA4;
+        let b = build_bindings(&with_preset_additions(&HashMap::new(), Profile::Visix));
+        for down in [ALT, 0x28] {
+            for (vk, bit) in [(b'Q', RIGHT_SHOULDER), (b'F', X), (b'R', X), (0x1B, MENU), (b'P', MENU), (0x20, A), (b'G', 0), (b'E', Y)] {
+                assert_eq!(eval_buttons(&b, &[ks(down), ks(vk)], 0, true, false, false), DOWN | bit, "{vk:#x} at the wheel");
+                assert_eq!(fly(&b, &[ks(down), ks(vk)], 0).0, DOWN | bit, "{vk:#x} in the air");
+                assert_eq!(eval_buttons(&b, &[ks(down), ks(vk)], 0, false, false, false), DOWN | bit, "{vk:#x} on foot");
+            }
+        }
+        // The rudder rests; the throttle and the stick stay.
+        assert_eq!(fly(&b, &[ks(ALT), ks(b'A'), ks(b'W'), ks(0x68)], 0), (DOWN, 0.0, 1.0, 0.0, 1.0));
+        // Modern PC: the handbrake key is X again, as its cap says.
+        let modern = build_bindings(&HashMap::new());
+        assert_eq!(eval_buttons(&modern, &[ks(0x28), ks(0x20)], 0, true, false, false), DOWN | X);
+        assert_eq!([1, -3, 0].map(|turned| wheel_button(turned, false)), [LEFT, RIGHT, 0]);
+        assert_eq!([120, -120, 0].map(|turned| wheel_button(turned, true)), [LEFT_SHOULDER, RIGHT_SHOULDER, 0]);
+    }
+
+    #[test]
+    fn a_lean_key_that_goes_back_on_foot_puts_the_phone_away_in_a_vehicle() {
+        const SECOND: u64 = 1_000_000;
+        // (calling, lean key, menu, another B)
+        let mut phone = Phone::default();
+        assert!(!phone.step(0, false, true, false, false), "plainly driving: Ctrl leans");
+        assert!(!phone.step(1, true, true, false, false), "held on as the phone comes up: it goes on leaning");
+        assert!(!phone.step(2, false, false, false, false));
+        // Called a while ago and read: still up.
+        let at = 300 * SECOND;
+        assert!(phone.step(at, false, true, false, false), "Ctrl is B");
+        assert!(phone.step(at + SECOND, false, true, false, false), "while it is held");
+        assert!(!phone.step(at + 2 * SECOND, false, false, false, false));
+        assert!(phone.step(at + 3 * SECOND, false, true, false, false), "a second screen back");
+        assert!(!phone.step(at + 4 * SECOND, false, false, false, false));
+        assert!(!phone.step(at + PHONE_LINGER_US, false, true, false, false), "put away: it leans again");
+        // Called again, and put away with another key.
+        phone.step(at + 20 * SECOND, false, false, false, false);
+        phone.step(at + 21 * SECOND, true, false, false, false);
+        phone.step(at + 22 * SECOND, false, false, false, true);
+        phone.step(at + 23 * SECOND, false, false, false, false);
+        // A key of the phone once more: it was not put away.
+        phone.step(at + 24 * SECOND, true, false, false, false);
+        phone.step(at + 25 * SECOND, false, false, false, false);
+        assert!(phone.step(at + 60 * SECOND, false, true, false, false));
+        // A menu that B closes, without the phone.
+        assert!(Phone::default().step(0, false, true, true, false));
+    }
+
+    #[test]
+    fn the_phone_is_called_by_its_keys_and_answered_by_enter() {
+        let b = build_bindings(&with_preset_additions(&HashMap::new(), Profile::Visix));
+        let calls = |vk: u8, mb: u32| calls_phone(&b, &[ks(vk)], mb, eval_buttons(&b, &[ks(vk)], mb, true, false, false), true);
+        assert!(calls(0, MB_MIDDLE) && calls(0x26, 0) && calls(0x0D, 0));
+        assert!(!calls(0x20, 0), "the handbrake");
+        assert!(!calls(0x11, 0) && !calls(b'W', 0) && !calls(b'Q', 0));
+        let modern = build_bindings(&HashMap::new());
+        assert!(!calls_phone(&modern, &[ks(0xA0)], 0, 0, true), "Shift leans");
+        assert!(!calls_phone(&b, &[ks(0x0D)], 0, A, false), "on foot Enter is not the phone's alone");
+        assert!(calls_phone(&b, &[], 0, UP, false));
+        // Ctrl goes back in the Visix and Classic PC layouts; in Modern PC no lean key is B.
+        let back = |b: &Bindings, vk: u8| lean_back_held(b, &[ks(vk)], 0);
+        assert!(back(&b, 0xA2) && back(&b, 0xA3) && !back(&b, 0xA0) && !back(&b, 0x08));
+        assert!(back(&build_bindings(&preset_map(Profile::Classic)), 0xA2));
+        assert!(!back(&modern, 0xA2) && !back(&modern, 0xA0));
     }
 
     #[test]

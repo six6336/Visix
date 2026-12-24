@@ -389,9 +389,107 @@ pub(crate) struct Twin {
     /// twin through. Used both to skip unused `twin_in`/`twin_out` transfers
     /// (`LARP_TWIN_ASKED_GATE`) and for the memory census (`diagnostics`).
     asked: [std::sync::atomic::AtomicBool; 2],
+    /// `colour`'s memory, where it is mapped only while the twin is used
+    /// (`crate::sparse::Sparse::texture`). What it holds matters from the title's barrier into the
+    /// unordered access layout to the one out of it, where the depth texture is given it: the lists
+    /// that name the twin hold a span of it (`HostList::holds_twin`), and so does the twin between
+    /// the two ([`Twin::moved`]).
+    tiles: Option<std::sync::Arc<crate::sparse::Sparse>>,
+    open: std::sync::Mutex<Open>,
+    /// Its subresources.
+    count: u32,
+    /// The title took the depth texture into a layout it is written in, for [`listing`].
+    pub(crate) written: std::sync::atomic::AtomicBool,
+}
+
+/// A twin between the title's barriers into the unordered access layout and out of it.
+#[derive(Default)]
+struct Open {
+    /// Subresources in the layout, as far as was seen.
+    count: u32,
+    /// The memory, held while any is.
+    span: Option<crate::sparse::Span>,
+    /// When a barrier took it out of the layout with none seen into it and with no memory: one
+    /// recorded a moment later on another list belongs to it ([`Open::left`]).
+    unmatched: Option<u64>,
+    /// None came: what the twin held was lost, and its memory stays from then on.
+    keep: bool,
+}
+
+impl Open {
+    /// How far apart the title's lists of one frame may be recorded, in microseconds.
+    const APART_US: u64 = 1_000_000;
+
+    /// A barrier out of the layout, or into it (`into`), at `now`; `held`: the twin had memory
+    /// before it. Whether an earlier one out of it is now known to have found nothing.
+    fn left(&mut self, into: bool, held: bool, now: u64) -> bool {
+        let lost = self.unmatched.is_some_and(|at| at + Self::APART_US < now);
+        if into || lost {
+            self.unmatched = None;
+        }
+        if !into && self.count == 0 && !held && self.unmatched.is_none() {
+            self.unmatched = Some(now);
+        }
+        self.keep |= lost;
+        lost
+    }
+}
+
+/// How many of a texture's `count` subresources (`mips` a slice) a barrier's range `sub` names.
+fn named_by(sub: [u32; 6], count: u32, mips: u32) -> u32 {
+    if sub[1] != 0 {
+        // (Levels, then slices; one plane.)
+        return (sub[1].min(mips) * sub[3].max(1)).min(count);
+    }
+    if sub == crate::barriers::WHOLE { count } else { 1 }
+}
+
+/// Of `open` subresources in the unordered access layout, how many are after a barrier that takes
+/// `n` into it (`into`) or out of it. One lost to a barrier unseen only keeps the memory.
+fn open_after(open: u32, n: u32, count: u32, into: bool) -> u32 {
+    if into { open.saturating_add(n).min(count) } else { open.saturating_sub(n) }
 }
 
 impl Twin {
+    /// Its memory from now until the span is dropped, if it is mapped only then.
+    pub(crate) fn span(&self) -> Option<crate::sparse::Span> {
+        self.tiles.as_ref()?.whole_span()
+    }
+
+    /// A barrier of the title's takes the subresources `sub` of the depth texture into the
+    /// unordered access layout (`into`) or out of it: the memory stays while any is in it.
+    /// `held`: it had memory before ([`Twin::has_memory`]).
+    pub(crate) fn moved(&self, sub: [u32; 6], into: bool, held: bool) {
+        if self.tiles.is_none() {
+            return;
+        }
+        let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        if !into && open.count == 0 {
+            crate::sparse::twin_left_unseen();
+        }
+        if open.left(into, held, crate::host::now_us()) {
+            crate::sparse::twin_lost();
+        }
+        // (A twin that is tiled has one level a slice.)
+        open.count = open_after(open.count, named_by(sub, self.count, 1), self.count, into);
+        if open.count == 0 && !open.keep {
+            open.span = None;
+        } else if open.span.is_none() {
+            open.span = self.span();
+        }
+    }
+
+    /// Whether it has memory now, mapped or about to be; one made whole always has.
+    pub(crate) fn has_memory(&self) -> bool {
+        self.tiles.as_ref().is_none_or(|t| t.held())
+    }
+
+    /// Its bytes with memory now.
+    fn held_bytes(&self) -> u64 {
+        let colour = if self.has_memory() { self.colour.bytes } else { 0 };
+        colour + self.plane_if_made().map_or(0, |p| p.bytes)
+    }
+
     /// Whether this twin has a stencil/depth split (a depth-plane twin is supported).
     pub(crate) fn has_plane(&self) -> bool {
         self.plane_desc.is_some()
@@ -535,6 +633,7 @@ pub(crate) fn twin_plane_resource_if<'a, R>(
 fn twin_texture(
     desc: &ResourceDesc,
     depth: &windows::Win32::Graphics::Direct3D12::ID3D12Resource,
+    layout: u32,
 ) -> Option<std::sync::Arc<Twin>> {
     use std::sync::atomic::Ordering::Relaxed;
     use windows::Win32::Graphics::Direct3D12::*;
@@ -566,28 +665,39 @@ fn twin_texture(
         Type: D3D12_HEAP_TYPE_DEFAULT,
         ..Default::default()
     };
-    let mut texture: Option<ID3D12Resource> = None;
-    // SAFETY: the description has the host layout, as in `host_texture`;
-    // the out pointer is ours.
-    let made = unsafe {
-        host.device.CreateCommittedResource(
-            &heap,
-            D3D12_HEAP_FLAG_NONE,
-            (&raw const d).cast(),
-            D3D12_RESOURCE_STATES(UNORDERED_ACCESS as i32),
-            None,
-            &mut texture,
-        )
+    let tiles = if stencil {
+        None
+    } else {
+        // SAFETY: the description has the host layout, as in `host_texture`.
+        let d: D3D12_RESOURCE_DESC = unsafe { (&raw const d).cast::<D3D12_RESOURCE_DESC>().read() };
+        crate::sparse::Sparse::texture(&d, D3D12_RESOURCE_STATES(UNORDERED_ACCESS as i32))
     };
-    if let Err(e) = made {
-        tracing::warn!(error = %e, desc = ?d, "no colour twin for a depth texture");
+    let mut texture: Option<ID3D12Resource> = tiles.as_ref().map(|t| t.resource().clone());
+    if texture.is_none() {
+        // SAFETY: the description has the host layout, as in `host_texture`;
+        // the out pointer is ours.
+        let made = unsafe {
+            host.device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                (&raw const d).cast(),
+                D3D12_RESOURCE_STATES(UNORDERED_ACCESS as i32),
+                None,
+                &mut texture,
+            )
+        };
+        if let Err(e) = made {
+            tracing::warn!(error = %e, desc = ?d, "no colour twin for a depth texture");
+        }
+        if let Some(texture) = &texture {
+            crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, texture);
+            crate::residency::set_resource(&host.device, texture, crate::residency::Priority::Critical);
+        }
     }
     let Some(texture) = texture else {
         TWINS[1].fetch_add(1, Relaxed);
         return None;
     };
-    crate::hostmem::committed(crate::hostmem::Pool::Textures, &heap, &texture);
-    crate::residency::set_resource(&host.device, &texture, crate::residency::Priority::Critical);
     crate::host::name(&texture, || {
         format!("depth twin {}x{} f{}", d.width, d.height, d.format)
     });
@@ -637,14 +747,23 @@ fn twin_texture(
         None
     };
     TWINS[0].fetch_add(1, Relaxed);
-    Some(std::sync::Arc::new(Twin {
+    let twin = Twin {
+        written: Default::default(),
         colour: std::sync::Arc::new(HostTexture::own(texture, UNORDERED_ACCESS)),
         through,
         through_rows,
         plane: std::sync::OnceLock::new(),
         plane_desc,
         asked: Default::default(),
-    }))
+        tiles,
+        open: Default::default(),
+        count: u32::from(desc.mip_levels.max(1)) * u32::from(desc.depth_or_array_size.max(1)),
+    };
+    // Made in the shaders' layout: no barrier takes it there first.
+    if crate::barriers::shaders_write_in(layout) {
+        twin.moved(crate::barriers::WHOLE, true, true);
+    }
+    Some(std::sync::Arc::new(twin))
 }
 
 /// The typeless format of a format's family (itself if it has none).
@@ -1381,7 +1500,8 @@ pub(crate) struct HostTexture {
     /// The bytes the host gives it.
     bytes: u64,
     /// The host texture's resource flags, as made (a description never
-    /// changes): what the list's moves and [`HostTexture::title_written`]
+    /// changes; without the render target one the title did not ask for,
+    /// `crate::poolheap::clearable`): what the list's moves and [`HostTexture::title_written`]
     /// read in place of asking the texture (`GetDesc`) at every use.
     flags: u32,
     /// Whether its contents come from title memory ([`fills`]), for the
@@ -1591,6 +1711,65 @@ static TEXTURES: std::sync::Mutex<std::collections::BTreeSet<usize>> =
 
 fn textures() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<usize>> {
     TEXTURES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// For `LARP_HEAP_CENSUS=1`: the title's textures with a host copy that the title does not stream,
+/// alike ones together, largest first: how many, their MB, and their depth twins with how many of
+/// those a shader ever asked for.
+pub(crate) fn listing() -> String {
+    use std::fmt::Write;
+    use std::sync::atomic::Ordering::Relaxed;
+    type Row = (u64, u64, u64, u64, u64, u64);
+    let pool = crate::regions::pool_ranges();
+    let mut by: std::collections::BTreeMap<String, Row> = Default::default();
+    let all = textures();
+    for &at in all.iter() {
+        // SAFETY: a texture leaves the table before it is freed, under the lock held here.
+        let r = unsafe { &*(at as *const Resource) };
+        let Some((host, twin)) = r.host.made.get() else { continue };
+        if host.filled || r.host.placed.load(Relaxed) {
+            continue;
+        }
+        let start = r.data() as usize;
+        let in_pool = matches!(r.backing, Backing::Address(_)) && pool.iter().any(|&(s, e)| s <= start && start < e);
+        let d = &r.desc;
+        let key = format!(
+            "{}x{}x{} {} mips f{} flags {:#x}{}",
+            d.width,
+            d.height,
+            d.depth_or_array_size,
+            d.mip_levels,
+            d.format,
+            d.flags,
+            if in_pool { " (alias pool)" } else { "" }
+        );
+        let e = by.entry(key).or_default();
+        e.0 += 1;
+        e.1 += host.bytes;
+        if let Some(t) = twin {
+            e.2 += 1;
+            e.3 += t.held_bytes();
+            // SAFETY: a plain query of a live resource.
+            e.3 += t.through.as_ref().map_or(0, |b| unsafe { b.GetDesc() }.Width);
+            e.4 += u64::from(t.asked() != (false, false));
+            e.5 += u64::from(t.written.load(Relaxed));
+        }
+    }
+    drop(all);
+    let mut rows: Vec<(String, Row)> = by.into_iter().collect();
+    rows.sort_by_key(|(_, r)| std::cmp::Reverse(r.1 + r.3));
+    let mut out = String::new();
+    for (key, (n, bytes, twins, twin_bytes, asked, written)) in rows.iter().take(60) {
+        let _ = write!(out, "\n    {n} of {key}: {:.1} MB", *bytes as f64 / 1048576.0);
+        if *twins != 0 {
+            let _ = write!(
+                out,
+                "; {twins} twins {:.1} MB, {asked} asked for, {written} written by the title so far",
+                *twin_bytes as f64 / 1048576.0
+            );
+        }
+    }
+    out
 }
 
 /// The title textures the host renders to or writes (targets, depth,
@@ -1835,7 +2014,8 @@ fn hosted_ref<'a>(this: This, make: bool) -> Option<&'a Made> {
             crate::object::title_name(this).map(|n| format!(" \"{n}\"")).unwrap_or_default()
         )
     });
-    let twin = twin_texture(&r.desc, &texture);
+    // (The title's own layout: the host's of a depth texture in unordered access is the common one.)
+    let twin = twin_texture(&r.desc, &texture, r.host.layout);
     // One line per depth texture with unordered access: its address is
     // the one target dumps and the captured frame's list of commands
     // name.
@@ -1848,6 +2028,8 @@ fn hosted_ref<'a>(this: This, make: bool) -> Option<&'a Made> {
         );
     }
     let mut host = HostTexture::new(texture, layout);
+    // (One made a render target only to be cleared, `crate::poolheap::clearable`, is what the title made it.)
+    host.flags &= !(!r.desc.flags & 1);
     host.filled = fills(&r.desc);
     if !casts.is_empty() {
         use crate::formatviews::{N, add};
@@ -2602,6 +2784,13 @@ fn host_texture(
     // SAFETY: the description has the host layout (checked size, same
     // fields).
     let plain = unsafe { std::ptr::from_ref(&d).cast::<D3D12_RESOURCE_DESC>().read() };
+    // (One of the pool that only shaders write is a render target too: `crate::poolheap::clearable`.)
+    let target_too = at != 0 && crate::regions::pool_range_of(at).is_some() && crate::poolheap::clearable(&plain);
+    let as_target = D3D12_RESOURCE_DESC { Flags: plain.Flags | D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, ..plain };
+    let in_pool = if at != 0 { crate::poolheap::texture(at, if target_too { &as_target } else { &plain }) } else { None };
+    let target_too = target_too && in_pool.is_some();
+    let plain = if target_too { as_target } else { plain };
+    let clear_value = if target_too { Some([d.format, 0, 0, 0, 0]) } else { clear_value };
     let desc1 = D3D12_RESOURCE_DESC1 {
         Dimension: plain.Dimension,
         Alignment: plain.Alignment,
@@ -2616,7 +2805,6 @@ fn host_texture(
         SamplerFeedbackMipRegion: D3D12_MIP_REGION::default(),
     };
     let pooled = std::cell::Cell::new(false);
-    let in_pool = if at != 0 { crate::poolheap::texture(at, &plain) } else { None };
     // A 4K depth and stencil target outside the alias pool goes with the
     // interface targets; the pool's, which the interface draws with, keeps its
     // size.
@@ -2670,7 +2858,7 @@ fn host_texture(
             };
             let held = |t: &ID3D12Resource| match place {
                 crate::poolheap::Where::Placed(pool_heap, _) => crate::poolheap::hold(t, pool_heap),
-                crate::poolheap::Where::Tiled(pool_heap, tiles) => crate::poolheap::map(t, pool_heap, tiles),
+                crate::poolheap::Where::Tiled(tiles) => crate::poolheap::map(t, tiles),
             };
             match (made, texture.take()) {
                 (Ok(()), Some(t)) if held(&t) => {
@@ -3155,7 +3343,10 @@ pub(crate) extern "system" fn create_at_address(
             let d = host_desc(&desc);
             // SAFETY: the description has the host layout (as in
             // `host_texture`).
-            let plain = unsafe { std::ptr::from_ref(&d).cast::<windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC>().read() };
+            let mut plain = unsafe { std::ptr::from_ref(&d).cast::<windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC>().read() };
+            if crate::regions::pool_range_of(address as usize).is_some() && crate::poolheap::clearable(&plain) {
+                plain.Flags |= windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+            }
             // (The title gives an object at an address no castable list.)
             let casts = if crate::formatviews::casting().is_some() {
                 crate::formatviews::casts_for(d.format, d.flags, d.sample_count, &[])
@@ -3990,6 +4181,49 @@ mod texture_at_cache_tests {
         );
         assert_eq!(cache.entries.len(), 1);
         assert_eq!(misses, 5);
+    }
+}
+
+#[cfg(test)]
+mod twin_open_tests {
+    use super::{named_by, open_after};
+    use crate::barriers::WHOLE;
+
+    #[test]
+    fn a_range_names_its_slices() {
+        // (First level, levels, first slice, slices, first plane, planes.)
+        assert_eq!(named_by(WHOLE, 6, 1), 6);
+        assert_eq!(named_by([3, 0, 0, 0, 0, 0], 6, 1), 1);
+        assert_eq!(named_by([0, 1, 2, 3, 0, 1], 6, 1), 3);
+        assert_eq!(named_by([0, 9, 0, 9, 0, 1], 6, 1), 6);
+    }
+
+    #[test]
+    fn a_barrier_out_is_lost_only_with_none_into_it_near() {
+        let s = 1_000_000;
+        // Out of it, recorded a moment before the list that takes it in.
+        let mut open = super::Open::default();
+        assert!(!open.left(false, false, 10));
+        assert!(!open.left(true, true, 10 + s / 2));
+        assert!(!open.left(false, true, 9 * s) && !open.keep);
+        // Out of it with nothing near, seen at the next one: its memory stays.
+        let mut open = super::Open::default();
+        assert!(!open.left(false, false, 10));
+        assert!(open.left(true, false, 11 + s) && open.keep);
+        // With memory still there nothing was lost.
+        let mut open = super::Open::default();
+        assert!(!open.left(false, true, 10) && !open.left(true, false, 5 * s) && !open.keep);
+    }
+
+    #[test]
+    fn a_twin_is_open_until_its_last_slice_leaves() {
+        let open = open_after(0, 6, 6, true);
+        assert_eq!(open, 6);
+        // One slice after the other out of it.
+        assert_eq!((0..6).fold(open, |open, _| open_after(open, 1, 6, false)), 0);
+        // Taken in twice, and out more often than in.
+        assert_eq!(open_after(open, 6, 6, true), 6);
+        assert_eq!(open_after(1, 6, 6, false), 0);
     }
 }
 

@@ -13,13 +13,14 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 - **Release mouse:** Press **`F10`** (opens the settings overlay) or **`Alt+Tab`** out of the window.
 
 ### Default PC Keyboard & Mouse Bindings
-The default profile is **Visix**: on foot, in the HUD and hand to hand the PC keys of Red Dead Redemption 2, at the wheel and in the air those of Grand Theft Auto V. The game knows only the pad's buttons, so two actions of one button share its keys, and the key caps on the screen name the on-foot keys.
+The default profile is **Visix**: on foot, in the HUD and hand to hand the PC keys of Red Dead Redemption 2, at the wheel and in the air those of Grand Theft Auto V. The game knows only the pad's buttons, so two actions of one button share its keys, and the key caps on the screen name the on-foot keys (for `X` that is `R`: `F` gets out of a vehicle).
 
 | Keys | Pad | On foot | In a vehicle | Pilot's seat |
 |---|---|---|---|---|
 | `Shift` | `LS` | run | lean forward | |
 | `Space` | `A` | jump, climb | handbrake | fire (`RB`) |
-| `Ctrl` | `B` | crouch | lean back | |
+| `Ctrl` | `B` | crouch, back | lean back; back while the phone is up | back while the phone is up |
+| `Backspace` | `B` | back | back | back |
 | `F` | `X` | melee | get out (`Y`) | get out (`Y`) |
 | `R` | `X` | reload | `X` | |
 | `E` | `Y` | interact, enter | `Y` | `Y` |
@@ -29,7 +30,7 @@ The default profile is **Visix**: on foot, in the HUD and hand to hand the PC ke
 | `Caps Lock` | `LS`+`RS` | focus | | |
 | `V`, `M` | View | map | map | map |
 | `P`, `Esc` | Menu | pause | pause | pause |
-| `Alt`, Down | D-pad Down | info | | |
+| `Alt`, Down | D-pad Down | info; held, the quick navigation | the same | the same |
 | `B`, Right | D-pad Right | satchel | | |
 | Wheel click, Up | D-pad Up | phone | phone | phone |
 | `G` | | walk slowly | horn (`LS`) | landing gear (`LS`) |
@@ -40,6 +41,10 @@ The default profile is **Visix**: on foot, in the HUD and hand to hand the PC ke
 | Left / right mouse | `RT` / `LT` | shoot / aim | shoot (`RB`) / - | fire (`RB`) / `LT` |
 
 The vehicle keys need `keyboard_driving`, which the launcher turns on for keyboard and mouse.
+
+**Alt with another key.** Held, D-pad Down opens the game's quick navigation (camera, markers), whose choices are `Menu`, `LB`, `RB` and `X`. While its key is held in a vehicle, `Q` is `RB` and `F` is `X` again, not the radio and the way out; gas, brake, steering and leaning stay. The mouse wheel is `LB` (up) and `RB` (down) then, because `Alt+Tab` belongs to Windows. `Alt+Esc` goes to the game and not to Windows, and the hotkeys other programs registered (`Alt+Space`, `Alt+R`, ...) are off while `Alt` is held in the game's window; `LARP_ALT_KEYS=0` leaves both to Windows. A program that watches the keyboard itself still sees its keys. `Alt+Tab`, `Alt+F4` and `Alt+Enter` (full screen) work as ever, and the game does not get `Tab` and `Enter` pressed so. `Alt+Shift` and `Ctrl+Shift` do not change the keyboard layout in the game. Shift pressed five times still asks for Windows' Sticky Keys; turn that shortcut off in Windows (Settings, Accessibility, Keyboard).
+
+**Ctrl and the phone.** `B` puts the phone away, but at the wheel it is the lights, and `Ctrl` leans. The layer does not read whether the phone is up, so it goes by the keys: after D-pad Up (wheel click, Up) or `Enter`, `Ctrl` is `B` in a vehicle, until ten seconds after `B` was first sent. It is `B` in a garage's menu too. A call that comes by itself and was not answered with `Enter` is not known: `Backspace` is always `B`.
 
 ### The Modern PC layout (the default of earlier versions)
 
@@ -75,7 +80,7 @@ The vehicle keys need `keyboard_driving`, which the launcher turns on for keyboa
 `F10` → Picture → **Export settings** writes every `F10` setting to `larp-settings-export.ini` beside `settings.ini` and shows it in Explorer; **Import settings** (same tab; `F10` → Display → Menu in the new look) reads such a file chosen in the Windows file dialog and applies it through the menu's own save. The file has `[larp-settings]` (`format`, `version = 1`), `[settings]` (the `settings.ini` options), `[menu]` (the menu's own options and start options) and `[controls]` (profile, mouse options, keyboard driving and, for a Custom profile, every binding). Unknown keys are ignored; invalid values are skipped, and the result line says how many were applied, skipped and ignored and whether some wait for the next start. Never exported or imported: folders and paths (`pipeline_cache_dir`, anything `*_dir` / path / DLL / device-like), and the memory budgets (`stream_budget`, `card_budget`), which depend on the machine. An option fixed by an environment variable or the command line is skipped.
 
 ### Optional Vehicle Controls (off by default)
-- **Keyboard driving** (`keyboard_driving = 1` in `controls.ini`, or `LARP_KEYBOARD_DRIVING=1`): in the driver's seat (not aircraft), `W` / `S` are gas / brake, `Shift` / `Ctrl` lean, and the right / left mouse buttons are `LB` / `RB`.
+- **Keyboard driving** (`keyboard_driving = 1` in `controls.ini`, or `LARP_KEYBOARD_DRIVING=1`): in the driver's seat (not aircraft), `W` / `S` are gas / brake, `Shift` / `Ctrl` lean, and the left mouse button is `RB`.
 - **No vehicle camera auto-center** (`vehicle_auto_center = 0`, or `LARP_VEHICLE_AUTO_CENTER=0`): in a vehicle the camera stays where you left it.
 
 - **Horn / radio / headlights** (`horn = G`, `radio_wheel = Q`, `headlights = H` in `controls.ini`; unbound by default): while driving with `keyboard_driving` on, hold to sound the horn (`LS`), send D-pad Left (radio on foot, indicator / vehicle menu at the wheel), or toggle headlights (`B`). The key's on-foot action is replaced at the wheel.
@@ -95,6 +100,8 @@ Mouse movement normally feeds the right stick as a *speed* (it springs back to t
 2. Edit any key or sensitivity value and restart the game.
 
 ### Showing PC Key-Cap Button Prompts In-Game
+The caps name the mouse buttons `LMB`, `RMB`, `MMB` (the wheel click), `M4` and `M5`, and the mouse itself, which is the right stick, `Mouse` or `M` with an arrow. A D-pad direction shows the key it has besides its arrow and digit (`MMB` for the phone), an icon of several directions the arrows. The wheel's turning cannot be bound and has no cap: it presses D-pad Left / Right. The game's animated prompts keep the pad's picture.
+
 With `LARP_PROMPTS=auto` (the default) key caps are chosen at start when `LARP_CONTROLS=mnk` is set or no controller is connected. To force them anyway (for example with a pad plugged in), set in `Larp\bin\launch.ps1`:
 ```powershell
 $env:LARP_PROMPTS = 'keys'
