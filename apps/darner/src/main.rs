@@ -450,6 +450,9 @@ fn start(args: Vec<std::ffi::OsString>, bare: bool) -> Result<()> {
     if let Some((game, true)) = plays(&args) {
         match native::start(game, play_log.as_ref().and_then(|log| log.as_deref().ok())) {
             native::Start::Over => return Ok(()),
+            native::Start::Classic(why) if native::alone() => {
+                anyhow::bail!("VisixNative could not start: {}", why.unwrap_or_else(|| "this darner.exe has no native program".into()));
+            }
             native::Start::Classic(None) => {}
             native::Start::Classic(Some(why)) => {
                 println!("native         not used: {why}; the game starts the classic way");

@@ -11,7 +11,8 @@
 //! and these, from `shaders/replace` (all from VODKA 0.9.0 and 0.9.1, GPL-3.0-or-later; `NOTICE.md` names who found what):
 //! * the shadows of local lights, five programs: a tile's entry in the atlas and its flags reached half of the tile's pixels by luck;
 //! * their two filters: the sum of nine values, where their mean was meant, does not fit the atlas's byte;
-//! * the masks of materials: the surface's specular colour by the game's own curve.
+//! * the masks of materials: the surface's specular colour by the game's own curve. The same program picks its noise by the whole number of the
+//!   frame, so half-rough floors no longer keep a standing grain (Bionov, larp-more-better 552, by way of Hustler by CoinTosser).
 //!
 //! They are made with `dxc -T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -Qstrip_debug -DDARNER_VIEW_HEAP_SIZE=1000000u -I shaders/replace`
 //! from `shaders/replace/<hash>.compute.hlsl`, those with `.tabled` with `-DDARNER_PACK_TABLES` too, as `crates/darner-pack/build.rs` makes them.

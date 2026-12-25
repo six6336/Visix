@@ -201,15 +201,7 @@ fn native(game: &Path, beside: &Path, folder: &Path, log: Option<&Path>, threads
                 making::forget_raw(folder);
             });
         }
-        let made = Command::new(folder.join(parts::MAKER))
-            .arg("pc-program")
-            .args([game, &program])
-            .arg(crate::header::build_name())
-            .output()
-            .context("making the game's Windows program")?;
-        if !made.status.success() {
-            bail!("the game's Windows program was not made: {}", String::from_utf8_lossy(&made.stderr).trim());
-        }
+        make_program(game, folder, &program)?;
     }
     // (A game that runs already has read its settings, and may write them.)
     if !runs(&program)
@@ -286,6 +278,68 @@ fn native(game: &Path, beside: &Path, folder: &Path, log: Option<&Path>, threads
         }
     }
     Ok(Start::Over)
+}
+
+/// Has the game's Windows program made, if the one there is of another version.
+fn make_program(game: &Path, folder: &Path, program: &Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let made = Command::new(folder.join(parts::MAKER))
+        .arg("pc-program")
+        .args([game, program])
+        .arg(crate::header::build_name())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .context("making the game's Windows program")?;
+    if !made.status.success() {
+        bail!("the game's Windows program was not made: {}", String::from_utf8_lossy(&made.stderr).trim());
+    }
+    Ok(())
+}
+
+/// `darner native-ready <the game>`: all that a first start makes before play, without the game and without a window. How far it is, it prints for a
+/// launcher that has a window of its own ([`preload_ui::step_line`]). The folders come from the environment. Whoever ends this process ends its
+/// compiling too, and the next one goes on there.
+fn ready(game: &Path) -> Result<i32> {
+    let beside = std::env::current_exe()?.parent().context("this program's folder")?.to_owned();
+    let folder = beside.join("native");
+    let program = folder.join(PROGRAM);
+    prepare::stop_later(&folder);
+    if runs(&program) {
+        bail!("the game is running");
+    }
+    let build = blake3::hash(&std::fs::read(game).with_context(|| format!("reading {}", game.display()))?).to_hex();
+    if build.as_str() != BUILD {
+        bail!("this is another version of the game than the native program is for (its BLAKE3 is {build})");
+    }
+    let settings = crate::run::settings_file(game);
+    let kept = |key: &str| settings.as_deref().and_then(|s| darner_hle::settings::menu_value(s, key));
+    let card = card::ask(cvv(std::env::var("DARNER_CVV").ok().as_deref(), settings.as_deref().and_then(|s| darner_hle::settings::layer_value(s, "nvapi_cvv")).as_deref()))?;
+    println!("native         {card}");
+    let made_for = format!("{build} {}", card::kind(&card));
+    let config = darner_core::Config::load()?;
+    let written = parts::write(&folder, parts::PARTS)?;
+    if !written.is_empty() {
+        println!("native         wrote {} to {}", written.join(", "), folder.display());
+    }
+    parts::runtime(&folder, &beside)?;
+    list(&folder, game, &crate::pipeline_list::lists_in(&config.cache_dir.join("pipelines")));
+    making::all(game, &folder, &made_for, &making::STEPS)?;
+    make_program(game, &folder, &program)?;
+    let threads = threads(std::env::var("DARNER_PRELOAD_JOBS").ok().or_else(|| kept("preload_workers")).as_deref());
+    let job = prepare::Job { program, threads, log: Some(config.cache_dir.join("native-ready.log")), card, cache: config.cache_dir.clone() };
+    if job.is_done() {
+        return Ok(0);
+    }
+    if let Some(why) = job.no_room() {
+        bail!("{why}");
+    }
+    job.before_play()
+}
+
+/// Whether a start that cannot be a native one is none at all (`DARNER_NATIVE_ONLY=1`, a launcher's that has another program for the classic way).
+pub(crate) fn alone() -> bool {
+    std::env::var("DARNER_NATIVE_ONLY").is_ok_and(|v| v.trim() == "1")
 }
 
 /// The player's data and the cache as the game's program is told them. Where nobody set them in Windows (`outside`), they are marked as our own: a
@@ -407,6 +461,7 @@ pub(crate) fn helper() -> Option<i32> {
             println!("{}", card::look());
             Ok(0)
         }
+        ("native-ready", [game]) => ready(game),
         ("native-make", [game, folder, build]) => making::all(game, folder, &build.to_string_lossy(), &making::STEPS).map(|()| 0),
         ("native-raw", [game, folder, build]) => making::raw(game, folder, &build.to_string_lossy()).map(|()| 0),
         ("native-prepare", job) => prepare::Job::read(job).and_then(|job| job.before_play()),

@@ -13,6 +13,9 @@ commands are translated. The base is Darner `main` at `49ed2156` (2026-12-25), u
 | Glass seen from under water shows what is behind it (Coroq, Victory Fidelity) | `engine/small_fixes.rs` | `DARNER_WATER_GLASS=0` |
 | Hair is in the sun's own shadows at the lowest quality of other lights' shadows too (LARPing Man Bad) | `engine/small_fixes.rs` | `DARNER_HAIR_SUN_SHADOWS=0` |
 | A game that stands still says in the log which recording jobs wait, and for what (Hustler V1) | `system/ending.rs` | |
+| The three programs that sort, shrink and apply projected decals (stains, blood, dirt) are ours again, not the translated ones. The card was found standing for good in the first of them (`1f1fbd86759b3da2`) each time the upscaler's mode had been changed in play, and a pixel whose position is no number no longer takes the decals from its whole 8 by 8 tile. Not yet seen in the game | `darner-pack/src/ours.rs`, `shaders/replace` | |
+| The noise of the pixels that get a reflection's ray takes the whole number of the frame: no standing grain on half-rough floors (Bionov, larp-more-better 552, by way of CoinTosser's Hustler). Not yet seen in the game | `shaders/replace/f0c91b4d2578f5bf` | |
+| `darner native-ready <the game>` makes everything a first start makes, without a window, for the launcher; `DARNER_NATIVE_ONLY=1`: no classic start instead | `native.rs` | |
 | The renderer's tests take the fast card of a laptop, not the processor's | `render/testgpu.rs` | |
 
 ## Left out, and why
