@@ -185,6 +185,8 @@
         "look.start.stream_budget.label": "Presupuesto de streaming",
         "look.start.stretch.about": "Llena toda la ventana con la imagen en lugar de mantener su proporción con bandas.",
         "look.start.stretch.label": "Estirar a la ventana",
+        "look.start.trigger_vibration.about": "Los motores de los gatillos de un mando de Xbox: frenada y ABS a la izquierda; ruedas que patinan, derrapes y cambios de marcha a la derecha; choques y aterrizajes en ambos. Requiere un solo mando de Xbox, por cable o con el adaptador inalámbrico de Xbox; por Bluetooth, Windows puede no ofrecer estos motores.",
+        "look.start.trigger_vibration.label": "Vibración de gatillos de Xbox",
         "look.start.vehicle_auto_center.about": "La cámara vuelve detrás del vehículo después de moverla con el ratón.",
         "look.start.vehicle_auto_center.label": "Autocentrar la cámara al conducir",
         "look.start.wheel_invert.about": "La rueda desplaza en el otro sentido.",

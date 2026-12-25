@@ -130,6 +130,7 @@ pub fn shutdown() {
     {
         haptics::stop();
         playstation::stop_rumble();
+        crate::impulse::stop();
         host::stop_xinput_rumble();
     }
 }
@@ -1404,9 +1405,8 @@ extern "system" fn device_status(this: *const Device) -> u32 {
         0
     }
 }
-// shortcut: trigger motors are dropped. XInput has none; SDL drives them
-// (`SDL_RumbleGamepadTriggers`) on pads that have them, and is not asked to.
-// The title sends trigger levels in slot 0x50.
+// The title sends trigger levels in slot 0x50, for a DualSense's triggers (`playstation`).
+// XInput has no trigger motors; an Xbox pad's are turned by `crate::impulse`.
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
     let device = unsafe { &*this };
@@ -1574,6 +1574,12 @@ pub(crate) fn module() -> HleModule {
     }
 }
 
+/// Whether an XInput pad is in the first slot and none in another, as last read: no XInput call.
+#[cfg(windows)]
+pub(crate) fn only_the_first_xinput_pad() -> bool {
+    host::only_the_first()
+}
+
 /// Host input: XInput pads, the keyboard while our process has focus.
 mod host {
     use std::time::{Duration, Instant};
@@ -1604,6 +1610,11 @@ mod host {
     static CONNECTED: [std::sync::atomic::AtomicBool; PADS] = [const { std::sync::atomic::AtomicBool::new(false) }; PADS];
     /// A trigger pressed past this counts as down in the edge lines.
     const TRIGGER_DOWN: u8 = 128;
+
+    pub(super) fn only_the_first() -> bool {
+        let there = |slot: &std::sync::atomic::AtomicBool| slot.load(Ordering::Relaxed);
+        there(&CONNECTED[0]) && !CONNECTED[1..].iter().any(there)
+    }
 
     /// Asks XInput about every slot that had no pad when last asked.
     fn empty_slots() {
@@ -1709,10 +1720,16 @@ mod host {
                         | (u32::from(state.Gamepad.bLeftTrigger >= TRIGGER_DOWN) << 16)
                         | (u32::from(state.Gamepad.bRightTrigger >= TRIGGER_DOWN) << 17);
                     let pad = convert(&state.Gamepad);
+                    if slot == 0 {
+                        crate::impulse::pulls(pad.left_trigger, pad.right_trigger);
+                    }
                     self.packets.read(slot, state.dwPacketNumber, down, &pad);
                     return Some(pad);
                 }
                 CONNECTED[slot].store(false, Ordering::Relaxed);
+                if slot == 0 {
+                    crate::impulse::pulls(0.0, 0.0);
+                }
                 self.packets.gone(slot);
             }
             // Fall back to native PlayStation HID pads (DualSense / DualShock 4) in empty slots.
@@ -1737,6 +1754,13 @@ mod host {
                 let ps_id = PS_SLOT_IDS[slot].load(Ordering::Relaxed);
                 if ps_id != u64::MAX {
                     super::playstation::rumble(ps_id, low, high);
+                    return;
+                }
+                if slot == 0 {
+                    crate::impulse::grip(low, high);
+                }
+                if crate::impulse::takes_slot(slot) {
+                    // The trigger motors' output sets all four motors of this pad.
                     return;
                 }
                 let speeds = XINPUT_VIBRATION {

@@ -184,6 +184,8 @@
         "look.start.stream_budget.label": "Streaming budget",
         "look.start.stretch.about": "Fills the whole window with the picture instead of keeping its shape with bars.",
         "look.start.stretch.label": "Stretch to the window",
+        "look.start.trigger_vibration.about": "The motors in an Xbox pad's triggers: braking and ABS on the left, wheelspin, sliding and gear shifts on the right and crashes and landings on both. Needs exactly one Xbox pad, by cable or the Xbox wireless adapter; over Bluetooth Windows may not offer these motors.",
+        "look.start.trigger_vibration.label": "Xbox trigger vibration",
         "look.start.vehicle_auto_center.about": "The camera turns back behind the vehicle after the mouse moves it.",
         "look.start.vehicle_auto_center.label": "Auto-center the camera when driving",
         "look.start.wheel_invert.about": "The wheel scrolls the other way.",

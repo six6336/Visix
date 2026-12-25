@@ -45,6 +45,7 @@ section	look.section.pad
 menu	controls	look.start.controls.label	look.start.controls.about	=auto	start	LARP_CONTROLS	auto=menu.choice.auto|mnk=look.controls.mnk|pad=look.controls.pad
 menu	prompts	look.start.prompts.label	look.start.prompts.about	=auto	start	LARP_PROMPTS	auto=menu.choice.auto|xbox=Xbox|playstation=PlayStation|keys=look.prompts.keys
 menu	ds_triggers	look.start.ds_triggers.label	look.start.ds_triggers.about	=auto	start	LARP_DS_TRIGGERS	auto=menu.choice.auto|1=menu.choice.on|0=menu.choice.off
+menu	trigger_vibration	look.start.trigger_vibration.label	look.start.trigger_vibration.about	=1	start	LARP_IMPULSE_TRIGGERS	1=menu.choice.on|0.75=75%|0.5=50%|0.25=25%|0=menu.choice.off
 tab	look.tab.hud
 section	look.section.indicators
 menu	advisor	look.start.advisor.label	look.start.advisor.about	=1	start	LARP_NO_ADVISOR	1=menu.choice.on|0=menu.choice.off

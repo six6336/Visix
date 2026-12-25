@@ -181,6 +181,8 @@
     "look.start.stream_budget.label": "Бюджет стриминга",
     "look.start.stretch.about": "Растягивает картинку на всё окно вместо сохранения пропорций с чёрными полосами.",
     "look.start.stretch.label": "Растянуть на окно",
+    "look.start.trigger_vibration.about": "Моторы в курках геймпада Xbox: слева торможение и ABS, справа пробуксовка, занос и переключение передач, при ударах и приземлениях оба. Нужен ровно один геймпад Xbox, по кабелю или через беспроводной адаптер Xbox; по Bluetooth Windows может не давать доступа к этим моторам.",
+    "look.start.trigger_vibration.label": "Вибрация курков Xbox",
     "look.start.vehicle_auto_center.about": "Автоматически возвращает камеру за машину после поворота мышью.",
     "look.start.vehicle_auto_center.label": "Автоцентр камеры в авто",
     "look.start.wheel_invert.about": "Инвертирует направление прокрутки колёсика мыши.",

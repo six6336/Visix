@@ -187,6 +187,8 @@
         "look.start.stream_budget.label": "Budget de streaming",
         "look.start.stretch.about": "Remplit toute la fenêtre au lieu de garder les proportions avec des bandes.",
         "look.start.stretch.label": "Étirer à la fenêtre",
+        "look.start.trigger_vibration.about": "Les moteurs des gâchettes d’une manette Xbox : freinage et ABS à gauche ; patinage, dérapage et passages de vitesse à droite ; chocs et atterrissages sur les deux. Demande une seule manette Xbox, par câble ou avec l’adaptateur sans fil Xbox ; en Bluetooth, Windows peut ne pas proposer ces moteurs.",
+        "look.start.trigger_vibration.label": "Vibration des gâchettes Xbox",
         "look.start.vehicle_auto_center.about": "La caméra revient derrière le véhicule après un mouvement de souris.",
         "look.start.vehicle_auto_center.label": "Recentrer la caméra en conduisant",
         "look.start.wheel_invert.about": "La molette défile dans l’autre sens.",
