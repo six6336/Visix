@@ -388,8 +388,9 @@ pub(crate) fn member(object: usize, address: usize, end: usize, desc: D3D12_RESO
 /// Whether a texture of the pool that only the title's shaders write is made a
 /// render target too (`LARP_POOL_CLEARABLE`; on unless `0`).
 ///
-/// The title discards such a texture and reads zeros there
-/// (`crate::barriers` `discard_zero`). A texture of unordered access alone can
+/// Its contents stay at a discard now (`crate::barriers` `discard_zero`), but
+/// one with a clear value, or all with `LARP_DISCARD_ZERO=pooled`, are given
+/// zeros there. A texture of unordered access alone can
 /// only be given zeros by a copy of every byte; the card clears a render target
 /// by its compression data. The title sees no difference: it names no target
 /// view of it. Of one plane, one sample, one or two dimensions, in a format

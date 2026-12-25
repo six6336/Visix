@@ -5,9 +5,18 @@
 //! discard leaves a compressed target saying cleared, and the reads give zero.
 //! The host's discard leaves the memory as it is, here other members' last
 //! writes (coloured blocks in the focus view, fringes on water). So such a
-//! texture of the pool's heap is given zeros: a render target by a clear, one
-//! only shaders write by a copy. `LARP_DISCARD_ZERO=0` turns it off.
-//! (After larp-more-better and AMER, GPL-3.0.)
+//! texture of the pool's heap is given zeros, by a clear or a copy.
+//!
+//! That holds for a texture the title made a render target, or gave a clear
+//! value ([`crate::resource::HostTexture::discard_clears`]). One that only its
+//! shaders write has no such metadata: the console's discard leaves its bytes,
+//! and the title goes on with them. Zeros there took away what it still needed:
+//! on cards that share the pool's memory walls were missing and colours wrong
+//! (Beer 0.15.0). Such a texture is left as it is.
+//!
+//! `LARP_DISCARD_ZERO=pooled` gives every texture of the pool zeros, as Visix
+//! did before; `0` none.
+//! (After larp-more-better, AMER and Beer 0.15.0, GPL-3.0.)
 
 use super::*;
 
@@ -18,9 +27,57 @@ pub(super) enum Zeros {
     Copy,
 }
 
-fn asked() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("LARP_DISCARD_ZERO").map_or(true, |v| v.trim() != "0"))
+/// Which textures of the pool are given zeros (`LARP_DISCARD_ZERO`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Rule {
+    /// None.
+    Off,
+    /// Those the console's discard empties.
+    Cleared,
+    /// All of them.
+    Pooled,
+}
+
+fn rule_of(said: Option<&str>) -> Rule {
+    match said.map(str::trim) {
+        Some("0") => Rule::Off,
+        Some(v) if v.eq_ignore_ascii_case("pooled") => Rule::Pooled,
+        _ => Rule::Cleared,
+    }
+}
+
+fn rule() -> Rule {
+    static RULE: std::sync::OnceLock<Rule> = std::sync::OnceLock::new();
+    *RULE.get_or_init(|| {
+        let rule = rule_of(std::env::var("LARP_DISCARD_ZERO").ok().as_deref());
+        tracing::info!(?rule, "alias pool: which textures the title discards are given zeros (LARP_DISCARD_ZERO)");
+        rule
+    })
+}
+
+/// Whether `rule` gives zeros to a texture; `clears`: the console's discard empties it.
+fn gives(rule: Rule, clears: bool) -> bool {
+    match rule {
+        Rule::Off => false,
+        Rule::Cleared => clears,
+        Rule::Pooled => true,
+    }
+}
+
+/// Says the first kinds of texture left as they are, once each: what to look at should a picture go wrong.
+#[cold]
+fn note_left(desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC, layout: u32) {
+    use std::sync::Mutex;
+    static SEEN: Mutex<Vec<(u64, u32, u16, i32)>> = Mutex::new(Vec::new());
+    let kind = (desc.Width, desc.Height, desc.DepthOrArraySize, desc.Format.0);
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if seen.len() < 32 && !seen.contains(&kind) {
+        seen.push(kind);
+        tracing::info!(
+            width = kind.0, height = kind.1, slices = kind.2, format = kind.3, layout,
+            "alias pool: a texture only shaders write keeps its bytes at the title's discard"
+        );
+    }
 }
 
 /// What an entry of `layout` and `flags` on a texture of resource flags
@@ -115,9 +172,18 @@ fn meet(a: [u32; 6], b: [u32; 6]) -> bool {
 }
 
 /// The entries of `textures` given zeros. One another entry of the call names
-/// again is left as the title states it.
-pub(super) fn picked(list: &HostList, textures: &[Texture]) -> Vec<(usize, Zeros)> {
-    if !textures.iter().any(|t| t.layout[0] == LAYOUT_UNDEFINED && t.flags & BARRIER_FLAG_DISCARD != 0) || !asked() {
+/// again is left as the title states it. `clears`: whether the console's
+/// discard empties a texture ([`crate::resource::HostTexture::discard_clears`]).
+pub(super) fn picked(
+    list: &HostList,
+    textures: &[Texture],
+    clears: impl Fn(*mut core::ffi::c_void) -> bool,
+) -> Vec<(usize, Zeros)> {
+    if !textures.iter().any(|t| t.layout[0] == LAYOUT_UNDEFINED && t.flags & BARRIER_FLAG_DISCARD != 0) {
+        return Vec::new();
+    }
+    let rule = rule();
+    if rule == Rule::Off {
         return Vec::new();
     }
     // SAFETY: a plain query on a live list.
@@ -134,8 +200,15 @@ pub(super) fn picked(list: &HostList, textures: &[Texture]) -> Vec<(usize, Zeros
             // SAFETY: a plain query on a live resource.
             let desc = unsafe { texture.GetDesc() };
             let zeros = needs(t.layout, t.flags, desc.Flags, desc.Format.0 as u32, desc.SampleDesc.Count, direct)?;
+            if !crate::poolheap::pooled(texture) {
+                return None;
+            }
+            if !gives(rule, clears(t.resource)) {
+                note_left(&desc, t.layout[1]);
+                return None;
+            }
             let again = textures.iter().enumerate().any(|(j, o)| j != i && o.resource == t.resource && meet(o.sub, t.sub));
-            (!again && crate::poolheap::pooled(texture)).then_some((i, zeros))
+            (!again).then_some((i, zeros))
         })
         .collect()
 }
@@ -372,6 +445,18 @@ mod tests {
         D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
     };
+
+    #[test]
+    fn a_discard_leaves_what_only_shaders_write() {
+        for said in [None, Some(""), Some("1"), Some("auto")] {
+            assert_eq!(rule_of(said), Rule::Cleared);
+        }
+        assert_eq!(rule_of(Some(" 0 ")), Rule::Off);
+        assert_eq!(rule_of(Some("Pooled")), Rule::Pooled);
+        assert!(gives(Rule::Cleared, true) && !gives(Rule::Cleared, false));
+        assert!(gives(Rule::Pooled, true) && gives(Rule::Pooled, false));
+        assert!(!gives(Rule::Off, true) && !gives(Rule::Off, false));
+    }
 
     #[test]
     fn a_texture_discarded_for_shaders_is_given_zeros() {

@@ -2144,7 +2144,10 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
             list.mark_work();
-            let picks = discard_zero::picked(list, &read.textures);
+            let picks = discard_zero::picked(list, &read.textures, |texture| {
+                // (By the texture: `refine_textures` takes entries out, so their places do not match.)
+                read.copies.iter().find(|c| c.texture.as_raw() == texture).is_none_or(|c| c.discard_clears())
+            });
             if !picks.is_empty() {
                 flush(list);
                 discard_zero::record_with_zeros(list, &read.kept, &read.textures, &picks);
