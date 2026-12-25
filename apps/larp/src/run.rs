@@ -241,6 +241,8 @@ pub fn run(
     crate::jobpool::install(&hash, image.base());
     // A deeper render record pool (crash in crowded scenes at title+0x4F3FC13, LARP_RECORD_POOL=0 leaves the title's).
     crate::poolfix::install(&hash, image.base());
+    // The frame's list of visible objects kept within its room (LARP_INSTANCE_LIST=0 leaves the title's).
+    crate::instance_list::install(&hash, image.base());
     crate::vehfree::install(&hash, image.base(), image.info().size_of_image as usize);
     crate::pieces::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::stream_pager(&hash, image.base(), stream_budget.map(|mb| mb << 20)).map_err(anyhow::Error::msg)?;
@@ -304,6 +306,11 @@ pub fn run(
     // Null-vtable child entity guard (0xC0000005 read 0x28; LARP_CHILD_GUARD=0 disables).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::crashguard::install(&hash, image.base()) };
+    // A script that reads a list, or calls an object, that is not there (LARP_SCRIPT_NULL=0 leaves the crash).
+    if larp_game::hooks::hooks(&hash).is_some() {
+        let on = larp_loader::answer_gone_objects(image.base());
+        tracing::info!(on, "script guard: a list or an object that is not there is answered 0 (LARP_SCRIPT_NULL)");
+    }
     // The screen edges option (`larp_hle::screenfx`): the call that builds the post-processing
     // settings, redirected (build 1.0.2.1, its bytes checked first).
     // SAFETY: the mapped title image; no title thread runs yet.
