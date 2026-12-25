@@ -6,6 +6,11 @@
 //! with "token on time-out" (starting its next frame at once) and is paced
 //! by a blocking wait for the flip before each present.
 //!
+//! The title's game clock steps by at least one interval of its frame-rate cap, however short
+//! the frame was: frames that come sooner than that make the game run fast. So the interval
+//! follows the cap itself, not only what the title asks for ([`Rate`]), and after a late frame
+//! the next one is not let go before that step is over ([`Spacing`]).
+//!
 //! shortcut: event offsets are ignored (every event is at the tick); tie
 //! the clock to presentation if a title paces by them.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -146,14 +151,16 @@ static LAST_BEGIN: Mutex<Option<Instant>> = Mutex::new(None);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PacingMode {
-    /// On the clock's grid: a late frame is followed by one begun at once.
+    /// On the clock's grid: a late frame is followed by one begun at once. (The title's game
+    /// clock moves on by a whole step for that one too: the game runs fast for as long.)
     Cap = 0,
     /// The interval follows the last frames' times, slowly (LARPing Man Bad).
     Smooth = 1,
     /// One interval after the last deadline, moved on when a frame is late (LARPing Man Bad).
     Static = 2,
     /// A frame begins at least one interval after the last, never sooner to catch up
-    /// (Zelbrad/VIda-LARP 6426a77). The default.
+    /// (Zelbrad/VIda-LARP 6426a77), and is presented at least one step of the title's game
+    /// clock after the last ([`Spacing`]). The default.
     Even = 3,
 }
 
@@ -303,31 +310,116 @@ fn hold_in_background() {
     std::thread::sleep(rest);
 }
 
-/// Live `frame_rate` override from F10 (`larp_hle::settings::asking`, issue #219):
-/// `(interval_us, until_frame)`. When the title commits a live `frame_rate` change,
-/// its `frame_settings_apply_display_q` reads the previous value and calls
-/// `SetFrameIntervalX` with the stale interval right before committing the new
-/// block. Applying the new interval immediately and correcting any stale
-/// `SetFrameIntervalX` during that commit window eliminates the 1-change lag.
-static LIVE_OVERRIDE_US: AtomicU64 = AtomicU64::new(0);
-static LIVE_OVERRIDE_UNTIL: AtomicU64 = AtomicU64::new(0);
+/// What the clock's interval is made from: the title's frame-rate cap and the interval it asks
+/// for.
+///
+/// The two do not agree (build 1.0.2.1). The title asks for whole ticks of a 60 Hz display only,
+/// so for a sixtieth of a second at a cap of 40, while its game clock steps by a fortieth: the
+/// game ran 1.5 times as fast. And its settings' apply sets the display before it stores the new
+/// interval, so a cap changed in play is asked for one change late (#219). (Found by LarpCity
+/// (`set_cap`), Fidelity 3106fa0 and Darner cd43d633.)
+struct Rate {
+    /// The cap in the title's settings, in frames a second (0: none seen).
+    cap: u32,
+    asked: Duration,
+    /// An interval asked for on account of an earlier cap: it does not count.
+    stale: Option<Duration>,
+    /// Up to this frame the title may still ask for the cap before.
+    stale_until: Option<u64>,
+}
 
-/// Applies a live `frame_rate` cap from the layer's F10 settings menu immediately
-/// and shields the clock against the title's stale `SetFrameIntervalX` calls
-/// emitted during the same settings commit (#219).
-pub fn apply_live_fps(fps: Option<u32>) {
-    let Some(fps) = fps.filter(|&f| f > 0) else {
-        LIVE_OVERRIDE_US.store(0, Ordering::Relaxed);
-        LIVE_OVERRIDE_UNTIL.store(0, Ordering::Relaxed);
+/// How many frames after a change of the cap the title's asking is still about the one before.
+const LATE_FRAMES: u64 = 4;
+
+static RATE: Mutex<Rate> = Mutex::new(Rate::NEW);
+
+fn rate() -> std::sync::MutexGuard<'static, Rate> {
+    RATE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Rate {
+    const NEW: Self = Self { cap: 0, asked: SIXTIETH, stale: None, stale_until: None };
+
+    /// The least step of the title's game clock (zero while no cap was seen).
+    fn least(&self) -> Duration {
+        Duration::from_nanos(1_000_000_000u64.checked_div(u64::from(self.cap)).unwrap_or(0))
+    }
+
+    /// The clock's interval: never shorter than the cap's. A longer one is the title's own wish
+    /// (a cutscene's, or the display's under a cap above 60) unless it is stale.
+    fn interval(&self) -> Duration {
+        /// (the title asks in whole microseconds)
+        const ROUNDING: Duration = Duration::from_micros(2);
+        let least = self.least();
+        if self.cap == 0 || (self.asked > least + ROUNDING && self.stale != Some(self.asked)) {
+            self.asked
+        } else {
+            least
+        }
+    }
+
+    /// The title asks for an interval at frame `frame`.
+    fn ask(&mut self, asked: Duration, frame: u64) {
+        self.asked = asked;
+        if self.stale_until.is_some_and(|until| frame <= until) {
+            self.stale = Some(asked);
+        } else {
+            self.stale_until = None;
+            if self.stale != Some(asked) {
+                self.stale = None;
+            }
+        }
+    }
+
+    /// The title's settings are applied with this cap at frame `frame`; whether it is a new one.
+    fn cap(&mut self, fps: u32, frame: u64) -> bool {
+        let before = std::mem::replace(&mut self.cap, fps);
+        if before == fps {
+            return false;
+        }
+        // The first one seen is no change: what the title asks for is about it.
+        if before != 0 {
+            self.stale = Some(self.asked);
+            self.stale_until = Some(frame + LATE_FRAMES);
+        }
+        true
+    }
+}
+
+/// The title's settings are about to be applied with this frame-rate cap.
+pub fn set_cap(fps: u32) {
+    let mut rate = rate();
+    if !rate.cap(fps, current()) {
         return;
-    };
-    let us = (1_000_000u64 + u64::from(fps) / 2) / u64::from(fps);
-    let until = FRAME.load(Ordering::Relaxed).saturating_add(4);
-    LIVE_OVERRIDE_US.store(us, Ordering::Relaxed);
-    LIVE_OVERRIDE_UNTIL.store(until, Ordering::Release);
-    let interval = Duration::from_micros(us);
-    tracing::info!(fps, ?interval, "frame interval: applied live frame_rate setting");
-    set_clock_interval(interval);
+    }
+    let interval = rate.interval();
+    tracing::info!(cap = fps, ?interval, "frame interval: the title's new frame-rate cap");
+    // Before the title's first interval there is no clock yet.
+    if clock().is_some() {
+        set_clock_interval(interval);
+    }
+}
+
+/// The blocking waits before the presents under [`PacingMode::Even`]: none ends sooner than one
+/// step of the title's game clock after the last, so that a frame after a late one takes no less
+/// time than the game moves on by.
+struct Spacing {
+    /// The soonest the next one may end.
+    next: Option<Instant>,
+}
+
+/// One per event kind, as [`LAST`]: waits for two kinds in a frame do not hold each other.
+static SPACING: [Mutex<Spacing>; 3] = [const { Mutex::new(Spacing { next: None }) }; 3];
+
+impl Spacing {
+    /// How long to wait at `now`: `wait`, or longer; at most `limit`.
+    fn hold(&mut self, now: Instant, wait: Duration, least: Duration, limit: Duration) -> Duration {
+        let rest = self.next.map_or(Duration::ZERO, |n| n.saturating_duration_since(now)).min(least);
+        let wait = wait.max(rest.min(limit));
+        // From when this one is to end, not when the sleep did: its lateness does not add up.
+        self.next = Some(now + wait + least);
+        wait
+    }
 }
 
 fn set_clock_interval(interval: Duration) {
@@ -344,20 +436,6 @@ fn set_clock_interval(interval: Duration) {
     });
 }
 
-fn effective_interval_us(asked_us: u32) -> Duration {
-    let override_us = LIVE_OVERRIDE_US.load(Ordering::Relaxed);
-    if override_us != 0 && FRAME.load(Ordering::Relaxed) <= LIVE_OVERRIDE_UNTIL.load(Ordering::Acquire) {
-        return Duration::from_micros(override_us);
-    }
-    if override_us != 0 {
-        LIVE_OVERRIDE_US.store(0, Ordering::Relaxed);
-    }
-    match asked_us {
-        0 => SIXTIETH,
-        us => Duration::from_micros(u64::from(us)),
-    }
-}
-
 fn clock() -> std::sync::MutexGuard<'static, Option<Clock>> {
     CLOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -372,8 +450,10 @@ pub(crate) extern "system" fn set_interval(
     _period: u32,
     _flags: u32,
 ) -> HRESULT {
-    let interval = effective_interval_us(length);
-    tracing::info!(?interval, asked_us = length, "frame interval: asked by the title");
+    let mut rate = rate();
+    rate.ask(if length == 0 { SIXTIETH } else { Duration::from_micros(u64::from(length)) }, current());
+    let interval = rate.interval();
+    tracing::info!(?interval, asked_us = length, cap = rate.cap, "frame interval: asked by the title");
     set_clock_interval(interval);
     S_OK
 }
@@ -474,6 +554,11 @@ pub(crate) extern "system" fn wait(
     {
         tick -= 1;
         wait = Duration::ZERO;
+    }
+    if !origin && blocking && mode == PacingMode::Even {
+        let least = rate().least();
+        let spacing = &SPACING[(kind as usize).min(SPACING.len() - 1)];
+        wait = spacing.lock().unwrap_or_else(|e| e.into_inner()).hold(Instant::now(), wait, least, limit);
     }
     crate::framewaits::slept(wait.min(limit).as_micros() as u64);
     let hr = if wait > limit {
@@ -605,19 +690,112 @@ mod tests {
         assert_eq!(PacingMode::of(""), PacingMode::Even);
     }
 
+    const THIRTIETH: Duration = Duration::from_nanos(33_333_333);
+
     #[test]
-    fn live_fps_override_absorbs_stale_title_set_interval_during_commit() {
-        let saved_frame = FRAME.load(Ordering::Relaxed);
-        FRAME.store(100, Ordering::Relaxed);
+    fn the_cap_paces_whatever_shorter_interval_the_title_asks_for() {
+        let us = Duration::from_micros;
+        // (cap, what the title asks for, the clock's interval)
+        for (cap, asked, interval) in [
+            (0, 16_667, us(16_667)),
+            (25, 33_333, us(40_000)),
+            (30, 33_333, THIRTIETH),
+            (40, 16_667, us(25_000)),
+            (60, 16_667, Duration::from_nanos(16_666_666)),
+            // A cutscene's 30, and the display's 60 without a cap: the title's own wish.
+            (60, 33_333, us(33_333)),
+            (1000, 16_667, us(16_667)),
+        ] {
+            let mut r = Rate::NEW;
+            assert_eq!(r.cap(cap, 0), cap != 0);
+            r.ask(us(asked), 0);
+            assert_eq!(r.interval(), interval, "cap {cap}, asked {asked}");
+            assert!(!r.cap(cap, 9), "the same cap again is no change");
+            assert_eq!(r.interval(), interval);
+        }
+    }
 
-        apply_live_fps(Some(60));
-        assert_eq!(effective_interval_us(33_333), Duration::from_micros(16_667));
-        apply_live_fps(Some(30));
-        assert_eq!(effective_interval_us(16_667), Duration::from_micros(33_333));
-        FRAME.store(105, Ordering::Relaxed);
-        assert_eq!(effective_interval_us(25_000), Duration::from_micros(25_000));
+    /// The title asks one change late (#219).
+    #[test]
+    fn a_cap_changed_in_play_paces_at_once() {
+        let us = Duration::from_micros;
+        let mut r = Rate::NEW;
+        r.cap(30, 0);
+        r.ask(us(33_333), 0);
+        let (mut late, mut frame) = (33_333, 100);
+        for (cap, own) in [(60, 16_667), (30, 33_333), (60, 16_667), (40, 16_667), (30, 33_333)] {
+            let least = Duration::from_nanos(1_000_000_000 / u64::from(cap));
+            assert!(r.cap(cap, frame));
+            assert_eq!(r.interval(), least, "cap {cap} before the title asks");
+            r.ask(us(late), frame + 1);
+            assert_eq!(r.interval(), least, "cap {cap}, asked for the one before");
+            (late, frame) = (own, frame + 100);
+        }
+        // Long after a change a longer interval is the title's own wish.
+        r.cap(60, 1000);
+        r.ask(us(33_333), 1001);
+        r.ask(us(16_667), 2000);
+        r.ask(us(33_333), 3000);
+        assert_eq!(r.interval(), us(33_333));
+    }
 
-        apply_live_fps(None);
-        FRAME.store(saved_frame, Ordering::Relaxed);
+    /// Frames of `work` one after the other on the clock's grid, each ended by a blocking wait as
+    /// `wait` has it: how far the title's game clock goes and how long they took.
+    fn play(work: &[u64], interval: Duration, least: Duration, held: bool) -> (Duration, Duration) {
+        let start = Instant::now();
+        let mut spacing = Spacing { next: None };
+        let (mut now, mut last, mut game) = (start, 0u128, Duration::ZERO);
+        for &w in work {
+            let begun = now;
+            now += Duration::from_millis(w);
+            let elapsed = (now - start).as_nanos();
+            let mut tick = (elapsed / interval.as_nanos() + 1).max(last + 1);
+            let mut wait = Duration::from_nanos((tick * interval.as_nanos()).saturating_sub(elapsed) as u64);
+            if tick > last + 1 {
+                tick -= 1;
+                wait = Duration::ZERO;
+            }
+            last = tick;
+            now += if held { spacing.hold(now, wait, least, Duration::from_secs(1)) } else { wait };
+            game += (now - begun).max(least);
+        }
+        (game, now - start)
+    }
+
+    const WORK: [&[u64]; 5] =
+        [&[45, 10, 45, 10, 20, 90, 5, 5, 5], &[34, 32, 34, 32, 34, 32], &[5; 20], &[60; 20], &[17, 15, 40, 2, 2, 2, 2]];
+
+    #[test]
+    fn the_game_never_runs_faster_than_the_time_that_passes() {
+        for interval in [THIRTIETH, Duration::from_millis(25), SIXTIETH] {
+            for work in WORK {
+                // The first frame has none before it to be measured from.
+                let (game, real) = play(work, interval, interval, true);
+                assert!(game <= real + Duration::from_nanos(work.len() as u64), "{work:?} at {interval:?}: {game:?} in {real:?}");
+            }
+        }
+        let (game, real) = play(WORK[0], THIRTIETH, THIRTIETH, false);
+        assert!(game > real, "the frames after a late one came early");
+    }
+
+    /// Without a cap the title's step is a millisecond: frames come as they did.
+    #[test]
+    fn without_a_cap_nothing_is_held() {
+        for work in WORK {
+            let least = Duration::from_millis(1);
+            assert_eq!(play(work, SIXTIETH, least, true), play(work, SIXTIETH, least, false), "{work:?}");
+        }
+    }
+
+    #[test]
+    fn a_late_sleep_does_not_add_up_and_the_limit_holds() {
+        let ms = Duration::from_millis;
+        let (least, start) = (ms(20), Instant::now());
+        let mut s = Spacing { next: None };
+        assert_eq!(s.hold(start, ms(0), least, ms(1000)), ms(0));
+        assert_eq!(s.hold(start + ms(5), ms(3), least, ms(1000)), ms(15));
+        // That sleep ended a millisecond late.
+        assert_eq!(s.hold(start + ms(26), ms(0), least, ms(1000)), ms(14));
+        assert_eq!(s.hold(start + ms(41), ms(0), least, ms(4)), ms(4));
     }
 }

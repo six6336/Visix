@@ -234,3 +234,10 @@ The notes below are that contribution's own, kept as written.
 - The Darner controls profile, the mouse wheel, quick throw and shoulder as the game's own actions
   (`crates/larp-hle/src/gameactions.rs`, `gameinput/mouse.rs`): **Darner** and its native build (GPL-3.0-or-later).
 - Several keys for each control (`MoreKeys` in `gameinput/mouse.rs`): **Beer** 0.15.1 (GPL-3.0-or-later).
+
+## Frame clock (25 December 2026)
+
+- The game's speed under a frame-rate cap (`crates/larp-gpu/src/frame.rs`): that the title's interval does not follow its
+  cap, and the clock made from the cap, are **LarpCity**'s (`set_cap`), by way of **Fidelity** (3106fa0) and **Darner**
+  (cd43d633); that no frame is made up after a late one is **Vodka**'s, there from recompdev/tequila (all
+  GPL-3.0-or-later). Written anew for Visix's pacing modes.
