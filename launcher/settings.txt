@@ -137,7 +137,7 @@ untested	directional_shadow_quality	setting.directional_shadow_quality.label	set
 untested	local_shadow_quality	setting.local_shadow_quality.label	setting.local_shadow_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	directional_screen_space_shadow_quality	setting.directional_screen_space_shadow_quality.label	setting.directional_screen_space_shadow_quality.about	game	now		0=0|1=1|2=2|3=3
 untested	rt_directional_shadows	setting.rt_directional_shadows.label	setting.rt_directional_shadows.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
-untested	rt_local_shadows	setting.rt_local_shadows.label	setting.rt_local_shadows.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	rt_local_shadows	setting.rt_local_shadows.label	setting.rt_local_shadows.about	game	start		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	rt_lod_light_shadows	setting.rt_lod_light_shadows.label	setting.rt_lod_light_shadows.about	game	now		off=menu.choice.off|on=menu.choice.on
 untested	rt_dynamic_shadows	setting.rt_dynamic_shadows.label	setting.rt_dynamic_shadows.about	game	now		off=menu.choice.off|on=menu.choice.on
 untested	shadow_alpha_shadow_quality	setting.shadow_alpha_shadow_quality.label	setting.shadow_alpha_shadow_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra

@@ -248,6 +248,14 @@ pub extern "win64" fn recomp_alloc_lcm_bump(
     align2: u64,
     pool_idx: u32,
 ) -> u64 {
+    match lcm_bump(size, from_top, type_idx, align2, pool_idx) {
+        Some(ptr) => ptr,
+        None => lcm_bump_again(size, from_top, type_idx, align2, pool_idx),
+    }
+}
+
+#[inline(always)]
+fn lcm_bump(size: u64, from_top: u8, type_idx: u32, align2: u64, pool_idx: u32) -> Option<u64> {
     let base = IMAGE_BASE.load(Relaxed);
     let idx = pool_idx as usize;
     // SAFETY: table/pool addresses verified against `+0x31e30` disassembly.
@@ -259,11 +267,50 @@ pub extern "win64" fn recomp_alloc_lcm_bump(
         let base_off = bias.wrapping_add(pool_base).wrapping_sub(sub_base);
         let state_atomic = &*((base + POOL_STATE_RVA) as *const AtomicU64).add(idx);
 
-        match alloc_lcm_bump_core(size as u32, from_top, align1, align2, base_off, pool_base, state_atomic) {
-            Some(ptr) => ptr,
-            None => oom_trap(base),
-        }
+        alloc_lcm_bump_core(size as u32, from_top, align1, align2, base_off, pool_base, state_atomic)
     }
+}
+
+/// The way of a request that found no room: once more behind the pool's set-up, then the title's stop.
+#[cold]
+#[inline(never)]
+fn lcm_bump_again(size: u64, from_top: u8, type_idx: u32, align2: u64, pool_idx: u32) -> u64 {
+    let base = IMAGE_BASE.load(Relaxed);
+    // SAFETY: the pools' words, as in [`lcm_bump`].
+    let state = unsafe { &*((base + POOL_STATE_RVA) as *const AtomicU64).add(pool_idx as usize) };
+    if wait_for_pool(pool_idx, state, POOL_WAIT)
+        && let Some(ptr) = lcm_bump(size, from_top, type_idx, align2, pool_idx)
+    {
+        return ptr;
+    }
+    // SAFETY: the title's own way out, as before.
+    unsafe { oom_trap(base) }
+}
+
+/// How long a pool's set-up is waited for.
+const POOL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Waits for pool `idx` to be set up; whether it is. The title's start writes the pools' words on
+/// one thread while others begin already: one that asks first reads 0, no pool at all, and the
+/// title's own code stops the game there (`+0x31f50`). The word comes moments later. A pool that is
+/// there and full has a word and is not waited for.
+/// After Darner's `pool_not_set_up_yet` (GPL-3.0-or-later).
+fn wait_for_pool(idx: u32, state: &AtomicU64, most: std::time::Duration) -> bool {
+    if state.load(Acquire) != 0 {
+        return true;
+    }
+    let began = std::time::Instant::now();
+    while state.load(Acquire) == 0 {
+        if began.elapsed() >= most {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    static TOLD: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if TOLD.fetch_add(1, Relaxed) < 8 {
+        tracing::warn!("a frame pool ({idx}) was asked before it was set up; waited {:.1} ms for it", began.elapsed().as_secs_f64() * 1e3);
+    }
+    true
 }
 
 /// Replacement for `MEM_FlushCpuCacheRangeClwb` (`+0x4e4b670`, 33 xrefs):
@@ -624,6 +671,31 @@ pub(crate) unsafe fn apply(base: usize, size: usize, pool: &mut super::DetourPoo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pool_not_set_up_yet_is_waited_for_and_a_full_one_is_not() {
+        let long = std::time::Duration::from_secs(10);
+        // Never set up: given up on. There and full (nothing between its ends): no wait.
+        assert!(!wait_for_pool(1, &AtomicU64::new(0), std::time::Duration::from_millis(3)));
+        let began = std::time::Instant::now();
+        assert!(wait_for_pool(1, &AtomicU64::new(0x40_0000_0040), long));
+        // An empty word has no room from either end, which is what leads there.
+        // SAFETY: plain numbers, no pool behind them.
+        for from_top in [0, 1] {
+            assert_eq!(unsafe { alloc_lcm_bump_core(256, from_top, 16, 16, 0, 0x1000, &AtomicU64::new(0)) }, None);
+        }
+        let word = AtomicU64::new(0);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                word.store(0x0040_0000_0000_0000, std::sync::atomic::Ordering::Release);
+            });
+            assert!(wait_for_pool(1, &word, long));
+        });
+        assert!(began.elapsed() < long);
+        // SAFETY: as above.
+        assert_eq!(unsafe { alloc_lcm_bump_core(256, 0, 16, 16, 0, 0x1000, &word) }, Some(0x1000));
+    }
 
     #[test]
     fn lcm_and_relative_align_match_reference_for_pow2_and_non_pow2() {

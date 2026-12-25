@@ -213,6 +213,14 @@ The notes below are that contribution's own, kept as written.
 - Scripts that read a list or call an object that is not there (`crates/larp-loader/src/script_null.rs`): **LarpSandwich
   Native** 0.1.8 by MishuMocha, after Vodka 0.8.1 and Darner (GPL-3.0-or-later).
 - The job workers' look before they sleep (`apps/larp/src/joblook.rs`, off): **Hustler** by way of Darner (GPL-3.0-or-later).
+- A mission script's clean-up and a search among entities without their data (`crates/larp-loader/src/script_guard.rs`):
+  **VODKA** 0.9.1 by skuza, the search's answer from LinkoArts, the interpreter's frame from clancy-larp by ka1qux; taken
+  from **Darner** cf5cbd06 (all GPL-3.0-or-later).
+- A frame pool asked before it is set up (`crates/larp-recomp/src/alloc.rs` `wait_for_pool`): **Darner** be5baf79
+  (GPL-3.0-or-later).
+- The bytes past a written typed view (`crates/larp-gpu/src/descriptor/host.rs` `WRITE_SLACK`): the fault is
+  NotGomenesai's find (**Darner** b11a3e68), the fog's list that needs some of them **LarpCity**'s (GPL-3.0-or-later).
+- Ray-traced local shadows change at the next start: Tempo's find, by way of **Fidelity** 89c5d25 and Darner d8968adf.
 
 ## Picture (25 December 2026)
 

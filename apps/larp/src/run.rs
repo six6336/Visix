@@ -327,6 +327,8 @@ pub fn run(
     if larp_game::hooks::hooks(&hash).is_some() {
         let on = larp_loader::answer_gone_objects(image.base());
         tracing::info!(on, "script guard: a list or an object that is not there is answered 0 (LARP_SCRIPT_NULL)");
+        let on = larp_loader::guard_scripts(image.base());
+        tracing::info!(on, "script guard: a script's clean-up and a search among entities without their data are left out (LARP_SCRIPT_NULL)");
     }
     // The screen edges option (`larp_hle::screenfx`): the call that builds the post-processing
     // settings, redirected (build 1.0.2.1, its bytes checked first).

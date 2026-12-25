@@ -2901,12 +2901,28 @@ fn buffer_format_support(format: DXGI_FORMAT) -> D3D12_FORMAT_SUPPORT1 {
 /// copies are whole 64 KiB; larp #5522 — fixes stale fog/cloud tiles in open sky).
 const VIEW_SLACK: u64 = 4096;
 
-/// `count` elements of `element` bytes, and [`VIEW_SLACK`] bytes more.
-fn with_slack(count: u32, element: u64) -> u32 {
+/// The same for a typed view shaders write (`LARP_WRITE_SLACK=<bytes>`, at most [`VIEW_SLACK`]). A
+/// program may write to its view's end, and what lies behind the buffer may be another's: with 4096
+/// bytes a clear of one buffer (0x3e0e numbers) ran into the light grid's settings 0xbc8 bytes behind
+/// it, and everything in shade was nearly black (Darner b11a3e68, which leaves writes none). But the
+/// fog's list of ray tiles is written 80 numbers past its 7200 (larp #5522, LarpCity), so some stay.
+const WRITE_SLACK: u64 = 2048;
+
+fn write_slack() -> u64 {
+    static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| write_slack_of(std::env::var("LARP_WRITE_SLACK").ok().as_deref()))
+}
+
+fn write_slack_of(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse().ok()).map_or(WRITE_SLACK, |v: u64| v.min(VIEW_SLACK))
+}
+
+/// `count` elements of `element` bytes, and `slack` bytes more.
+fn with_slack(count: u32, element: u64, slack: u64) -> u32 {
     if element == 0 || count == 0 {
         return count;
     }
-    count.saturating_add(u32::try_from(VIEW_SLACK / element).unwrap_or(0))
+    count.saturating_add(u32::try_from(slack / element).unwrap_or(0))
 }
 
 fn elements_inside(first: u64, count: u32, element: u64, width: u64) -> u32 {
@@ -3476,7 +3492,7 @@ fn buffer_srv_on(
     let width = on_grid.as_ref().map_or_else(|| shadow.host_shape().0, |g| g.1);
     let unit = if window.is_some() { 4 } else { element };
     if window.is_none() {
-        buffer.NumElements = with_slack(buffer.NumElements, unit);
+        buffer.NumElements = with_slack(buffer.NumElements, unit, VIEW_SLACK);
     }
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
@@ -3592,7 +3608,7 @@ fn buffer_uav_into(
     let width = shadow.host_shape().0;
     let unit = if window.is_some() { 4 } else { element };
     if window.is_none() {
-        buffer.NumElements = with_slack(buffer.NumElements, unit);
+        buffer.NumElements = with_slack(buffer.NumElements, unit, write_slack());
     }
     buffer.NumElements = elements_inside(buffer.FirstElement, buffer.NumElements, unit, width);
     let (first, count, stride) = (buffer.FirstElement, buffer.NumElements, buffer.StructureByteStride);
@@ -4787,6 +4803,20 @@ mod tests {
     /// Typed buffer views of integer formats are marked in the table of
     /// strides; float, normalized, raw and structured ones are not, and the
     /// mark leaves the stride as it was. (After cool_fox 9a6c829d6.)
+    #[test]
+    fn a_written_view_keeps_the_fogs_list_and_leaves_the_light_grids_settings() {
+        // The fog's two-class ray-tile list: 7200 R32 entries, 80 written past them.
+        assert!(with_slack(7200, 4, WRITE_SLACK) >= 7280);
+        // The clear of 0x3e0e numbers, with the light grid's settings 0xbc8 bytes behind them.
+        assert!(u64::from(with_slack(0x3e0e, 4, WRITE_SLACK) - 0x3e0e) * 4 <= 0xbc8);
+        assert!(u64::from(with_slack(0x3e0e, 4, VIEW_SLACK) - 0x3e0e) * 4 > 0xbc8);
+        assert_eq!((with_slack(0, 4, WRITE_SLACK), with_slack(7, 0, WRITE_SLACK)), (0, 7));
+        // Still bounded by the host copy.
+        assert_eq!(elements_inside(0, with_slack(7200, 4, WRITE_SLACK), 4, 28800), 7200);
+        assert_eq!((write_slack_of(None), write_slack_of(Some("0")), write_slack_of(Some("4096 ")), write_slack_of(Some("9999"))), (2048, 0, 4096, 4096));
+        assert_eq!(write_slack_of(Some("x")), 2048);
+    }
+
     #[test]
     fn integer_typed_buffer_views_are_marked_in_the_table_of_strides() {
         use larp_shader::emit::{VIEW_CONSTANT, VIEW_INTEGER, VIEW_SIGNED, VIEW_STRIDE_BITS};
