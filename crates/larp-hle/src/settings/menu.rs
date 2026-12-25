@@ -558,7 +558,8 @@ fn control_choice_count(row: ControlRow) -> usize {
         | ControlRow::InvertY
         | ControlRow::WheelInvert
         | ControlRow::KeyboardDriving => 2,
-        ControlRow::VehicleAutoCenter | ControlRow::ResetDefaults | ControlRow::Profile => 3,
+        ControlRow::VehicleAutoCenter | ControlRow::ResetDefaults => 3,
+        ControlRow::Profile => mouse::Profile::ALL.len() - 1,
         ControlRow::Sensitivity => SENS_STEPS.len(),
         ControlRow::Bind(_) => 0,
     }

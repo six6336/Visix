@@ -1669,24 +1669,29 @@ pub(crate) fn import_controls(c: &ControlsImport) -> Result<PathBuf, String> {
 ///
 /// `Visix` is the default, of a file without binding keys (`VISIX_PRESET`); `Modern` is the built-in
 /// layout of earlier versions; `Classic` is the
-/// classic PC action-game layout (`CLASSIC_PRESET`); `Custom` is whatever the file
+/// classic PC action-game layout (`CLASSIC_PRESET`); `Darner` has the keys of Darner's native
+/// build (`DARNER_PRESET`); `Custom` is whatever the file
 /// says, and is what any single rebind, clear or hand-edit turns the profile into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Profile {
     Visix,
     Modern,
     Classic,
+    Darner,
     Custom,
 }
 
 impl Profile {
-    pub(crate) const ALL: [Profile; 4] = [Profile::Visix, Profile::Modern, Profile::Classic, Profile::Custom];
+    /// In the menu's order, `Custom` last: it is not chosen, an edit makes a profile that.
+    pub(crate) const ALL: [Profile; 5] =
+        [Profile::Visix, Profile::Modern, Profile::Classic, Profile::Darner, Profile::Custom];
 
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Profile::Visix => "visix",
             Profile::Modern => "modern",
             Profile::Classic => "classic",
+            Profile::Darner => "darner",
             Profile::Custom => "custom",
         }
     }
@@ -1696,6 +1701,7 @@ impl Profile {
             Profile::Visix => "Visix: RDR2 + GTA V (default)",
             Profile::Modern => "Modern PC",
             Profile::Classic => "Classic PC",
+            Profile::Darner => "Darner",
             Profile::Custom => "Custom",
         }
     }
@@ -1705,6 +1711,7 @@ impl Profile {
             "visix" | "default" => Some(Profile::Visix),
             "modern" => Some(Profile::Modern),
             "classic" => Some(Profile::Classic),
+            "darner" => Some(Profile::Darner),
             "custom" => Some(Profile::Custom),
             _ => None,
         }
@@ -1716,6 +1723,7 @@ impl Profile {
         match self {
             Profile::Visix => VISIX_PRESET,
             Profile::Classic => CLASSIC_PRESET,
+            Profile::Darner => DARNER_PRESET,
             Profile::Modern | Profile::Custom => &[],
         }
     }
@@ -1845,6 +1853,65 @@ const CLASSIC_PRESET: &[(&str, &str)] = &[
     ("flight_gear", "G"),
 ];
 
+/// The keys of Darner's native build (its `bindings.ini`), on the title's Default pad scheme.
+/// That build gives a key the button the title has the action on; the names here are the
+/// buttons', so `sprint` (A) is what jumps and `crouch` (L3) what runs, as in the other presets.
+const DARNER_PRESET: &[(&str, &str)] = &[
+    ("move_up", "W"),
+    ("move_down", "S"),
+    ("move_left", "A"),
+    ("move_right", "D"),
+    ("walk", "none"),
+    // A: jump and climb.
+    ("sprint", "SPACE"),
+    // X: reload.
+    ("jump", "R"),
+    // L3: run.
+    ("crouch", "SHIFT"),
+    // B: crouch.
+    ("reload", "CTRL"),
+    ("enter_vehicle", "F"),
+    ("interact", "E"),
+    ("weapon_wheel", "TAB"),
+    ("cover", "Q, MOUSE5"),
+    ("look_behind", "C, MOUSE3"),
+    ("focus", "CAPSLOCK, MOUSE4"),
+    ("confirm", "ENTER"),
+    ("cancel", "BACKSPACE"),
+    ("view", "V"),
+    ("menu", "ESC"),
+    ("pause", "none"),
+    ("map", "none"),
+    ("dpad_up", "UP"),
+    ("dpad_down", "DOWN"),
+    ("dpad_left", "LEFT"),
+    ("dpad_right", "RIGHT"),
+    ("aim_key", "none"),
+    ("shoot_key", "none"),
+    ("right_stick_mouse", "ALT"),
+    ("left_stick_drag", "none"),
+    ("right_stick_drag", "none"),
+    ("handbrake", "SPACE"),
+    ("horn", "N"),
+    ("radio_wheel", "none"),
+    ("headlights", "H"),
+    ("vehicle_exit", "F"),
+    ("next_weapon", "WHEELDOWN"),
+    ("previous_weapon", "WHEELUP"),
+    ("quick_throw", "G"),
+    ("switch_shoulder", "X"),
+    ("flight_throttle_up", "W"),
+    ("flight_throttle_down", "S"),
+    ("flight_yaw_left", "Q"),
+    ("flight_yaw_right", "E"),
+    ("flight_pitch_down", "SHIFT"),
+    ("flight_pitch_up", "CTRL"),
+    ("flight_roll_left", "A"),
+    ("flight_roll_right", "D"),
+    ("flight_fire", "MOUSE1"),
+    ("flight_gear", "G"),
+];
+
 /// Preset keys added after `profile = classic` files were already written. A
 /// file that names the profile but not these keys is still that profile:
 /// the missing keys take the preset's value (filled in at load, so the
@@ -1936,7 +2003,7 @@ fn infer_profile(entries: &HashMap<String, String>) -> Profile {
             }
         }
         None if bare => Profile::Visix,
-        None => [Profile::Modern, Profile::Classic]
+        None => [Profile::Modern, Profile::Classic, Profile::Darner]
             .into_iter()
             .find(|&p| matches(p))
             .unwrap_or(Profile::Custom),
@@ -3586,7 +3653,7 @@ mod tests {
     #[test]
     fn classic_preset_only_uses_known_binding_keys_and_valid_keys() {
         let names = binding_key_names();
-        for &(k, v) in CLASSIC_PRESET.iter().chain(VISIX_PRESET) {
+        for &(k, v) in CLASSIC_PRESET.iter().chain(VISIX_PRESET).chain(DARNER_PRESET) {
             assert!(names.contains(&k), "{k} is not a binding key");
             if !v.eq_ignore_ascii_case("none") {
                 for part in v.split(',') {
@@ -3628,6 +3695,32 @@ mod tests {
         let of = |c| keys.iter().find(|(k, _)| *k == c).map(|(_, v)| v.clone()).unwrap();
         assert_eq!(of(larp_core::pad::PadControl::LeftStickUp), [b'W', 0x26]);
         assert_eq!(of(larp_core::pad::PadControl::LeftTrigger), [0x02, b'Z', 0x05]);
+    }
+
+    /// The Darner profile names every binding, is told apart from the others and leaves the
+    /// default one's keys alone.
+    #[test]
+    fn the_darner_profile_is_one_of_its_own() {
+        for m in CONTROLS {
+            assert!(DARNER_PRESET.iter().any(|&(k, _)| k == m.key), "{} is not in it", m.key);
+        }
+        let visix = with_preset_additions(&HashMap::new(), Profile::Visix);
+        let (mut text, mut entries) = (String::new(), HashMap::new());
+        apply_profile_to(&mut text, &mut entries, Profile::Darner);
+        assert_eq!(infer_profile(&parse_ini_text(&text)), Profile::Darner);
+        assert_eq!(Profile::parse("Darner"), Some(Profile::Darner));
+        let b = build_bindings(&entries);
+        let foot = |vk: u8| eval_buttons(&b, &[ks(vk)], 0, false, false, true);
+        assert_eq!([0x20, b'R', 0xA0, 0xA2, b'F', b'E', 0x09, b'Q'].map(foot), [A, X, LEFT_STICK, B, Y, RIGHT, LEFT_SHOULDER, RIGHT_SHOULDER]);
+        assert_eq!([b'G', b'X', b'N', b'H'].map(foot), [0; 4], "the game's own actions and the vehicle's keys");
+        assert_eq!([b'N', b'H', 0x20].map(|vk| eval_buttons(&b, &[ks(vk)], 0, true, false, true)), [LEFT_STICK, B, A]);
+        assert_eq!(eval_buttons(&b, &[], MB_X1, false, false, true), LEFT_STICK | RIGHT_STICK, "Mouse4 focuses");
+        assert_eq!(eval_buttons(&b, &[], MB_X2, false, false, true), RIGHT_SHOULDER);
+        // Back to the default: its keys as they were, and none of these left.
+        apply_profile_to(&mut text, &mut entries, Profile::Visix);
+        assert_eq!(build_bindings(&entries), build_bindings(&visix));
+        assert!(!build_bindings(&visix).game.any());
+        assert_eq!(infer_profile(&parse_ini_text(&text)), Profile::Visix);
     }
 
     #[test]

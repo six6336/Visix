@@ -224,3 +224,13 @@ The notes below are that contribution's own, kept as written.
   `crates/larp-gpu/src/probes.rs`): **ZakME** bc2a7e1 (GPL-3.0-or-later).
 - Ray traced bodies whose update finds no structure (`crates/larp-gpu/src/rt.rs` `rebuilds_an_update`): **r3d**'s fork of
   LarpSandwich, 7de117b (GPL-3.0-or-later). The check of the size its place was found for is ours.
+
+## Controls (25 December 2026)
+
+- The trigger motors of Xbox pads (`crates/larp-hle/src/impulse.rs`, `impulse/wheels.rs`): the feedback, its values, the
+  script functions and the tyres' layout are **ImpulseTriggersVI** by **okone1995** (GPL-3.0-or-later), the tyres after
+  DriveLab (MIT); taken from **Darner** (e75583b, GPL-3.0-or-later), as is the hook of the script update
+  (`crates/larp-hle/src/scripthook.rs`).
+- The Darner controls profile, the mouse wheel, quick throw and shoulder as the game's own actions
+  (`crates/larp-hle/src/gameactions.rs`, `gameinput/mouse.rs`): **Darner** and its native build (GPL-3.0-or-later).
+- Several keys for each control (`MoreKeys` in `gameinput/mouse.rs`): **Beer** 0.15.1 (GPL-3.0-or-later).
