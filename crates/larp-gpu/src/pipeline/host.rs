@@ -751,6 +751,9 @@ pub(crate) struct HostPipeline {
     /// True for exposure histogram sums (`214cae4f6e1ef745`), which the title
     /// dispatches right after clearing the histograms without a barrier.
     pub(crate) exposure_wait: bool,
+    /// The scheduler of the irradiance cache's light probes, whose budget is raised at each bind
+    /// (`crate::probes`). Never bound the fast way: that writes the title's own budget back.
+    pub(crate) probe_schedule: bool,
     /// What the card's time spent in it goes under (`crate::cardzones::pipeline`): made at its
     /// first mark and kept for the run.
     pub(crate) card_name: std::sync::OnceLock<&'static str>,
@@ -1184,7 +1187,8 @@ impl HostPipeline {
                 // (With GI Ultra's: they are split or not as the tier is at the dispatch.)
                 bound.first().is_none_or(|stage| crate::indirect::may_split(stage.shader.hash.as_str()))
             });
-            let fast_bind_const_only = bound.iter().all(|s| {
+            let probe_schedule = shaders.iter().any(|s| crate::probes::is_program(&s.hash));
+            let fast_bind_const_only = !probe_schedule && bound.iter().all(|s| {
                 !s.plan.memory
                     && !s.plan.structures
                     && !s.heap_structures
@@ -1214,6 +1218,7 @@ impl HostPipeline {
                 fast_bind_const_only,
                 quad_stage: false,
                 exposure_wait: shaders.iter().any(|s| s.hash == "214cae4f6e1ef745"),
+                probe_schedule,
                 card_name: std::sync::OnceLock::new(),
             });
         }
@@ -1321,6 +1326,7 @@ impl HostPipeline {
                 fast_bind_const_only,
                 quad_stage: quad_stage.is_some(),
                 exposure_wait: false,
+                probe_schedule: false,
                 card_name: std::sync::OnceLock::new(),
             });
         }
@@ -1471,6 +1477,7 @@ impl HostPipeline {
             fast_bind_const_only,
             quad_stage: quad_stage.is_some(),
             exposure_wait: false,
+            probe_schedule: false,
             card_name: std::sync::OnceLock::new(),
             state: {
                 let (d, r, b) = (&g.depth, &g.rasterizer, &g.blend.RenderTarget[0]);
