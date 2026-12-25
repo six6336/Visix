@@ -119,6 +119,7 @@ pub mod overlay;
 mod output_mode;
 pub mod pipeline;
 mod primitive;
+mod probes;
 pub mod query;
 pub mod queue;
 mod queues;

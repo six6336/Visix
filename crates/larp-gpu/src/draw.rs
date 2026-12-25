@@ -4530,6 +4530,9 @@ impl State {
                         None => self.user_value(compute, u.slot, u.root, u.dword),
                     };
                 }
+                if p.probe_schedule {
+                    crate::probes::set(&t.host.user_data, &mut values);
+                }
                 // SAFETY: an open list; `values` covers the parameter.
                 unsafe { self.sent.constants(list, compute, param, &values) };
                 #[cfg(not(feature = "diagnostics"))]
