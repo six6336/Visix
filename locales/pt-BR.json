@@ -183,6 +183,8 @@
         "look.start.stream_budget.label": "Limite de streaming",
         "look.start.stretch.about": "Preenche toda a janela com a imagem em vez de manter a proporção com barras.",
         "look.start.stretch.label": "Esticar para a janela",
+        "look.start.trigger_vibration.about": "Os motores dos gatilhos de um controle Xbox: frenagem e ABS à esquerda; rodas patinando, derrapagem e trocas de marcha à direita; batidas e pousos nos dois. Exige um único controle Xbox, por cabo ou pelo adaptador sem fio Xbox; por Bluetooth, o Windows pode não oferecer esses motores.",
+        "look.start.trigger_vibration.label": "Vibração dos gatilhos do Xbox",
         "look.start.vehicle_auto_center.about": "A câmera volta para trás do veículo depois que o mouse a move.",
         "look.start.vehicle_auto_center.label": "Centralizar a câmera ao dirigir",
         "look.start.wheel_invert.about": "A roda rola no sentido contrário.",

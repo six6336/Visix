@@ -187,6 +187,8 @@
         "look.start.stream_budget.label": "Streaming-Budget",
         "look.start.stretch.about": "Füllt das ganze Fenster mit dem Bild, statt das Seitenverhältnis mit Balken zu halten.",
         "look.start.stretch.label": "An Fenster strecken",
+        "look.start.trigger_vibration.about": "Die Motoren in den Triggern eines Xbox-Controllers: links Bremsen und ABS, rechts durchdrehende Räder, Rutschen und Gangwechsel, bei Aufprall und Landung beide. Braucht genau einen Xbox-Controller per Kabel oder Xbox-Wireless-Adapter; über Bluetooth bietet Windows diese Motoren eventuell nicht an.",
+        "look.start.trigger_vibration.label": "Xbox-Trigger-Vibration",
         "look.start.vehicle_auto_center.about": "Die Kamera dreht nach Mausbewegung zurück hinter das Fahrzeug.",
         "look.start.vehicle_auto_center.label": "Kamera beim Fahren automatisch zentrieren",
         "look.start.wheel_invert.about": "Das Mausrad scrollt in die andere Richtung.",

@@ -184,6 +184,8 @@
         "look.start.stream_budget.label": "Akış bütçesi",
         "look.start.stretch.about": "Oranını şeritlerle korumak yerine tüm pencereyi görüntüyle doldurur.",
         "look.start.stretch.label": "Pencereye uzat",
+        "look.start.trigger_vibration.about": "Xbox kolunun tetiklerindeki motorlar: solda fren ve ABS; sağda patinaj, kayma ve vites; çarpma ve inişte ikisi birden. Tek bir Xbox kolu, kablo ya da Xbox kablosuz alıcısı gerekir; Bluetooth’ta Windows bu motorları göstermeyebilir.",
+        "look.start.trigger_vibration.label": "Xbox tetik titreşimi",
         "look.start.vehicle_auto_center.about": "Fareyle hareket ettirildikten sonra kamera aracın arkasına döner.",
         "look.start.vehicle_auto_center.label": "Sürerken kamerayı otomatik ortala",
         "look.start.wheel_invert.about": "Tekerlek ters yönde kaydırır.",

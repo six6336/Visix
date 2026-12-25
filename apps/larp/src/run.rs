@@ -308,6 +308,14 @@ pub fn run(
     // Keyboard driving and the vehicle camera auto-center switch (both opt-in).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::vehicle::install(&hash, image.base()) };
+    // The title's script update (build 1.0.2.1, its bytes checked): the trigger motors of Xbox
+    // pads (LARP_IMPULSE_TRIGGERS=0 turns them off).
+    if larp_hle::impulse::enabled() {
+        // SAFETY: the mapped title image; no title thread runs yet.
+        unsafe { larp_hle::scripthook::install(&hash, image.base()) };
+    }
+    // SAFETY: as above.
+    unsafe { larp_hle::impulse::install(&hash, image.base()) };
     // Null-vtable child entity guard (0xC0000005 read 0x28; LARP_CHILD_GUARD=0 disables).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::crashguard::install(&hash, image.base()) };
@@ -789,7 +797,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 17] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 18] = [
         ("achievements", "LARP_ACHIEVEMENTS", |v| ["silent", "off"].into_iter().find(|x| *x == v)),
         ("background_fps", "LARP_UNFOCUSED_FPS", |v| ["10", "15", "20", "30", "45", "60", "90", "120"].into_iter().find(|x| *x == v)),
         ("frame_pacing", "LARP_FRAME_PACING", |v| ["cap", "smooth", "static"].into_iter().find(|x| *x == v)),
@@ -809,6 +817,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
             "1" => Some("1"),
             _ => None,
         }),
+        ("trigger_vibration", "LARP_IMPULSE_TRIGGERS", |v| ["0", "0.25", "0.5", "0.75"].into_iter().find(|x| *x == v)),
         ("mfg_unlocker", "LARP_MFG_UNLOCKER", |v| (v == "1").then_some("1")),
         ("fg_backend", "LARP_FG_BACKEND", |v| (v == "streamline").then_some("streamline")),
         ("perf_overlay", "LARP_PERF_OVERLAY", |v| match v {
