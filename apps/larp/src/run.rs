@@ -239,6 +239,8 @@ pub fn run(
     // More parallel-for batch contexts (prevents `int3` at title+0x8F67E7, LARP_JOBPOOL_SCALE=4)
     // and vehicle pool free-list cycle/OOB guards (prevents 30 s watchdog freeze, LARP_VEH_FREELIST_GUARD).
     crate::jobpool::install(&hash, image.base());
+    // The job workers look on before they sleep (LARP_JOB_LOOK, off unless asked; not measured).
+    crate::joblook::install(&hash, image.base());
     // A deeper render record pool (crash in crowded scenes at title+0x4F3FC13, LARP_RECORD_POOL=0 leaves the title's).
     crate::poolfix::install(&hash, image.base());
     // The frame's list of visible objects kept within its room (LARP_INSTANCE_LIST=0 leaves the title's).

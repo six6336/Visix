@@ -44,7 +44,7 @@ fn turn(elapsed: f64, seconds: f64) -> (u64, f64) {
 
 /// The way whose turn it is for the part `name`: `Some(false)` the first (without the change), `Some(true)`
 /// the second; `None` where nothing or another part is measured.
-pub(crate) fn way(name: &str) -> Option<bool> {
+pub fn way(name: &str) -> Option<bool> {
     let t = turns().filter(|t| t.name == name)?;
     Some(turn(t.start.elapsed().as_secs_f64(), t.seconds).0 % 2 == 1)
 }
