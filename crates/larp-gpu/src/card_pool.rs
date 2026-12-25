@@ -150,6 +150,7 @@ impl Pool {
         }
         let heap = heap?;
         crate::hostmem::heap_of_pieces(crate::hostmem::Place::Card, BLOCK);
+        crate::residency::set_heap(device, &heap, crate::residency::Priority::Critical);
         crate::host::name(&heap, || "small device-local buffer pool".into());
         self.blocks.push(Block { heap, used: 0 });
         if self.blocks.len() % 16 == 1 {
