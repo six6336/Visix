@@ -46,7 +46,8 @@ pub(super) struct Step {
 /// The files the native program cannot do without, in the order they are made.
 pub(super) const STEPS: [Step; 1] = [
     // (3: shorter programs, and on NVIDIA's cards views bound by the root signature in the programs that opened the heap for each.)
-    Step { file: "render.pack", tag: b"HUSTLER2", version: 3, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
+    // (4: the projected decals' tiles by our own programs, and no standing grain in reflections on half-rough floors.)
+    Step { file: "render.pack", tag: b"HUSTLER2", version: 4, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
 /// The raw forms of the programs behind the reflections, for players who want those (`rr_raw`): the program does without. The other pack stays as it

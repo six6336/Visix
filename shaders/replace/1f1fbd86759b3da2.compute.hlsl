@@ -413,7 +413,9 @@ void main(uint3 group_id : SV_GroupID, uint t : SV_GroupIndex)
                     precise float dx = mad(float(box >> 21u) + 0.5f, -cell.x, rel.x);
                     precise float dz = mad(float(box & 0x7ffu) + 0.5f, -cell.z, rel.z);
                     precise float d2 = mad(dz, dz, mad(dx, dx, dy * dy));
-                    precise bool hit = d2 <= reach2;   // 0x1284 v_cmp_le_f32: false for NaN
+                    // 0x1284 v_cmp_le_f32, which is false for a NaN: one pixel whose position is no number took every decal from the
+                    // whole tile, a clean square of 8 by 8 pixels. Such a tile keeps them here; the resolve asks each pixel anyway.
+                    precise bool hit = !(d2 > reach2);
                     if (hit) InterlockedOr(mask_words[i >> 5u], bit);
                 }
                 i += 64u;

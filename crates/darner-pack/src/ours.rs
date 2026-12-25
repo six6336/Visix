@@ -30,13 +30,14 @@ pub(crate) struct Ours {
 /// Programs of which the ready pack has the plain translation, its views in the root signature, where our replacement opens each view through
 /// the heap: on NVIDIA's cards the pack takes the translation as well. (Those that trace rays: the translator puts
 /// the queries in the place of the walks itself.) Not here: what the ready pack has by hand
-/// too; the two programs of the shadow atlas, whose layout five more of ours share; and the water's two with guards against broken values.
-const TRANSLATED: [u64; 24] = [
+/// too; the two programs of the shadow atlas, whose layout five more of ours share; the water's two with guards against broken values; and the
+/// projected decals' (1f1fbd86759b3da2, b96880482a17f632, c4183d3cbee28e8e): translated, the halves of a group meet dozens of times, and the card was
+/// found standing in the first of them for good after the upscaler had been changed in play. Ours meet twice.
+const TRANSLATED: [u64; 21] = [
     0x07fb_4c72_3c42_41ed,
     0x0873_f80d_d84a_3c5c, // rays
     0x0908_c3a8_5098_c08c,
     0x1369_8681_2880_cead,
-    0x1f1f_bd86_759b_3da2,
     0x2dc3_64df_5d32_78b8,
     0x32ed_072b_9f84_5048, // rays
     0x34fb_51b8_a031_2e82,
@@ -48,9 +49,7 @@ const TRANSLATED: [u64; 24] = [
     0x940c_2635_dc13_12f4,
     0xa101_79ab_7eda_0dc3,
     0xb58e_b3ca_6ee4_6427, // rays
-    0xb968_8048_2a17_f632,
     0xc3f6_5a5e_b6b8_cbb3,
-    0xc418_3d3c_bee2_8e8e,
     0xd3c3_3084_7c59_7f3c,
     0xd723_97c7_9be4_bd1a,
     0xecbd_c68c_0c21_db6f,
