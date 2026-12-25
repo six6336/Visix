@@ -40,6 +40,10 @@ const FRAMES: u64 = 6;
 const RESERVE: u64 = 1 << 30;
 /// The same if Windows does not say how much there is: bytes of such textures.
 const UNTOLD: u64 = 1 << 30;
+/// VisixNative: so much of them stays all the same, as long as so much of the card's memory is left. (A card of 8 GB is always past [`RESERVE`] at
+/// play: there none stayed, and in 33 minutes 1.1 million textures were let go and 117 GB laid out again.) `DARNER_KEPT_FLOOR_MB`; 0: none.
+const FLOOR: u64 = 384 << 20;
+const CLOSE: u64 = 256 << 20;
 /// Bytes of loaded textures that wait for a thread to lay them out. (Past it whoever brings one does it himself.)
 const STAGED: usize = 256 << 20;
 /// Memory for reads that is kept for the next ones, in blocks of two to the power of so much and more.
@@ -53,6 +57,19 @@ const ROUND: Duration = Duration::from_millis(250);
 const ROUND_BYTES: u64 = 8 << 20;
 /// Frames after which one of them that no slot shows is forgotten.
 const ALONE: u64 = 600;
+
+/// Bytes of textures nobody shows that may stay on the card: Windows gives us `budget`, `others` is what everything else has of it, `beside` what lies in
+/// ordinary memory for want of room.
+fn may_stay(budget: u64, others: u64, beside: u64, floor: u64) -> u64 {
+    let plenty = budget.saturating_sub(RESERVE).saturating_sub(others);
+    let least = floor.min(budget.saturating_sub(CLOSE).saturating_sub(others));
+    plenty.max(least).saturating_sub(beside)
+}
+
+fn floor() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| std::env::var("DARNER_KEPT_FLOOR_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).map_or(FLOOR, |mib| mib.min(4096) << 20))
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1195,7 +1212,7 @@ impl Files {
         let kept = books.store.kept_bytes;
         let most = budget.map_or(UNTOLD, |(budget, used)| {
             let others = used.saturating_sub(spare + kept);
-            budget.saturating_sub(RESERVE).saturating_sub(others).saturating_sub(beside)
+            may_stay(budget, others, beside, floor())
         });
         let gone = books.store.trim(most);
         self.counts.trimmed.fetch_add(gone, Relaxed);

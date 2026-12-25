@@ -860,6 +860,8 @@ pub struct PhaseRing {
     /// a task: the read index goes one on (and from `len` to 0), the pointer
     /// there is taken, the count goes one down, and the ring is unlocked.
     pub take: crate::mips::CallSite,
+    /// The call behind it that unlocks the ring.
+    pub unlock: crate::mips::CallSite,
     /// `frame_render_task_init_q(task, phase, number, index, count)`: fills
     /// in a task right before the render thread puts it into the ring.
     pub task_init: Function,
@@ -870,8 +872,9 @@ pub struct PhaseRing {
     /// The index last taken from, and how many wait (32 bits each).
     pub read_at: usize,
     pub count_at: usize,
-    /// The phase's number in a task (32 bits).
+    /// The phase's number in a task (32 bits), and the task's in its frame.
     pub task_id: usize,
+    pub number: usize,
     /// How many recording threads there are (32 bits), in the image.
     pub threads: usize,
 }
@@ -1772,6 +1775,7 @@ const HOOKS: &[Hooks] = &[Hooks {
         // `mov qword [rcx+10h], 0`; `mov r10d, [rsp+28h]` follows.
         ring: PhaseRing {
             take: crate::mips::CallSite { rva: 0x43C_42AC, bytes: [0xE8, 0x8F, 0x73, 0xAD, 0x00] },
+            unlock: crate::mips::CallSite { rva: 0x43C_42DC, bytes: [0xE8, 0x4F, 0x73, 0xAD, 0x00] },
             task_init: Function {
                 rva: 0x55C_C030,
                 entry: &[0x48, 0x89, 0x11, 0x48, 0xC7, 0x41, 0x10, 0x00, 0x00, 0x00, 0x00],
@@ -1782,6 +1786,7 @@ const HOOKS: &[Hooks] = &[Hooks {
             read_at: 0x1C,
             count_at: 0x20,
             task_id: 8,
+            number: 0x2C,
             threads: 0x9C3_D660,
         },
     }),

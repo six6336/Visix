@@ -184,6 +184,8 @@ struct Backing {
     meant: HashMap<u64, Meant>,
     /// Granules the last holder left, and in which frame.
     leaving: VecDeque<(u64, u64)>,
+    /// In which frame each of those was left the last time.
+    left: HashMap<u64, u64>,
 }
 
 /// Who needs the title's own memory in a granule.
@@ -459,6 +461,7 @@ impl Space {
                 held: HashMap::new(),
                 meant: HashMap::new(),
                 leaving: VecDeque::new(),
+                left: HashMap::new(),
             }),
             mapper: Mapper::new(device)?,
             worker: AtomicBool::new(false),
@@ -1038,6 +1041,7 @@ impl Space {
             if *held == 0 {
                 b.held.remove(&g);
                 b.leaving.push_back((frame, g));
+                b.left.insert(g, frame);
             }
         }
     }
@@ -1055,6 +1059,12 @@ impl Space {
             && since + FRAMES <= now
         {
             b.leaving.pop_front();
+            // (Held again since, and left again: lists that are not over yet may read what lay there then. That is written down behind this one.
+            // From Hustler V1, GPL-3.0-or-later.)
+            if b.left.get(&g) != Some(&since) {
+                continue;
+            }
+            b.left.remove(&g);
             // (Held again since: it leaves another time.)
             if !b.held.contains_key(&g)
                 && let Some(tile) = b.places.remove(&g)
@@ -1713,6 +1723,27 @@ mod tests {
         assert!(space.place(60 * gib).is_none() && space.va(60 * gib) == 0);
         assert!(space.place_of_any(60 * gib + 8).is_some_and(|p| p.1 == 8) && !space.backed(60 * gib, 4) && space.place_of_any(SPAN).is_none());
         println!("{}", space.line());
+    }
+
+    /// A buffer goes, another comes to its place and goes as well: lists in flight still read that one, however long ago the first one went.
+    #[test]
+    fn memory_that_was_left_twice_stays_as_long_as_after_the_second_time() {
+        let Some(gpu) = Gpu::get() else { return };
+        let space = Space::new(&gpu.device).expect("the space");
+        let a = 3u64 << 30;
+        for between in 0..FRAMES {
+            space.hold(a, 100).expect("held");
+            space.let_go(a, 100);
+            space.hold(a, 200).expect("held again");
+            (0..between).for_each(|_| space.frame());
+            space.let_go(a, 200);
+            for n in 0..FRAMES {
+                assert!(space.backed(a, 4), "gone {n} frames after it was left, {between} after it was left before");
+                space.frame();
+            }
+            assert!(!space.backed(a, 4), "nobody has it any more");
+        }
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 
     #[test]

@@ -7,6 +7,7 @@ use std::sync::atomic::AtomicUsize;
 
 use darner_game::hooks::{Function, Hooks};
 
+mod beside;
 pub mod budget;
 pub mod crowds;
 pub mod cutscene_bars;
@@ -23,6 +24,7 @@ mod record_room;
 mod reflection_tiles;
 pub mod shapes;
 mod small;
+mod small_fixes;
 mod tables;
 mod textures;
 pub mod threads;
@@ -93,6 +95,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         rain_range::install(base, hooks)?;
         reflection_tiles::install(base, hooks)?;
         weathers::install(base)?;
+        small_fixes::install(base);
     }
     cutscene_bars::install(base);
     // (Ends of the game players met, kept from happening.)

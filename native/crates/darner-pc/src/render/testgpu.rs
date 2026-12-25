@@ -2,6 +2,7 @@
 use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_1;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IDXGIAdapter1, IDXGIFactory6};
 use windows::core::Interface;
 
 pub(crate) struct Gpu {
@@ -47,7 +48,14 @@ impl Gpu {
                 }
             }
             let mut device: Option<ID3D12Device> = None;
-            D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_1, &mut device).ok()?;
+            // (On a laptop the first adapter is the processor's, which the game never runs on.)
+            let fast = CreateDXGIFactory2::<IDXGIFactory6>(DXGI_CREATE_FACTORY_FLAGS(0))
+                .and_then(|f| f.EnumAdapterByGpuPreference::<IDXGIAdapter1>(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE))
+                .ok();
+            match &fast {
+                Some(card) => D3D12CreateDevice(card, D3D_FEATURE_LEVEL_12_1, &mut device).ok()?,
+                None => D3D12CreateDevice(None, D3D_FEATURE_LEVEL_12_1, &mut device).ok()?,
+            }
             let device = device?;
             super::cvv::tried(&device);
             let queue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT, ..Default::default() }).ok()?;

@@ -52,6 +52,9 @@ fn crashed(at: usize) {
     // (The thread that ends the game only looks at the clock. What the others wait for is what one wants to know.)
     if STOOD_STILL.contains(&at.wrapping_sub(super::base())) {
         tracing::error!("the game has stood still for half a minute and ends itself; this is where its threads are:");
+        if let Some(what) = crate::engine::order::standing() {
+            tracing::error!("{what}");
+        }
         darner_loader::dump_stacks();
     }
     within(Duration::from_secs(4), last_things);

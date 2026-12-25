@@ -2,6 +2,17 @@
 
 Darner is free software under the **GNU General Public License, version 3 or later** ([LICENSE](LICENSE)). This file is the one place where the projects Darner's code comes from are named. Elsewhere in the code and docs they are called "the original base", "an earlier fork" or "an earlier project".
 
+## VisixNative
+
+This copy is **VisixNative**, a private variation of Darner (`main` at `49ed2156`, 2026-12-25), GPL-3.0-or-later as Darner is. What is changed is in
+[VISIXNATIVE.md](VISIXNATIVE.md). It takes from:
+
+- **Hustler V1** by CoinTosser, `git.gtahub.st/skodar/CoinTosser` (GPL-3.0-or-later): dispatches beside the drawing
+  (`native/crates/darner-pc/src/engine/beside.rs`, `order.rs`, the tables in `darner-game`), and memory that is left twice (`render/space.rs`).
+- **Visix**, made by six#0189 on Fluxer, itself of larp by CNF, LarpCity and others (GPL-3.0-or-later): the guard against child entities that are gone.
+- **Coroq** (`hooks/water_glass.rs`) by way of **Victory Fidelity** (GPL-3.0-or-later): glass seen from under water.
+- **LARPing Man Bad 0.8.1** (`hair.rs`, GPL-3.0-or-later): hair in the sun's own shadows.
+
 ## Where the code comes from
 
 - **The original base:** the `larp` source by CNF, commit `1c2a608` (GPL-3.0-or-later).

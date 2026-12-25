@@ -31,7 +31,8 @@ index buffers, root tables and constants, the pipeline or the program, and the m
 only; everything else is compared with what our list has.
 
 There is one main graphics context (`+0x75DEFE8` points at it) which other code of the engine borrows, one graphics and one compute context for each
-recording thread, and more for async compute: 11 in all, 9 without async compute. A recorder belongs to a context, not to a thread.
+recording thread, and more for async compute: 11 in all, 9 without async compute. With `DARNER_PC_BESIDE` the three contexts that are left with eight
+threads are lent to the jobs that need one (`engine/beside.rs`, `engine/order.rs`; from Hustler V1): 12. A recorder belongs to a context, not to a thread.
 
 Constants with nothing bound have a record of their own at `+0x75E7540` (views at `+0x75E7570` and `+0x75E7598`): an empty slot is named by
 these, never by nought.
@@ -302,6 +303,10 @@ them are made in the PC's memory, where the card reads them over the bus, instea
 only samples them, and they are far more than anything else. As soon as there is room on the card for a heap, and 512 MiB beside it, one of those outside
 gives its textures back and they come again into the card. 2 GiB of the PC's memory stay free. The log's line of the files' textures ends with
 "N MiB of heaps beside the card". What it costs in frames is not measured.
+
+VisixNative does the same without being asked, but only while the game has more of the card than Windows gives it, for then something leaves the card
+in any case and Windows would choose what (`DARNER_RRB_OVER=0`: not). And up to 384 MiB of textures nobody shows stay on the card although less than
+the reserve of 1 GiB is free, as long as 256 MiB are (`DARNER_KEPT_FLOOR_MB`; `0`: none, as in Darner). On a card of 8 GB nothing stayed before.
 
 ## Views
 
@@ -793,6 +798,10 @@ may make the same one at once; the first in stays), and each of the engine's sha
 | `DARNER_PC_RENDER_PIPELINES=<n>` | so many pipeline states stay at the most, whatever memory the PC has (few of them: a test of taking away and making again) |
 | `DARNER_CARD_BUDGET_MB=<n>` | the game takes no more of the card's memory than this (4096, 6144, 8192, 10240, 12288) |
 | `DARNER_RRB=1` | textures of the files that the card has no room for lie in the PC's memory |
+| `DARNER_RRB_OVER=0` | without `DARNER_RRB=1` they never do, even when the game has more of the card than Windows gives it (VisixNative) |
+| `DARNER_KEPT_FLOOR_MB=<MiB>` | so much of the textures nobody shows stays on a card that is nearly full (VisixNative; 384) |
+| `DARNER_PC_BESIDE=best`, `=on`, `=<kinds>` | the card does some of the engine's dispatches beside its drawing: those that made frames shorter with Hustler, all the engine would have, or these (a bit each, hexadecimal). With `+` between several of them they take turns from one report in the log to the next, so that one run compares them: `best+0`. Without it none (VisixNative) |
+| `DARNER_CHILD_GUARD=0`, `DARNER_WATER_GLASS=0`, `DARNER_HAIR_SUN_SHADOWS=0` | three small mistakes of the engine's stay as they are (`engine/small_fixes.rs`; VisixNative) |
 | `DARNER_PIPELINE_RELEASE=0` | no pipeline state is taken away while the game runs, however many there are |
 | `DARNER_WHAT_LIMITS_FPS=1` | the panel that says what limits the frames (F2) is there from the start |
 | `DARNER_PC_RENDER_LEARN=0` | tells the driver every second that what it learnt about the programs is of no use any more, so that it compiles none again beside the game (`driver.rs`) |

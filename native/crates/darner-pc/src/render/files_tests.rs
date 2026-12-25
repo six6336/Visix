@@ -8,6 +8,24 @@ use super::super::files_tiles::tests::{described, painted};
 use super::super::testgpu::Gpu;
 use super::*;
 
+/// (The numbers are those of a card of 8 GB, of which Windows gives 7,122 MiB.)
+#[test]
+fn some_that_nobody_shows_stay_on_a_small_card_too() {
+    const MIB: u64 = 1 << 20;
+    let budget = 7122 * MIB;
+    // At play: past the reserve, but not full. (Before: none.)
+    assert_eq!(may_stay(budget, 6400 * MIB, 0, FLOOR), FLOOR);
+    assert_eq!(may_stay(budget, 6400 * MIB, 0, 0), 0);
+    // Close to the limit there is less for them, at it nothing.
+    assert_eq!(may_stay(budget, 6600 * MIB, 0, FLOOR), 266 * MIB);
+    assert_eq!(may_stay(budget, 6900 * MIB, 0, FLOOR), 0);
+    assert_eq!(may_stay(budget, 8200 * MIB, 0, FLOOR), 0);
+    // While some lie beside the card, those nobody shows go first.
+    assert_eq!(may_stay(budget, 6400 * MIB, 900 * MIB, FLOOR), 0);
+    // A large card has what it had.
+    assert_eq!(may_stay(16000 * MIB, 6000 * MIB, 0, FLOOR), (16000 - 6000 - 1024) * MIB);
+}
+
 /// A name the books give a texture.
 pub(in super::super) const NAME: u64 = HANDLE | 5;
 
