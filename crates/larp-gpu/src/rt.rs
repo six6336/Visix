@@ -2830,6 +2830,8 @@ struct Job {
     /// A build's in a reserved block: the span of its destination's bytes, and the bytes it was
     /// taken for ([`placed`]).
     span: Option<(Arc<Span>, u64)>,
+    /// A build's at its destination: the bytes of the structure its place was found for ([`placed`]).
+    placed_for: Option<u64>,
     /// A build's: its range of the title's scratch buffer, the host address and the bytes
     /// ([`title_scratch`]). `None` for a rehydrate's: the title gives a rehydrate no scratch,
     /// and the layer's own is used.
@@ -2887,6 +2889,7 @@ pub(crate) fn built(list: usize, count: u32, descs: *const u8) {
             let Some(placement) = placed(dest, need, job.top, what) else { continue };
             let Some(scratch) = title_scratch(dest, scratches[i as usize], &ordered_scratches) else { continue };
             if let Placement::Block(block, span) = placement {
+                job.placed_for = Some(need);
                 job.block = Some(block);
                 job.span = span.map(|s| (s, need));
             }
@@ -3526,6 +3529,7 @@ fn job(dest: u64, inputs: u64) -> Option<Job> {
         info: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO::default(),
         block: None,
         span: None,
+        placed_for: None,
         scratch: None,
         posts: Vec::new(),
         #[cfg(feature = "diagnostics")]
@@ -4557,14 +4561,15 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
                 gone(m, job.dest);
                 continue;
             }
-            // In a reserved block the build writes only bytes its span was taken for at the call
-            // ([`built`]): an update the structure there no longer takes is a full build here,
-            // larger than the standing structure the span covers, and is refused as a structure
-            // larger than its range.
-            if let Some((_, spanned)) = &job.span {
+            // The build writes only bytes its place was found for at the call ([`built`]), in a
+            // reserved block those its span was taken for: an update the structure there no longer
+            // takes is a full build here, larger than the standing structure the place was looked
+            // for, and is refused as a structure larger than its range. (The next update finds no
+            // structure, and a place for a full one.)
+            if let Some(placed_for) = job.placed_for {
                 let full = info.ResultDataMaxSizeInBytes;
                 let writes = if updating { m.get(&job.dest).map_or(full, |s| s.size) } else { full };
-                if writes > *spanned {
+                if writes > placed_for {
                     C[C_LARGER].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
                     continue;
@@ -4572,8 +4577,26 @@ fn record_jobs(ready: &Ready, l: &HostList, mut jobs: Vec<Job>, rehydrate: bool)
             }
             let need = if updating { info.UpdateScratchDataSizeInBytes } else { info.ScratchDataSizeInBytes };
             let scratch = match job.scratch {
-                // (an update the layer makes a full build needs the full build's scratch, more
-                // than the title gave it)
+                // An update the layer makes a full build needs the full build's scratch, more than
+                // the title gave it for an update: the layer's own then. Refused, the title went on
+                // with updates of a structure that was gone, refused in turn, until it built the
+                // body anew: a person without a ray traced shadow and reflection.
+                Some((_, range)) if need > range && rebuilds_an_update(job.flags, updating) && update_rebuilds() => {
+                    static SAID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                    if SAID.fetch_add(1, Ordering::Relaxed) < 8 {
+                        tracing::info!(
+                            at = format_args!("{:#x}", job.dest),
+                            top = job.top,
+                            need,
+                            range,
+                            "host ray tracing: an update with no structure to update built in full, with the layer's \
+                             scratch (LARP_RT_UPDATE_REBUILD; the first 8 are said)"
+                        );
+                    }
+                    let at = scratch_len;
+                    scratch_len += need.max(1).next_multiple_of(256);
+                    Err(at)
+                }
                 Some((_, range)) if need > range => {
                     C[C_SCRATCH_SHORT].fetch_add(1, Ordering::Relaxed);
                     gone(m, job.dest);
@@ -5485,6 +5508,28 @@ fn uav_barrier_for(resource: &ID3D12Resource) -> D3D12_RESOURCE_BARRIER {
             }),
         },
     }
+}
+
+/// Whether the title asked for an update (`flags`, its own) that is not made as one here: the layer
+/// builds the structure in full. (After r3d's LarpSandwich fork, 7de117b, GPL-3.0-or-later.)
+fn rebuilds_an_update(flags: u32, updating: bool) -> bool {
+    flags & 0x20 != 0 && !updating
+}
+
+/// `LARP_RT_UPDATE_REBUILD` (on; `0`: such a build is refused for the title's short scratch).
+fn update_rebuilds() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| larp_core::switch::on_by_default("LARP_RT_UPDATE_REBUILD"));
+    *ON
+}
+
+#[cfg(test)]
+#[test]
+fn only_an_update_made_a_full_build_takes_the_layers_scratch() {
+    assert!(rebuilds_an_update(0x21, false));
+    // An update made as one, and a full build of the title's.
+    assert!(!rebuilds_an_update(0x21, true));
+    assert!(!rebuilds_an_update(0x1, false));
 }
 
 /// Checks whether an existing structure `(top, updatable, build_flags, geom_sig)` can legally be
