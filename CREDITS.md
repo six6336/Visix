@@ -201,3 +201,15 @@ The notes below are that contribution's own, kept as written.
 - `LARP_MESH_FOLD` (`crates/larp-shader/src/emit/bitcode/mesh_fold.rs`): **larp-more-better** (LARPing Man Bad 0.8.1,
   GPL-3.0-or-later), its mesh thread group fold with the passes counted from the meshlet and the shared reads made once. The
   check of the folded module, with the program kept as it was where it fails, and the test on a device are ours.
+
+## Stability (25 December 2026)
+
+- Zeros at a discard only for textures the title made a target or gave a clear value (`LARP_DISCARD_ZERO`,
+  `crates/larp-gpu/src/barriers/discard_zero.rs`): **Beer** 0.15.0 (GPL-3.0-or-later).
+- Memory priorities that leave alone what Windows ranks itself, and heaps ranked by size
+  (`crates/larp-gpu/src/residency.rs`): **Darner** (5cc16033, 67f13888, f53993eb, GPL-3.0-or-later).
+- The guard of the list of visible objects (`apps/larp/src/instance_list.rs`): **VODKA** by skuza, pull request 96 by
+  grosterr on the guard by sanleesam, by way of Darner 3a2e403d (GPL-3.0-or-later).
+- Scripts that read a list or call an object that is not there (`crates/larp-loader/src/script_null.rs`): **LarpSandwich
+  Native** 0.1.8 by MishuMocha, after Vodka 0.8.1 and Darner (GPL-3.0-or-later).
+- The job workers' look before they sleep (`apps/larp/src/joblook.rs`, off): **Hustler** by way of Darner (GPL-3.0-or-later).
