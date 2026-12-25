@@ -1062,6 +1062,11 @@ pub unsafe fn applying(block: *mut u8) {
                 }
             }
         }
+        if o.def.key == "frame_rate" {
+            // The cap the block has now, ours or the title's: the frame clock's too, before
+            // the title asks for an interval that may be the last cap's.
+            larp_gpu::frame::set_cap(o.written().unwrap_or(was).round() as u32);
+        }
     }
     if first {
         keep_title_values(s);
@@ -1136,7 +1141,6 @@ pub unsafe fn asking(manager: usize) {
         std::ptr::copy_nonoverlapping((manager + m.current_at) as *const u8, block, BLOCK_SIZE)
     };
     let mut given = Vec::new();
-    let mut live_frame_rate: Option<Option<u32>> = None;
     for o in &mut s.opts {
         let Some(pick) = o.queued.take() else {
             continue;
@@ -1148,20 +1152,12 @@ pub unsafe fn asking(manager: usize) {
             // SAFETY: our copy, BLOCK_SIZE bytes.
             unsafe { put(block, o.def.target, v) };
             given.push(format!("{}={}", o.def.key, o.number(v)));
-            if o.def.key == "frame_rate" {
-                live_frame_rate = Some(Some(v.round() as u32));
-            }
-        } else if o.def.key == "frame_rate" {
-            live_frame_rate = Some(None);
         }
     }
     QUEUED.store(false, Ordering::Release);
     drop(guard);
     if given.is_empty() {
         return;
-    }
-    if let Some(fps) = live_frame_rate {
-        larp_gpu::frame::apply_live_fps(fps);
     }
     // SAFETY: the manager's vtable and its set slot (the table); the set
     // reads the copy (frame_settings_copy into its pending block) and does
