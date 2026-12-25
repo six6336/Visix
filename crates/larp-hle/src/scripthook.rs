@@ -1,5 +1,6 @@
-//! The title's script update, for the parts that call its script functions (build
-//! 1.0.2.1 only, Windows only): the trigger motors of Xbox pads (`crate::impulse`).
+//! The title's script update, shared by the parts that call its script functions (build
+//! 1.0.2.1 only, Windows only): the trigger motors of Xbox pads (`crate::impulse`) and the
+//! keys that work the game's own actions (`crate::gameactions`).
 //!
 //! An entry hook on the script update (`0x144f677a0`) takes its return; when it returns, on
 //! the title's script thread, each part's tick runs. A script function is called by its RVA
@@ -149,6 +150,7 @@ unsafe extern "C" fn updated(_rax: u64, slot: *mut u64) {
     // SAFETY: the after stub's return-address slot on the stack.
     unsafe { *slot = ret };
     let _ = std::panic::catch_unwind(crate::impulse::tick);
+    let _ = std::panic::catch_unwind(crate::gameactions::tick);
 }
 
 /// The call context script functions take: argument and return slots, and

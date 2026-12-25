@@ -309,10 +309,14 @@ pub fn run(
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::vehicle::install(&hash, image.base()) };
     // The title's script update (build 1.0.2.1, its bytes checked): the trigger motors of Xbox
-    // pads (LARP_IMPULSE_TRIGGERS=0 turns them off).
-    if larp_hle::impulse::enabled() {
+    // pads (LARP_IMPULSE_TRIGGERS=0 turns them off) and the keys of the game's own actions.
+    let keys = larp_hle::modules::gameinput::mouse::mnk_enabled();
+    if keys || larp_hle::impulse::enabled() {
         // SAFETY: the mapped title image; no title thread runs yet.
         unsafe { larp_hle::scripthook::install(&hash, image.base()) };
+    }
+    if keys {
+        larp_hle::gameactions::install();
     }
     // SAFETY: as above.
     unsafe { larp_hle::impulse::install(&hash, image.base()) };
