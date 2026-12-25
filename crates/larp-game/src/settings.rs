@@ -779,6 +779,10 @@ pub const SETTINGS: &[Setting] = &[
     untested("fur_display_quality", "Fur display quality", "Quality of fur.", 0x514, Kind::I32, QUALITY, When::Now),
     untested("grass_lod", "Grass detail distance", "Distance scale of grass detail.", 0x518, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("0.8", 0.8), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("hair_gpu_memory_budget", "Hair memory budget", "Memory budget of hair on the card.", 0x51c, Kind::I32, QUALITY, When::Now),
+    // hairQuality, of the graphics part. The title's apply (+0x2243767) gives it, with the simulation's
+    // level, to +0x59D8FC0, which picks a value from a table by it (-1, 0, 1, 1.25 for levels 0 to 3) and
+    // sets a flag at level 3 alone. (The place: VIctory-Hydra, by way of Victory Fidelity 47f6c7d.)
+    untested("hair_quality", "Hair quality", "Quality of hair, separate from its simulation and memory budget. What it changes in the picture is not known yet.", 0x4b0, Kind::I32, QUALITY, When::Now),
     untested("hair_simulation_quality", "Hair simulation quality", "Quality of the hair simulation.", 0x520, Kind::I32, QUALITY, When::Now),
     untested("lod_scale", "Object detail distance", "Distance scale of object detail.", 0x524, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
     untested("tex_lod_scale_global", "Texture distance, all", "Texture detail distance scale, all textures.", 0x528, Kind::F32, &[c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.5", 1.5), c("2", 2.0), c("4", 4.0)], When::Now),
@@ -814,6 +818,9 @@ pub const SETTINGS: &[Setting] = &[
     untested("shadow_soft_shadows", "Soft shadows", "Soft shadows.", 0x5ac, Kind::I32, QUALITY, When::Reset),
     untested("sharpen_intensity", "Sharpening strength (adv.)", "A second sharpening strength, of the advanced part; no reader of it was found.", 0x5b4, Kind::F32, &[c("0", 0.0), c("0.25", 0.25), c("0.5", 0.5), c("0.75", 0.75), c("1", 1.0), c("1.25", 1.25), c("1.5", 1.5), c("2", 2.0)], When::Now),
     untested("ssro_sample_count", "Screen-space samples", "Samples of the screen-space reflection and occlusion.", 0x5b8, Kind::I32, &[c("1", 1.0), c("2", 2.0), c("4", 4.0), c("8", 8.0)], When::Now),
+    // terrainQuality: this build's apply (+0x224375C) stores it in a global (+0x84DB78C) with two more
+    // readers. (Named by OverkillLabs3's list of the PS5 build's settings, by way of Fidelity 47f6c7d.)
+    untested("terrain_quality", "Terrain quality", "Quality of the terrain. What it changes in the picture is not known yet.", 0x5bc, Kind::I32, QUALITY, When::Now),
     untested("transfer_queues_enabled", "Transfer queues", "Lets the title use its transfer queues.", 0x5c4, Kind::Bool, SWITCH, When::Now),
     untested("tree_quality", "Tree quality", "Quality of trees.", 0x5c8, Kind::I32, QUALITY, When::Now),
     untested("tree_tessellation_enabled", "Tree tessellation", "Tessellation of trees.", 0x5cc, Kind::Bool, SWITCH, When::Now),
@@ -837,3 +844,25 @@ pub const SETTINGS: &[Setting] = &[
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
     untested("manual_mip_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1.5", -1.5), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hair's and the terrain's own levels: a dword each, in a place of the block no other option
+    /// has, and the title's value where the player picks none.
+    #[test]
+    fn hair_and_terrain_quality_are_options_at_fields_of_their_own() {
+        for (key, at) in [("hair_quality", 0x4b0), ("terrain_quality", 0x5bc)] {
+            let s = SETTINGS.iter().find(|s| s.key == key).expect("the option");
+            assert!(matches!(s.target, Target::Field { at: a, kind: Kind::I32 } if a == at), "{key}");
+            assert!(s.target.layer_default().is_none(), "{key}");
+            for other in SETTINGS.iter().filter(|o| o.key != key) {
+                if let Target::Field { at: theirs, kind } = other.target {
+                    let size = if matches!(kind, Kind::Bool) { 1 } else { 4 };
+                    assert!(theirs + size <= at || at + 4 <= theirs, "{key} lies over {}", other.key);
+                }
+            }
+        }
+    }
+}

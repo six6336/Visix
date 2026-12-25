@@ -162,8 +162,8 @@ namespace Visix
                             if (c.Text.EndsWith(")")) plain++;
                             if (all.FindAll(delegate(Choice x) { return x.Text == c.Text; }).Count > 1) bad += code + ":" + o.Key + " twice " + c.Text + " ";
                         }
-                        // The two no console's value is known of before the first start.
-                        if (plain == 0 && o.Key != "ambient_lighting_quality" && o.Key != "particle_lighting_quality") bad += code + ":" + o.Key + " nobody's ";
+                        // The four no console's value is known of before the first start.
+                        if (plain == 0 && o.Key != "ambient_lighting_quality" && o.Key != "particle_lighting_quality" && o.Key != "hair_quality" && o.Key != "terrain_quality") bad += code + ":" + o.Key + " nobody's ";
                     }
                 }
             Say.Code = "en"; Option.Console = "series-s";

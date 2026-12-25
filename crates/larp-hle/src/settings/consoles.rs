@@ -426,7 +426,7 @@ mod tests {
             assert_eq!(list.iter().filter(|p| p.is_none()).count(), 1, "{}: one default", opt.def.key);
             for (p, text) in list.iter().zip(&texts) {
                 assert!(!text.is_empty() && !text.starts_with('(') && !text.starts_with("look.") && !bare.contains(&text.to_lowercase().as_str()), "{}: {text}", opt.def.key);
-                let unread = matches!(opt.def.key, "ambient_lighting_quality" | "particle_lighting_quality");
+                let unread = matches!(opt.def.key, "ambient_lighting_quality" | "particle_lighting_quality" | "hair_quality" | "terrain_quality");
                 if p.is_none() && !unread {
                     assert!(text.contains(" (") && text.ends_with(')'), "{}: whose is it: {text}", opt.def.key);
                 }
