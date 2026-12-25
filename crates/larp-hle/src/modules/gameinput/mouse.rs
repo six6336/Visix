@@ -546,6 +546,29 @@ struct Bindings {
     right_drag_vks: Vec<u8>,
     /// Pilot-seat keys. None by default.
     flight: FlightBinds,
+    /// The second and further keys of the controls above that hold one.
+    more: MoreKeys,
+}
+
+/// The second and further keys of the controls whose first one has a field of its own in
+/// [`Bindings`] (`move_up = W, UP`). Every other control keeps all its keys in one list.
+/// Beer's way (its `gameinput/mouse.rs`, GPL-3.0-or-later).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct MoreKeys {
+    left_trigger: Vec<u8>,
+    right_trigger: Vec<u8>,
+    move_up: Vec<u8>,
+    move_down: Vec<u8>,
+    move_left: Vec<u8>,
+    move_right: Vec<u8>,
+    handbrake: Vec<u8>,
+    right_stick_mouse: Vec<u8>,
+}
+
+impl MoreKeys {
+    fn moves(&self, vk: u8) -> bool {
+        [&self.move_up, &self.move_down, &self.move_left, &self.move_right].iter().any(|keys| keys.contains(&vk))
+    }
 }
 
 fn parse_vk(name: &str) -> Option<u8> {
@@ -893,6 +916,11 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
         default
     };
 
+    // What [`single_key`] leaves of a list.
+    let more_keys = |names: &[&str]| -> Vec<u8> {
+        key_for(names, 0).into_iter().filter(|&vk| vk != 0).skip(1).collect()
+    };
+
     // Keys that are unbound unless the file names them.
     let optional_keys = |names: &[&str]| -> Vec<u8> {
         key_for(names, 0).into_iter().filter(|&vk| vk != 0).collect()
@@ -927,6 +955,16 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
             roll_right: optional_keys(&["flight_roll_right", "flightrollright"]),
             fire: optional_keys(&["flight_fire", "flightfire"]),
             gear: optional_keys(&["flight_gear", "flightgear"]),
+        },
+        more: MoreKeys {
+            left_trigger: more_keys(&["lt", "aim_key"]),
+            right_trigger: more_keys(&["rt", "shoot_key"]),
+            move_up: more_keys(&["moveup", "move_up"]),
+            move_down: more_keys(&["movedown", "move_down"]),
+            move_left: more_keys(&["moveleft", "move_left"]),
+            move_right: more_keys(&["moveright", "move_right"]),
+            handbrake: more_keys(&["handbrake"]),
+            right_stick_mouse: more_keys(&["rightstickmouse", "right_stick_mouse"]),
         },
     }
 }
@@ -1372,17 +1410,40 @@ pub(crate) fn rebind_control(control_key: &str, raw_vk: u8) -> Result<(String, P
         .iter()
         .find(|m| m.key == control_key)
         .ok_or_else(|| format!("unknown control: {control_key}"))?;
-    let vk = normalize_rebind_vk(raw_vk);
-    let name = vk_name(vk);
+    bind_text(meta, vk_name(normalize_rebind_vk(raw_vk)))
+}
+
+/// Gives a control one more key beside those it has.
+pub(crate) fn add_control_key(control_key: &str, raw_vk: u8) -> Result<(String, PathBuf), String> {
+    let meta = CONTROLS
+        .iter()
+        .find(|m| m.key == control_key)
+        .ok_or_else(|| format!("unknown control: {control_key}"))?;
+    let now = binding_text(control_key).unwrap_or_else(|| "none".to_owned());
+    bind_text(meta, with_key(&now, &vk_name(normalize_rebind_vk(raw_vk))))
+}
+
+/// The key text `now` (`none` when unbound) with `name` behind it, unless it is there.
+fn with_key(now: &str, name: &str) -> String {
+    if now == "none" {
+        name.to_owned()
+    } else if now.split(',').any(|key| key.trim().eq_ignore_ascii_case(name)) {
+        now.to_owned()
+    } else {
+        format!("{now}, {name}")
+    }
+}
+
+fn bind_text(meta: &ControlMeta, text: String) -> Result<(String, PathBuf), String> {
     let path = mutate_and_save(|s| {
         for &alias in meta.aliases {
             s.entries.remove(alias);
         }
-        s.entries.insert(meta.key.to_owned(), name.clone());
-        s.raw_text = upsert_ini_key(&s.raw_text, meta.key, meta.aliases, &name);
+        s.entries.insert(meta.key.to_owned(), text.clone());
+        s.raw_text = upsert_ini_key(&s.raw_text, meta.key, meta.aliases, &text);
         mark_custom(s);
     })?;
-    Ok((name, path))
+    Ok((text, path))
 }
 
 pub(crate) fn clear_control(control_key: &str) -> Result<PathBuf, String> {
@@ -1968,12 +2029,12 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
         (C::LeftStick, keys(LEFT_STICK)),
         (C::RightStick, then_mouse(keys(RIGHT_STICK), VK_MBUTTON)),
         // The mouse buttons are the triggers first (`mnk_pad`): aim and shoot.
-        (C::LeftTrigger, then(vec![VK_RBUTTON], &[cfg.left_trigger_vk])),
-        (C::RightTrigger, then(vec![VK_LBUTTON], &[cfg.right_trigger_vk])),
-        (C::LeftStickUp, one(cfg.move_up)),
-        (C::LeftStickDown, one(cfg.move_down)),
-        (C::LeftStickLeft, one(cfg.move_left)),
-        (C::LeftStickRight, one(cfg.move_right)),
+        (C::LeftTrigger, then(then(vec![VK_RBUTTON], &[cfg.left_trigger_vk]), &cfg.more.left_trigger)),
+        (C::RightTrigger, then(then(vec![VK_LBUTTON], &[cfg.right_trigger_vk]), &cfg.more.right_trigger)),
+        (C::LeftStickUp, then(one(cfg.move_up), &cfg.more.move_up)),
+        (C::LeftStickDown, then(one(cfg.move_down), &cfg.more.move_down)),
+        (C::LeftStickLeft, then(one(cfg.move_left), &cfg.more.move_left)),
+        (C::LeftStickRight, then(one(cfg.move_right), &cfg.more.move_right)),
     ]
 }
 
@@ -2698,7 +2759,9 @@ struct Phone {
 /// (`seated`) a key bound to A other than the vehicle's own (Enter), which answers a call and
 /// picks in the apps (and in other menus that B closes) and does nothing else there.
 fn calls_phone(cfg: &Bindings, keys: &[KeyState], mb: u32, buttons: u32, seated: bool) -> bool {
-    let own = |vk: u8| vk != cfg.handbrake_vk && !lean_key(vk) && !cfg.flight.claims(vk);
+    let own = |vk: u8| {
+        vk != cfg.handbrake_vk && !cfg.more.handbrake.contains(&vk) && !lean_key(vk) && !cfg.flight.claims(vk)
+    };
     buttons & UP != 0
         || (seated && cfg.buttons.iter().any(|&(vk, bit)| bit == A && own(vk) && bound_vk_held(keys, mb, vk)))
 }
@@ -2762,12 +2825,13 @@ fn eval_buttons(
     // back to its on-foot binding (Xbox X) in Cinematic Camera so holding Space
     // enables/disables Auto Drive as prompted on screen.
     let handbrake_active = driving && !cinematic && !quick_nav && cfg.handbrake_vk != 0;
+    let handbrake = |vk: u8| cfg.handbrake_vk == vk || cfg.more.handbrake.contains(&vk);
     let mut buttons = cfg
         .buttons
         .iter()
         .filter(|&&(vk, _)| {
             !(driving && lean_key(vk))
-                && !(handbrake_active && vk == cfg.handbrake_vk)
+                && !(handbrake_active && handbrake(vk))
                 // Horn / radio keys do that, not their on-foot action, at the wheel.
                 && !(in_vehicle
                     && (cfg.horn_vks.contains(&vk)
@@ -2792,7 +2856,7 @@ fn eval_buttons(
             buttons |= Y;
         }
     }
-    if handbrake_active && bound_vk_held(keys, mb, cfg.handbrake_vk) {
+    if handbrake_active && (bound_vk_held(keys, mb, cfg.handbrake_vk) || any_bound_vk_held(keys, mb, &cfg.more.handbrake)) {
         buttons |= A;
     }
 
@@ -2803,10 +2867,13 @@ fn eval_buttons(
     let mouse_claimed = |vk: u8| {
         cfg.buttons.iter().any(|&(k, _)| k == vk)
             || cfg.focus_vks.contains(&vk)
-            || (handbrake_active && cfg.handbrake_vk == vk)
-            || (direct_active && cfg.right_stick_mouse_vk == vk)
+            || (handbrake_active && handbrake(vk))
+            || (direct_active && (cfg.right_stick_mouse_vk == vk || cfg.more.right_stick_mouse.contains(&vk)))
             || cfg.left_trigger_vk == vk
             || cfg.right_trigger_vk == vk
+            || cfg.more.left_trigger.contains(&vk)
+            || cfg.more.right_trigger.contains(&vk)
+            || cfg.more.moves(vk)
             || cfg.walk_vks.contains(&vk)
             || cfg.left_drag_vks.contains(&vk)
             || cfg.right_drag_vks.contains(&vk)
@@ -2846,16 +2913,21 @@ fn apply_driving_overrides(
             0.0
         }
     };
+    let any = |vks: &[u8]| -> f32 { if any_bound_vk_held(keys, mb, vks) { 1.0 } else { 0.0 } };
+    // The triggers' own keys, not mouse buttons, which are the vehicle's here.
+    let trigger = |vk: u8, more: &[u8]| more.iter().fold(on(vk), |all, &vk| all.max(on(vk)));
+    let brake = on(cfg.move_down).max(any(&cfg.more.move_down));
+    let gas = on(cfg.move_up).max(any(&cfg.more.move_up));
     // Move up / down are gas / brake, Shift / Ctrl lean, and the handbrake key
     // sends A (in `eval_buttons`). In normal driving, LMB fires RB without RMB
     // strobing the LB wheel; in Cinematic Camera, RMB / LMB stay LT / RT so
     // `SPEED 1 / 2 / 3 [RMB] [LMB]` prompts work directly alongside W / S.
     if cinematic {
-        *left_trigger = (*left_trigger).max(on(cfg.move_down));
-        *right_trigger = (*right_trigger).max(on(cfg.move_up));
+        *left_trigger = (*left_trigger).max(brake);
+        *right_trigger = (*right_trigger).max(gas);
     } else {
-        *left_trigger = on(cfg.left_trigger_vk).max(on(cfg.move_down));
-        *right_trigger = on(cfg.right_trigger_vk).max(on(cfg.move_up));
+        *left_trigger = trigger(cfg.left_trigger_vk, &cfg.more.left_trigger).max(brake);
+        *right_trigger = trigger(cfg.right_trigger_vk, &cfg.more.right_trigger).max(gas);
         if !radial_wheel_active && (mb & MB_LEFT) != 0 {
             *buttons |= RIGHT_SHOULDER;
         }
@@ -2981,8 +3053,13 @@ fn apply_flight_overrides(
     let free = |vks: &[u8]| -> f32 {
         if vks.iter().any(|&vk| !f.claims(vk) && bound_vk_held(keys, mb, vk)) { 1.0 } else { 0.0 }
     };
-    *left_x = (held(&f.roll_right) - held(&f.roll_left) + free(&[cfg.move_right]) - free(&[cfg.move_left])).clamp(-1.0, 1.0);
-    *left_y = (held(&f.pitch_down) - held(&f.pitch_up) + free(&[cfg.move_up]) - free(&[cfg.move_down])).clamp(-1.0, 1.0);
+    let moves = |vk: u8, more: &[u8]| free(&[vk]).max(free(more));
+    *left_x = (held(&f.roll_right) - held(&f.roll_left) + moves(cfg.move_right, &cfg.more.move_right)
+        - moves(cfg.move_left, &cfg.more.move_left))
+    .clamp(-1.0, 1.0);
+    *left_y = (held(&f.pitch_down) - held(&f.pitch_up) + moves(cfg.move_up, &cfg.more.move_up)
+        - moves(cfg.move_down, &cfg.more.move_down))
+    .clamp(-1.0, 1.0);
     *right_trigger = right_trigger.max(held(&f.throttle_up));
     *left_trigger = left_trigger.max(held(&f.throttle_down));
     if quick_navigation(cfg, keys, mb) {
@@ -3050,7 +3127,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     let rs_mouse_held = direct_active
         && captured
         && cfg.right_stick_mouse_vk != 0
-        && bound_vk_held(keys, mb, cfg.right_stick_mouse_vk)
+        && (bound_vk_held(keys, mb, cfg.right_stick_mouse_vk) || any_bound_vk_held(keys, mb, &cfg.more.right_stick_mouse))
         && !key_held(keys, 0x0D) // don't collide with Alt+Enter
         && !key_held(keys, 0x09); // don't collide with Alt+Tab
     // Puzzle drag (`left_stick_drag` / `right_stick_drag`): while held the
@@ -3109,8 +3186,9 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
     // mouse buttons; the hard LMB/RMB claims only stand while that trigger
     // is not itself bound to a mouse button, so rebinding a trigger frees
     // the mouse button it used to own.
-    let bound_trigger = |vk: u8, hard_bit: u32| -> f32 {
-        if bound_vk_held(keys, mb, vk) {
+    // Its further keys are beside the first and free nothing.
+    let bound_trigger = |vk: u8, more: &[u8], hard_bit: u32| -> f32 {
+        if bound_vk_held(keys, mb, vk) || any_bound_vk_held(keys, mb, more) {
             1.0
         } else if !is_mouse_vk(vk) && mb & hard_bit != 0 {
             1.0
@@ -3118,12 +3196,13 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
             0.0
         }
     };
-    let mut left_trigger = bound_trigger(cfg.left_trigger_vk, MB_RIGHT);
+    let mut left_trigger = bound_trigger(cfg.left_trigger_vk, &cfg.more.left_trigger, MB_RIGHT);
     // The left button fires in the air when it is bound to that, instead of the throttle.
     let fires = flying && cfg.flight.claims(0x01);
-    let mut right_trigger = bound_trigger(cfg.right_trigger_vk, if fires { 0 } else { MB_LEFT });
-    let mut left_y = on(cfg.move_up) - on(cfg.move_down);
-    let mut left_x = on(cfg.move_right) - on(cfg.move_left);
+    let mut right_trigger = bound_trigger(cfg.right_trigger_vk, &cfg.more.right_trigger, if fires { 0 } else { MB_LEFT });
+    let moves = |vk: u8, more: &[u8]| on(vk).max(if any_bound_vk_held(keys, mb, more) { 1.0 } else { 0.0 });
+    let mut left_y = moves(cfg.move_up, &cfg.more.move_up) - moves(cfg.move_down, &cfg.more.move_down);
+    let mut left_x = moves(cfg.move_right, &cfg.more.move_right) - moves(cfg.move_left, &cfg.more.move_left);
     if driving {
         apply_driving_overrides(
             &cfg,
@@ -3404,6 +3483,46 @@ mod tests {
             }
         }
         assert_ne!(build_bindings(&preset_map(Profile::Classic)), build_bindings(&HashMap::new()));
+    }
+
+    /// Every control takes more than one key; the first alone decides as before.
+    #[test]
+    fn a_control_takes_a_second_key() {
+        let one = build_bindings(&HashMap::new());
+        assert_eq!(one.more, MoreKeys::default());
+        let b = build_bindings(&parse_ini_text(
+            "move_up = W, UP\naim_key = Z, MOUSE4\nhandbrake = SPACE, B\nsprint = SHIFT, E\nright_stick_mouse = ALT, T\nmove_left = none\n",
+        ));
+        assert_eq!((b.move_up, b.more.move_up.as_slice()), (b'W', &[0x26][..]));
+        assert_eq!((b.left_trigger_vk, b.more.left_trigger.as_slice()), (b'Z', &[0x05][..]));
+        assert_eq!((b.right_stick_mouse_vk, b.more.right_stick_mouse.as_slice()), (0x12, &[b'T'][..]));
+        assert_eq!((b.move_left, b.more.move_left.len()), (0, 0));
+        // On foot both keys of A press it; at the wheel both handbrake keys do.
+        for vk in [0x10, b'E'] {
+            assert_eq!(eval_buttons(&b, &[ks(vk)], 0, false, false, false) & A, A, "{vk:#x}");
+        }
+        for vk in [0x20, b'B'] {
+            assert_eq!(eval_buttons(&b, &[ks(vk)], 0, true, false, false), A, "{vk:#x} at the wheel");
+        }
+        // Mouse4 aims now and is not LB as well.
+        assert_eq!(eval_buttons(&b, &[], MB_X1, false, false, false), 0);
+        // Gas by either key.
+        for vk in [b'W', 0x26] {
+            let (mut buttons, mut lt, mut rt, mut ly) = (0, 0.0, 0.0, 0.0);
+            apply_driving_overrides(&b, &[ks(vk)], 0, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
+            assert_eq!((lt, rt), (0.0, 1.0), "{vk:#x}");
+        }
+        let keys = bound_keys_of(&b);
+        let of = |c| keys.iter().find(|(k, _)| *k == c).map(|(_, v)| v.clone()).unwrap();
+        assert_eq!(of(larp_core::pad::PadControl::LeftStickUp), [b'W', 0x26]);
+        assert_eq!(of(larp_core::pad::PadControl::LeftTrigger), [0x02, b'Z', 0x05]);
+    }
+
+    #[test]
+    fn a_key_is_added_behind_those_a_control_has() {
+        assert_eq!(with_key("none", "G"), "G");
+        assert_eq!(with_key("Shift", "Mouse4"), "Shift, Mouse4");
+        assert_eq!(with_key("Shift, Mouse4", "mouse4"), "Shift, Mouse4", "not twice");
     }
 
     #[test]
@@ -3691,6 +3810,7 @@ mod tests {
             left_drag_vks: Vec::new(),
             right_drag_vks: Vec::new(),
             flight: FlightBinds::default(),
+            more: MoreKeys::default(),
         }
     }
 

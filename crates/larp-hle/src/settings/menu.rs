@@ -100,6 +100,8 @@ struct Rebind {
     control_idx: usize,
     /// Wait for the Enter/A press that started rebinding to be released first.
     wait_release: bool,
+    /// The key goes beside those the control has (Insert was pressed) instead of replacing them.
+    add: bool,
 }
 
 #[derive(Default)]
@@ -341,6 +343,15 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
                     .find(|&vk| vk != 0x79 && !is_modifier(vk))
             })
             .or_else(|| raw_vks.iter().copied().find(|&vk| vk != 0x79));
+        if key_vk == Some(0x2D) && !rb.add {
+            rb.add = true;
+            rb.wait_release = true;
+            s.menu.rebind = Some(rb);
+            s.menu.held = held;
+            s.menu.note = Some("Press the key to add beside the ones it has (Esc cancels).".to_owned());
+            show(s);
+            return true;
+        }
         if let Some(vk) = key_vk {
             s.menu.rebind = None;
             mouse::set_capturing_rebind(false);
@@ -363,7 +374,8 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
                     }
                 }
             } else {
-                match mouse::rebind_control(meta.key, vk) {
+                let bound = if rb.add { mouse::add_control_key(meta.key, vk) } else { mouse::rebind_control(meta.key, vk) };
+                match bound {
                     Ok((name, path)) => {
                         println!(
                             "controls       rebound {} -> {} (written to {})",
@@ -769,9 +781,10 @@ fn act_on_controls(s: &mut State, act: u32) {
                 s.menu.rebind = Some(Rebind {
                     control_idx,
                     wait_release: true,
+                    add: false,
                 });
                 s.menu.note = Some(
-                    "Press any keyboard key or Mouse3/4/5 (Esc cancels, Del clears).".to_owned(),
+                    "Press any keyboard key or Mouse3/4/5 (Esc cancels, Del clears, Insert adds a key).".to_owned(),
                 );
             }
             _ => {
@@ -1097,7 +1110,7 @@ fn show_controls(s: &State) {
     }
 
     let effect_text = if s.menu.rebind.is_some() {
-        "Press any keyboard key or Mouse3/4/5 to bind. Esc cancels; Delete clears the binding.".to_owned()
+        "Press any keyboard key or Mouse3/4/5 to bind. Esc cancels; Delete clears the binding; Insert adds one more key.".to_owned()
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         format!(
             "Default: {}. Applies immediately and updates controls.ini (keycap prompts update on restart).",
