@@ -448,6 +448,9 @@ pub(crate) struct TablePlan {
     /// view's bytes may be named by their place.
     pub(crate) slot_bits: Vec<u64>,
     pub(crate) every_slot: bool,
+    /// The entries whose reads need the view's end ([`ended_entries`]), as bits like `slot_bits`:
+    /// named by a view of their own, never by their bytes' place. Empty with `LARP_RT_PAINT_END=0`.
+    pub(crate) ended_bits: Vec<u64>,
     /// The words the shader may read of the list as a constant buffer
     /// (`larp_shader::emit::HostShader::flat_tables`), which the list then
     /// has whatever the title's table names; 0 where it reads none so.
@@ -460,6 +463,37 @@ pub(crate) struct TablePlan {
     /// computed ones. Diagnostics builds.
     #[cfg(feature = "diagnostics")]
     pub(crate) constant_reads: Vec<(u32, u32, u32)>,
+}
+
+/// The entries of table `slot` whose reads run past the view's end and count on the zeros the
+/// console gives there, for a program that uses `used` through its tables. They need a view of
+/// their own: bytes named by their place in the heap view have no end
+/// (`larp_shader::emit::BYTES_IN_HEAP`), so such a read gets whatever the frame's memory holds
+/// behind the view.
+///
+/// They are the paint records of batched props, trunks and trees (64 bytes each) in the programs that
+/// look up what a ray hit (`<material>:CS_RaytracingResolve_*` above all). An instance reads
+/// `records[list[n]]`, `n` being its number in the batch. For a batch that has no records of its own
+/// the title binds a single one and a list that counts 0, 1, 2, ...: all instances but the first read
+/// past its end, and zero is the palette's first row. By place they got a random row whenever another
+/// pass had left numbers there: a container seen in a reflection flipped from blue to rust for a frame.
+///
+/// The records' register differs from material to material, so the programs are told by the two lists
+/// of the scene's records that only they read (68 and 116 bytes a record). Every list of 64 byte
+/// records of theirs gets a view: the paint's, and the top levels' instances.
+///
+/// (After ZakME's bc2a7e1, GPL-3.0-or-later.)
+fn ended_entries(used: &[larp_shader::UsedResource], slot: u8) -> impl Iterator<Item = u32> + '_ {
+    let list = |u: &larp_shader::UsedResource, stride: u32| u.kind == larp_shader::ResourceType::Srv && u.stride == stride;
+    let looks_up_hits = [68, 116].iter().all(|&stride| used.iter().any(|u| list(u, stride)));
+    used.iter().filter(move |u| looks_up_hits && u.slot == slot && list(u, 64)).map(|u| u.table_offset_dwords / 8)
+}
+
+/// `LARP_RT_PAINT_END` (on; `0`: those records are named by their place too).
+fn paint_ends() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| larp_core::switch::on_by_default("LARP_RT_PAINT_END"));
+    *ON
 }
 
 impl Plan {
@@ -531,6 +565,17 @@ impl Plan {
                         bits
                     },
                     every_slot: host.slot_views.contains(&(slot, larp_shader::emit::EVERY_ENTRY)),
+                    ended_bits: {
+                        let mut bits = Vec::new();
+                        for k in ended_entries(&table_used, slot).filter(|_| paint_ends()) {
+                            let at = k as usize / 64;
+                            if bits.len() <= at {
+                                bits.resize(at + 1, 0u64);
+                            }
+                            bits[at] |= 1 << (k % 64);
+                        }
+                        bits
+                    },
                     flat: host.flat_tables.iter().find(|t| t.0 == slot).map_or(0, |t| t.1),
                     promoted: host.promo_cbvs.iter().filter(|c| c.slot == slot).copied().collect(),
                     #[cfg(feature = "diagnostics")]
@@ -1883,6 +1928,39 @@ fn root_signature(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hit_lookups_give_their_64_byte_records_an_end() {
+        use larp_shader::ResourceType::{Srv, Uav};
+        let list = |kind, slot, entry: u32, stride| larp_shader::UsedResource {
+            kind,
+            root: larp_shader::RootType::Table,
+            table_offset_dwords: entry * 8,
+            lower_bound: 200 + entry,
+            stride,
+            dwords: 8,
+            user_data: 0,
+            slot,
+        };
+        let entries = |used: &[larp_shader::UsedResource], slot| ended_entries(used, slot).collect::<Vec<_>>();
+        // A resolve: the hit's records, the paint (entry 7), the top level's instances (30), a written
+        // buffer and a list of numbers.
+        let resolve = [
+            list(Srv, 1, 7, 64),
+            list(Srv, 1, 13, 4),
+            list(Srv, 1, 28, 116),
+            list(Srv, 1, 29, 68),
+            list(Srv, 1, 30, 64),
+            list(Uav, 1, 31, 64),
+            list(Srv, 0, 5, 64),
+        ];
+        assert_eq!(entries(&resolve, 1), [7, 30]);
+        assert_eq!(entries(&resolve, 0), [5]);
+        assert_eq!(entries(&resolve, 2), []);
+        // A draw reads the same paint records, but looks no hit up.
+        let draw = [list(Srv, 1, 7, 64), list(Srv, 1, 13, 4), list(Srv, 1, 29, 68)];
+        assert_eq!(entries(&draw, 1), []);
+    }
 
     #[test]
     fn root_flags_deny_unused_stages() {

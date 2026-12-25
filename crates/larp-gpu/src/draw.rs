@@ -6992,10 +6992,13 @@ impl State {
                 v.clear();
                 v
             });
-            let takes_slots = table_plan.every_slot || table_plan.slot_bits.iter().any(|&w| w != 0);
+            // (And those whose reads count on the view's end, `ended_bits`.)
+            let ended = !table_plan.ended_bits.is_empty();
+            let takes_slots = table_plan.every_slot || ended || table_plan.slot_bits.iter().any(|&w| w != 0);
             if takes_slots && !built.bytes.is_empty() {
                 for &k in &built.bytes {
-                    let slot = table_plan.slot_bits.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0);
+                    let has = |bits: &[u64]| bits.get(k as usize / 64).is_some_and(|w| w & 1 << (k % 64) != 0);
+                    let slot = has(&table_plan.slot_bits) || ended && has(&table_plan.ended_bits);
                     if (table_plan.every_slot || slot) && reads.has(u32::from(k)) {
                         if let Some(kind) = built
                             .at
@@ -7068,6 +7071,12 @@ impl State {
                 }
                 for &(k, kind) in &viewed {
                     let Some(word) = self.view_entry(list, host, heap_key, table + u64::from(k) * 32, kind) else {
+                        // (One that only wants its end, `ended_bits`, keeps its bytes' place.)
+                        if !table_plan.every_slot
+                            && table_plan.slot_bits.get(k as usize / 64).is_none_or(|w| w & 1 << (k % 64) == 0)
+                        {
+                            continue;
+                        }
                         SCRATCH_VIEWED.with(|v| *v.borrow_mut() = viewed);
                         return None;
                     };
