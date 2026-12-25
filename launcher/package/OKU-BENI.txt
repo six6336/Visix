@@ -13,6 +13,19 @@ Kurulum
    - NVIDIA dosyaları: "İndir"e bas (yaklaşık 118 MB, NVIDIA'nın kendi sayfasından).
 4. OYNA'ya bas.
 
+VisixNative (deneysel, isteğe bağlı)
+  Pakette iki ayrı program var. OYNA, Visix'i açar. Yanındaki düğme VisixNative'i açar: oyunu
+  konsol komutlarını çevirmeden, kendi PC çizicisiyle çalıştırır. Denendiği bilgisayarda daha hızlıydı.
+  - İlk seferde "render.pack hazırla"ya bas. Dosya senin oyunundan, senin bilgisayarında üretilir;
+    ardından ekran kartı için derleme yapılır. En az 12 GB boş yer ister ve uzun sürebilir.
+    "Durdur" ile kesebilirsin, sonra kaldığı yerden devam eder. Bitince düğme "Başlat" olur.
+  - Ayarları, kayıtları ve önbelleği ayrıdır (VisixNative klasörü). Hazırlık bitince Visix
+    kayıtlarını kopyalamayı sorar; sonrasında ikisi birbirini etkilemez.
+  - Ayar menüsü oyunda F1 ile açılır. Launcher'daki ayarlar yalnız Visix içindir.
+  - İkisi aynı anda açılamaz.
+  - BIOS'ta Resizable BAR açık olmalı. 6 GB ekran kartında ve AMD/Intel kartlarda denenmedi.
+  - render.pack oyun içeriğidir. Kimseyle paylaşma, kimseden alma.
+
 Başka bir sürümün kaydıyla devam etmek
   Öbür sürümün data klasörünü (ya da içindeki 7952987A klasörünü veya bunun zip'ini) launcher
   penceresine sürükle. "Yükle..." düğmesi bilinen yerlere kendisi de bakar. Öbür sürümdeki kayıtlar
@@ -20,7 +33,8 @@ Başka bir sürümün kaydıyla devam etmek
   Kayıtların klasörü pencerede yazar; "Aç" onu açar.
 
 İlk açılış uzun sürer. Gölgelendiriciler senin bilgisayarında hazırlanır; bu sırada
-bilgisayar yavaşlayabilir. Kapatma. Sonraki açılışlar kısalır. Diskte en az 20 GB boş yer bırak.
+bilgisayar yavaşlayabilir. Kapatma. Sonraki açılışlar kısalır. Diskte en az 20 GB boş yer bırak
+(VisixNative de hazırlanacaksa 32 GB).
 
 Ayarlar
   Launcher'daki "Ayrıntılı ayarlar" oyundaki F10 menüsünün aynısıdır. Ne yaptığını bilmediğin
@@ -97,10 +111,10 @@ Yavaşsa sırayla dene
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatma. Zip'in SHA256 değerini paketi gönderen kişiden iste ve karşılaştır:
-    PowerShell'de:  Get-FileHash .\Visix-1.7.zip
+    PowerShell'de:  Get-FileHash .\Visix-2.0.zip
 
 Sorun olursa
-  Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki larp-logs-....zip dosyasını
+  Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki ...-logs-....zip dosyasını
   sana Visix'i gönderen kişiye yolla. Windows kullanıcı adın içinden silinir.
 
 "Çökme önlemi"ni geri almak
@@ -117,5 +131,6 @@ Ne kadar denendi
 Lisans
   Visix özgür yazılımdır (GPL-3.0-or-later), garantisi yoktur. LarpCeption, larp, Vodka,
   larp-more-better ve başka projelerin kodundan türetilmiş, değiştirilmiş bir sürümdür.
-  Kaynak kodun tamamı: kaynak\visix-kaynak.zip. Emeği geçenler: CREDITS.md. Lisanslar: lisanslar\
+  VisixNative, Darner ve Hustler by CoinTosser kodundan türetilmiştir (VisixNative\NOTICE.md).
+  Kaynak kodun tamamı: kaynak\visix-kaynak.zip ve kaynak\visixnative-kaynak.zip. Emeği geçenler: CREDITS.md. Lisanslar: lisanslar\
   Oyunun yapımcısıyla, Microsoft, NVIDIA ya da AMD ile bir bağı yoktur.

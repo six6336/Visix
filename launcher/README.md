@@ -17,3 +17,8 @@ NVIDIA's DLLs are not in the package: their licence does not go with the GPL. Th
 own releases and checks each against a SHA-256 in `Launcher.cs`. MFG Unlocker is another project's file and not in the
 package either; the launcher takes it from its author's release, only when the player asks. AMD's FidelityFX DLLs are
 in the package, with their licence.
+
+VisixNative is a second program with a repository of its own; `package.ps1 -NativeSource <its source> -NativeProgram
+<its darner.exe>` puts it in the folder `VisixNative` beside `bin`. The launcher shows its button only where that
+folder is. The button first has `darner.exe native-ready <the game>` make `render.pack` and the pipelines, whose
+lines it shows as progress, and then starts the game. `render.pack` is made from the player's game and is never packed.
