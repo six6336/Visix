@@ -272,7 +272,7 @@ fn part_heap(bytes: u64, alignment: u64, n: usize) -> Option<ID3D12Heap> {
     }
     let heap = heap?;
     crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
-    crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Critical);
+    crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Last);
     crate::host::name(&heap, || format!("the alias pool, part {n}"));
     Some(heap)
 }
@@ -1275,7 +1275,7 @@ fn lay_out(members: &BTreeMap<usize, Member>, range: (usize, usize), placement: 
             return Err(Why::NoHeap);
         };
         crate::hostmem::heap(crate::hostmem::Pool::AliasPool, &heap);
-        crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Critical);
+        crate::residency::set_heap(&host.device, &heap, crate::residency::Priority::Last);
         crate::host::name(&heap, || format!("the alias pool {:#x}+{:#x}, heap {n}", range.0, range.1 - range.0));
         held += desc.SizeInBytes;
         heaps.push(heap);
