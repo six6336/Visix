@@ -13,6 +13,20 @@ Setup
    - NVIDIA files: press "Download" (about 118 MB, from NVIDIA's own page).
 4. Press PLAY.
 
+VisixNative (experimental, optional)
+  The package has two separate programs. PLAY starts Visix. The button beside it starts VisixNative,
+  which runs the game with a PC renderer of its own instead of translating the console's commands.
+  It was faster on the computer it was tested on.
+  - The first time, press "Prepare render.pack". The file is made on your computer from your own game;
+    then it is compiled for your graphics card. It wants at least 12 GB free and can take long.
+    "Stop" breaks it off; it goes on from there later. When it is done the button says "Start".
+  - Its settings, saves and cache are separate (the VisixNative folder). When it is ready it asks
+    whether to copy your Visix saves; after that neither touches the other's.
+  - Its settings menu opens with F1 in the game. The settings in the launcher are for Visix only.
+  - The two cannot run at the same time.
+  - Resizable BAR has to be on in the BIOS. Not tested on 6 GB cards, nor on AMD or Intel.
+  - render.pack is game content. Do not share it, and do not take one from anybody.
+
 Going on with the saves of another build
   Drop the other build's data folder (or the 7952987A folder in it, or a zip of that) onto the
   launcher's window. "Load..." also looks in the usual places by itself. The other build keeps its
@@ -20,7 +34,8 @@ Going on with the saves of another build
   The window shows the folder of your saves; "Open" opens it.
 
 The first start takes long. Shaders are prepared on your computer, which may be slow meanwhile.
-Do not close it. Later starts are shorter. Keep at least 20 GB free on the disk.
+Do not close it. Later starts are shorter. Keep at least 20 GB free on the disk
+(32 GB if VisixNative is to be prepared too).
 
 Settings
   "Detailed settings" in the launcher is the same as the F10 menu in the game. Leave what you do
@@ -99,10 +114,10 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person who sent you the package for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-1.7.zip
+    In PowerShell:  Get-FileHash .\Visix-2.0.zip
 
 If something goes wrong
-  Press "Make a problem report" in the launcher and send the larp-logs-....zip file in the logs
+  Press "Make a problem report" in the launcher and send the ...-logs-....zip file in the logs
   folder to the person who gave you Visix. Your Windows user name is removed from it.
 
 Undoing "Crash guard"
@@ -119,5 +134,6 @@ How much was tested
 Licence
   Visix is free software (GPL-3.0-or-later) and comes without warranty. It is a modified version
   derived from the code of LarpCeption, larp, Vodka, larp-more-better and other projects.
-  Full source code: kaynak\visix-kaynak.zip. Credits: CREDITS.md. Licences: lisanslar\
+  VisixNative is derived from the code of Darner and of Hustler by CoinTosser (VisixNative\NOTICE.md).
+  Full source code: kaynak\visix-kaynak.zip and kaynak\visixnative-kaynak.zip. Credits: CREDITS.md. Licences: lisanslar\
   It has no connection with the maker of the game, Microsoft, NVIDIA or AMD.

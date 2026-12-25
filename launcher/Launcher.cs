@@ -833,12 +833,16 @@ namespace Visix
 
         /// Puts them in place. What was there is moved to a folder of its own first, whose
         /// path is returned (null: there was nothing). Whatever fails, the old saves stay.
-        public static string Install(Found f)
+        public static string Install(Found f) { return Install(f, Paths.Data); }
+
+        /// The same into another program's data folder.
+        public static string Install(Found f, string data)
         {
+            string Folder = Path.Combine(data, Paths.TitleId), Backups = Path.Combine(data, "save-backups");
             string stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
             // The name short: the paths under it must stay below 260 signs, as those of the title's folder do.
-            string temp = Path.Combine(Paths.Data, "~new"), backup = Path.Combine(Backups, stamp);
-            for (int i = 2; Directory.Exists(temp); i++) temp = Path.Combine(Paths.Data, "~new" + i);
+            string temp = Path.Combine(data, "~new"), backup = Path.Combine(Backups, stamp);
+            for (int i = 2; Directory.Exists(temp); i++) temp = Path.Combine(data, "~new" + i);
             for (int i = 2; Directory.Exists(backup); i++) backup = Path.Combine(Backups, stamp + "-" + i);
             var moved = new List<string>();
             var placed = new List<string>();
@@ -1365,6 +1369,105 @@ namespace Visix
         }
     }
 
+    /// VisixNative, the package's second program: it turns the game into a Windows program with a PC
+    /// renderer of its own. It has its own settings, saves and shader cache, all in its folder; only the
+    /// game's folder (read), NVIDIA's and AMD's files are shared. What it draws with, native\render.pack,
+    /// is made here from the player's own copy of the game and is never in the package.
+    static class Native
+    {
+        public static string Root { get { return Path.Combine(Paths.Root, "VisixNative"); } }
+        public static string Program { get { return Path.Combine(Root, "darner.exe"); } }
+        public static string Game { get { return Path.Combine(Root, "native", "darner.exe"); } }
+        public static string Pack { get { return Path.Combine(Root, "native", "render.pack"); } }
+        public static string Data { get { return Path.Combine(Root, "data"); } }
+        public static string Cache { get { return Path.Combine(Root, "cache-next"); } }
+        public static string Logs { get { return Path.Combine(Root, "logs"); } }
+        public static string Folder { get { return Path.Combine(Data, Paths.TitleId); } }
+        public static string MenuIni { get { return Path.Combine(Folder, "menu_style.ini"); } }
+        /// The pack, room to make it in, and the pipelines the driver compiles.
+        public const int NeedGb = 12;
+
+        public static bool Installed { get { return File.Exists(Program); } }
+        /// Everything was made once. (A new driver or card is seen to by the program itself, in a window of its own.)
+        public static bool Ready { get { return File.Exists(Pack) && File.Exists(Path.Combine(Root, "native", "prepared.txt")); } }
+
+        /// Whether its game is open. The same file also compiles behind a closed game, without a window.
+        public static bool Running()
+        {
+            foreach (Process p in Process.GetProcessesByName("darner"))
+                try { if (string.Equals(p.MainModule.FileName, Game, StringComparison.OrdinalIgnoreCase) && p.MainWindowHandle != IntPtr.Zero) return true; }
+                catch (Exception) { }
+            return false;
+        }
+
+        public static void Env(ProcessStartInfo p, string gameDir)
+        {
+            p.EnvironmentVariables["DARNER_HOME"] = Root;
+            p.EnvironmentVariables["DARNER_DATA_DIR"] = Data;
+            p.EnvironmentVariables["DARNER_CACHE_DIR"] = Cache;
+            p.EnvironmentVariables["DARNER_GAME_DIR"] = gameDir;
+            p.EnvironmentVariables["DARNER_UPDATE_CHECK"] = "0";
+            // Where it cannot run, it says so here; the classic way would translate every shader a second time.
+            p.EnvironmentVariables["DARNER_ENGINE"] = "native";
+            p.EnvironmentVariables["DARNER_NATIVE_ONLY"] = "1";
+            foreach (string[] v in new[] { new[] { "DARNER_DLSS_PATH", "dlss" }, new[] { "DARNER_STREAMLINE_DIR", "streamline" }, new[] { "DARNER_FSR_PATH", "fsr" } })
+                if (Directory.Exists(Path.Combine(Paths.Bin, v[1]))) p.EnvironmentVariables[v[0]] = Path.Combine(Paths.Bin, v[1]);
+        }
+
+        /// Makes everything before a first start, and says how far it is line by line.
+        public static ProcessStartInfo Prepare(string gameDir)
+        {
+            var p = new ProcessStartInfo(Program, "native-ready \"" + Path.Combine(gameDir, Paths.GameExe) + "\"");
+            p.UseShellExecute = false; p.CreateNoWindow = true; p.WorkingDirectory = Root;
+            p.RedirectStandardOutput = true; p.StandardOutputEncoding = Encoding.UTF8;
+            Env(p, gameDir);
+            return p;
+        }
+
+        public static ProcessStartInfo Command(string gameDir, string log)
+        {
+            var p = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"));
+            p.Arguments = "/d /v:off /s /c \"\"%VISIX_ENGINE%\" run \"%VISIX_GAME%\" --execute > \"%VISIX_LOG%\" 2>&1\"";
+            p.UseShellExecute = false; p.CreateNoWindow = true; p.WorkingDirectory = Root;
+            Env(p, gameDir);
+            p.EnvironmentVariables["VISIX_ENGINE"] = Program;
+            p.EnvironmentVariables["VISIX_GAME"] = Path.Combine(gameDir, Paths.GameExe);
+            p.EnvironmentVariables["VISIX_LOG"] = log;
+            return p;
+        }
+
+        /// "step 1 1 native.step.programs 40 200": which work, and how much of it in percent. Null: another line.
+        public static string Step(string line, out int percent)
+        {
+            percent = 0;
+            string[] w = line.Split(' ');
+            long done, all;
+            if (w.Length < 6 || w[0] != "step" || !long.TryParse(w[4], out done) || !long.TryParse(w[5], out all)) return null;
+            if (all > 0) percent = (int)Math.Max(0, Math.Min(100, done * 100 / all));
+            return w[3] == "native.step.programs" ? "native.pack" : "native.pipes";
+        }
+
+        /// A first start has the language, the console and the controls chosen in this window.
+        public static void First(string language)
+        {
+            if (File.Exists(MenuIni)) return;
+            Ini.Set(MenuIni, null, "language", language);
+            foreach (string k in new[] { "console", "controls", "prompts" })
+            {
+                string v = Ini.Get(Paths.MenuIni, k);
+                if (!string.IsNullOrEmpty(v)) Ini.Set(MenuIni, null, k, v);
+            }
+        }
+
+        public static DateTime Last(string logs)
+        {
+            DateTime last = DateTime.MinValue;
+            try { foreach (string f in Directory.GetFiles(logs, "*.log")) { DateTime t = File.GetLastWriteTime(f); if (t > last) last = t; } }
+            catch (Exception) { }
+            return last;
+        }
+    }
+
     class Choice
     {
         /// Short: without whose default it is, where that has no room.
@@ -1459,12 +1562,15 @@ namespace Visix
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
             quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox(), preset = new ComboBox();
         readonly Dictionary<string, Option> options = OptionTab.ByKey();
-        readonly Button play = new Button(), unlocker = new Button(), xemfg = new Button(), details = new Button();
+        readonly Button play = new Button(), native = new Button(), unlocker = new Button(), xemfg = new Button(), details = new Button();
         readonly Label framesName;
         readonly Label status = new Label();
         readonly ProgressBar bar = new ProgressBar();
         string gameDir = "";
         bool busy, running, wasOpen;
+        /// The work that makes VisixNative's files, while it runs.
+        Process making;
+        bool stopped;
 
         int S(float v) { return (int)(v * s); }
 
@@ -1544,7 +1650,7 @@ namespace Visix
             Controls.Add(xemfg);
 
             Theme.Flat(play, true); play.Font = Theme.Play; play.Text = Say.S("play");
-            play.SetBounds(S(20), S(494), S(640), S(50));
+            play.SetBounds(S(20), S(494), S(Native.Installed ? 412 : 640), S(50));
             play.Click += delegate { Play(); };
             play.Paint += delegate(object o, PaintEventArgs e) {
                 if (play.Enabled) return;
@@ -1552,6 +1658,12 @@ namespace Visix
                 TextRenderer.DrawText(e.Graphics, play.Text, play.Font, play.ClientRectangle, Theme.Wait, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             };
             Controls.Add(play);
+            Theme.Flat(native, false); native.Font = Theme.Bold;
+            native.SetBounds(S(440), S(494), S(220), S(50));
+            native.Visible = Native.Installed;
+            native.Click += delegate { NativeButton(); };
+            tips.SetToolTip(native, Say.S("native.tip"));
+            Controls.Add(native);
             bar.SetBounds(S(20), S(550), S(640), S(6)); bar.Visible = false; Controls.Add(bar);
             status.ForeColor = Theme.Dim; status.SetBounds(S(20), S(560), S(640), S(40)); Controls.Add(status);
 
@@ -1573,7 +1685,7 @@ namespace Visix
             var timer = new System.Windows.Forms.Timer { Interval = 2000 };
             timer.Tick += delegate {
                 if (busy || running) return;
-                bool open = Engine.Running();
+                bool open = Engine.Running() || Native.Running();
                 // A game this window did not start has ended: its F10 changes are read too.
                 if (wasOpen && !open) { LoadChoices(); Refresh3(); } else SetPlay();
                 wasOpen = open;
@@ -1582,7 +1694,8 @@ namespace Visix
             Disposed += delegate { timer.Dispose(); };
             FormClosing += delegate(object o, FormClosingEventArgs e) {
                 if (!busy) return;
-                e.Cancel = MessageBox.Show(this, Say.S("closing"), "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes;
+                e.Cancel = MessageBox.Show(this, Say.S(making != null ? "native.closing" : "closing"), "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes;
+                if (!e.Cancel) StopMaking();
             };
         }
 
@@ -1935,12 +2048,118 @@ namespace Visix
 
         void SetPlay()
         {
-            bool open = Engine.Running();
+            bool own = Native.Installed && Native.Running(), open = own || Engine.Running();
             unlocker.Enabled = xemfg.Enabled = details.Enabled = language.Enabled = save.Second.Enabled = !busy && !running && !open;
             foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.Enabled = !running && !open;
             play.Enabled = !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
             play.BackColor = play.Enabled ? Theme.Accent : Theme.Card;
             play.Text = running || open ? Say.S("open") : Say.S("play");
+            bool files = pc.RtxSeries == 0 || Nvidia.Missing().Count == 0;
+            native.Enabled = making != null || !busy && !running && !open && gameDir != "" && pc.Avx2 && files;
+            native.Text = "VisixNative (" + Say.S("native.trial") + ")\n" + Say.S(making != null ? "native.stop" : Native.Ready ? "native.play" : "native.make");
+            native.BackColor = native.Enabled ? Color.FromArgb(18, 106, 122) : Theme.Card;
+        }
+
+        void NativeButton()
+        {
+            if (making != null) { StopMaking(); return; }
+            if (busy || running || Engine.Running() || Native.Running()) { SetPlay(); return; }
+            if (!Machine.VcRuntime()) { AskRuntime(); return; }
+            if (Native.Ready) NativePlay(); else NativeMake();
+        }
+
+        /// Whoever ends that process ends its compiling too; what is made so far stays and the next time goes on there.
+        void StopMaking()
+        {
+            Process p = making;
+            if (p == null) return;
+            stopped = true;
+            try { p.Kill(); } catch (Exception) { }
+        }
+
+        void NativeMake()
+        {
+            long free = FreeGb();
+            if (free >= 0 && free < Native.NeedGb)
+            {
+                MessageBox.Show(this, Say.S("native.disk", Native.NeedGb, free), "VisixNative", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (MessageBox.Show(this, Say.S("native.ask", Native.NeedGb), "VisixNative", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            stopped = false;
+            string why = null, language = Say.Code;
+            int code = -1;
+            Work(true, delegate {
+                Directory.CreateDirectory(Native.Logs);
+                Native.First(language);
+                using (var log = new StreamWriter(Path.Combine(Native.Logs, "hazirlik-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log"), false, new UTF8Encoding(false)))
+                using (Process p = Process.Start(Native.Prepare(gameDir)))
+                {
+                    log.AutoFlush = true;
+                    making = p;
+                    Ui(SetPlay);
+                    string last = null;
+                    for (string line; (line = p.StandardOutput.ReadLine()) != null; )
+                    {
+                        int pct;
+                        string step = Native.Step(line, out pct);
+                        if (line.StartsWith("failed: ")) why = line.Substring(8);
+                        if (step == null) { log.WriteLine(line); continue; }
+                        string now = step + pct;
+                        if (now == last) continue;
+                        last = now;
+                        log.WriteLine(line);
+                        Ui(delegate { if (busy) { bar.Value = pct; status.Text = Say.S(step, pct); } });
+                    }
+                    p.WaitForExit();
+                    code = p.ExitCode;
+                }
+            }, delegate {
+                if (stopped) { status.Text = Say.S("native.stopped"); return; }
+                if (code != 0 || !Native.Ready)
+                {
+                    MessageBox.Show(this, Say.S("native.failed", why ?? "0x" + code.ToString("X8")), "VisixNative", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                status.Text = Say.S("native.done");
+                // Its saves are its own; those of Visix are copied, never shared.
+                Saves.Found ours = Saves.Ours();
+                if (ours == null || Saves.In(Path.Combine(Native.Folder, "saves")) != null) return;
+                if (MessageBox.Show(this, Say.S("native.saves", Told(ours)), "VisixNative", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                Work(false, delegate { Saves.Install(ours, Native.Data); }, delegate { status.Text = Say.S("save.done"); });
+            });
+        }
+
+        void NativePlay()
+        {
+            string log = Path.Combine(Native.Logs, "visixnative-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+            Process p;
+            try { Directory.CreateDirectory(Native.Logs); p = Process.Start(Native.Command(gameDir, log)); }
+            catch (Exception e) { MessageBox.Show(this, Say.S("start.failed") + "\n\n" + e.Message, "VisixNative", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+            running = true;
+            status.Text = Say.S("native.starting");
+            SetPlay();
+            WindowState = FormWindowState.Minimized;
+            var t = new Thread(delegate() {
+                // It ends when the game is up, and the game goes on without it.
+                p.WaitForExit();
+                int code = p.ExitCode;
+                for (int gone = 0; code == 0 && gone < 3; Thread.Sleep(1000)) gone = Native.Running() ? 0 : gone + 1;
+                Ui(delegate {
+                    running = false; status.Text = "";
+                    WindowState = FormWindowState.Normal;
+                    Refresh3();
+                    if (code != 0) Crashed(log, code);
+                });
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void AskRuntime()
+        {
+            if (MessageBox.Show(this, Say.S("vc.ask", Machine.VcUrl),
+                "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) Open(Machine.VcUrl);
         }
 
         void PickGame()
@@ -1967,7 +2186,7 @@ namespace Visix
                 Exception error = null;
                 try { job(); } catch (Exception e) { error = e; }
                 Ui(delegate {
-                    busy = false; bar.Visible = false; status.Text = "";
+                    busy = false; making = null; bar.Visible = false; status.Text = "";
                     Refresh3();
                     if (error != null) MessageBox.Show(this, error.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     else done();
@@ -2016,13 +2235,8 @@ namespace Visix
 
         void Play()
         {
-            if (Engine.Running()) { SetPlay(); return; }
-            if (!Machine.VcRuntime())
-            {
-                if (MessageBox.Show(this, Say.S("vc.ask", Machine.VcUrl),
-                    "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes) Open(Machine.VcUrl);
-                return;
-            }
+            if (Engine.Running() || Native.Running()) { SetPlay(); return; }
+            if (!Machine.VcRuntime()) { AskRuntime(); return; }
             try
             {
                 foreach (string d in new[] { Paths.Cache, Paths.Data, Paths.Logs }) Directory.CreateDirectory(d);
@@ -2076,15 +2290,18 @@ namespace Visix
             if (busy) return;
             Directory.CreateDirectory(Paths.Logs);
             int code = -1;
+            // Of the program that ran last.
+            bool own = Native.Installed && Native.Last(Native.Logs) > Native.Last(Paths.Logs);
             Work(false, delegate {
-                var p = new ProcessStartInfo(Paths.Engine, "zip-logs") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Paths.Root };
+                var p = new ProcessStartInfo(own ? Native.Program : Paths.Engine, "zip-logs") { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = own ? Native.Root : Paths.Root };
+                if (own) Native.Env(p, gameDir);
                 p.EnvironmentVariables["LARP_DATA_DIR"] = Paths.Data;
                 p.EnvironmentVariables["LARP_CACHE_DIR"] = Paths.Cache;
                 using (Process r = Process.Start(p)) { r.WaitForExit(); code = r.ExitCode; }
             }, delegate {
                 if (code != 0) { status.Text = Say.S("logs.failed", code); return; }
                 status.Text = Say.S("logs.done");
-                Open(Paths.Logs);
+                Open(own ? Native.Logs : Paths.Logs);
             });
         }
 

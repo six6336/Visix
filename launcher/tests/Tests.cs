@@ -273,6 +273,41 @@ namespace Visix
             finally { Xemfg.All = real; Xemfg.DllBase = dllBase; Xemfg.IntelBase = intelBase; }
         }
 
+        /// The second program: its folder, variables, lines and saves. `echo` stands in for darner.exe.
+        static void TestNative(string game, string echo)
+        {
+            Is(Native.Installed || Native.Ready || Native.Running(), false, "native: none in a package without it");
+            Directory.CreateDirectory(Path.Combine(Native.Root, "native")); Directory.CreateDirectory(Native.Logs);
+            File.Copy(echo, Native.Program, true);
+            Is(Native.Installed && !Native.Ready, true, "native: there, with nothing made");
+            string log = Path.Combine(Native.Logs, "x.log"), said;
+            using (Process p = Process.Start(Native.Command(game, log))) { p.WaitForExit(); Is(p.ExitCode, 7, "native: exit code"); }
+            said = File.ReadAllText(log, Encoding.UTF8);
+            Is(said.Contains("[run][" + Path.Combine(game, Paths.GameExe) + "][--execute]"), true, "native: arguments");
+            Is(said.Contains("DARNER_DATA_DIR=" + Native.Data) && said.Contains("DARNER_CACHE_DIR=" + Native.Cache) && said.Contains("DARNER_GAME_DIR=" + game)
+                && said.Contains("DARNER_NATIVE_ONLY=1") && said.Contains("DARNER_ENGINE=native"), true, "native: variables");
+            using (Process p = Process.Start(Native.Prepare(game)))
+            {
+                said = p.StandardOutput.ReadToEnd(); p.WaitForExit();
+                Is(said.Contains("[native-ready][" + Path.Combine(game, Paths.GameExe) + "]") && said.Contains("DARNER_HOME=" + Native.Root), true, "native: the making is asked for");
+            }
+            int pct;
+            Is(Native.Step("step 1 1 native.step.programs 40 200", out pct) + pct, "native.pack20", "native: a line of the pack");
+            Is(Native.Step("step 1 1 preload.step.build 7 7 12 12", out pct) + pct, "native.pipes100", "native: a line of the pipelines");
+            Is(Native.Step("step 1 1 native.step.programs 0 0", out pct) + pct, "native.pack0", "native: before the first number");
+            Is(Native.Step("native         made", out pct) == null && Native.Step("step x", out pct) == null, true, "native: other lines");
+            File.WriteAllText(Native.Pack, ""); Is(Native.Ready, false, "native: a pack alone is not all");
+            File.WriteAllText(Path.Combine(Native.Root, "native", "prepared.txt"), ""); Is(Native.Ready, true, "native: ready");
+            Ini.Set(Paths.MenuIni, null, "console", "series-s");
+            Native.First("tr"); Ini.Set(Native.MenuIni, null, "console", "series-x"); Native.First("de");
+            Is(Ini.Get(Native.MenuIni, "language") + Ini.Get(Native.MenuIni, "console") + Ini.Get(Paths.MenuIni, "console"), "trseries-xseries-s", "native: first values once, its own from then on");
+            Saves.Found ours = Saves.Ours();
+            Is(ours != null, true, "native: Visix has saves here");
+            Saves.Install(ours, Native.Data);
+            Saves.Found there = Saves.In(Path.Combine(Native.Folder, "saves"));
+            Is(there != null && there.Count == ours.Count && Saves.Ours().Count == ours.Count, true, "native: saves copied, Visix's stay");
+        }
+
         static int Main(string[] a)
         {
             string dir = Path.GetFullPath(a[0]);
@@ -365,6 +400,7 @@ namespace Visix
             TestDefaults(by);
             TestMenu();
             TestSaves(dir);
+            TestNative(game, a[1]);
             string dll = Path.Combine(Engine.MfgFolder, "MFGUnlocker.dll");
             File.WriteAllText(dll, "");
             Is(Engine.Env(game, "auto", 30).ContainsKey("LARP_MFG_UNLOCKER") && Engine.Generator(30) == "dlss", true, "the player's own DLL is used on 30");
