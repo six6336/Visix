@@ -389,6 +389,34 @@ pub(crate) const CONTROLS: &[ControlMeta] = &[
         default_text: "none",
     },
     ControlMeta {
+        key: "next_weapon",
+        aliases: &[],
+        label: "Next weapon (on foot)",
+        about: "On foot: the game's own next-weapon action, which no pad button has (build 1.0.2.1). WheelDown / WheelUp in controls.ini are the mouse wheel, which is D-pad Left / Right otherwise. Unbound by default (Darner profile: WheelDown).",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "previous_weapon",
+        aliases: &[],
+        label: "Previous weapon (on foot)",
+        about: "On foot: the game's own previous-weapon action, as Next weapon. Unbound by default (Darner profile: WheelUp).",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "quick_throw",
+        aliases: &[],
+        label: "Quick throw / detonate (on foot)",
+        about: "On foot: the game's own actions for throwing at once and for setting off what was planted (build 1.0.2.1). Unbound by default (Darner profile: G).",
+        default_text: "none",
+    },
+    ControlMeta {
+        key: "switch_shoulder",
+        aliases: &[],
+        label: "Switch shoulder (on foot)",
+        about: "On foot, aiming: the camera goes to the other shoulder (build 1.0.2.1). Unbound by default (Darner profile: X).",
+        default_text: "none",
+    },
+    ControlMeta {
         key: "flight_throttle_up",
         aliases: &[],
         label: "Aircraft: throttle up / climb",
@@ -506,6 +534,51 @@ impl FlightBinds {
     }
 }
 
+/// The keys that work the game's own actions on foot (`crate::gameactions`): `next_weapon`,
+/// `previous_weapon`, `quick_throw` and `switch_shoulder` in `controls.ini`. None by default.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct GameBinds {
+    next_weapon: Vec<u8>,
+    previous_weapon: Vec<u8>,
+    quick_throw: Vec<u8>,
+    switch_shoulder: Vec<u8>,
+}
+
+/// The mouse wheel as a key, for [`GameBinds`] alone: two codes Windows reserves.
+const WHEEL_UP: u8 = 0x0A;
+const WHEEL_DOWN: u8 = 0x0B;
+
+impl GameBinds {
+    /// Each action's keys and the game's controls it holds.
+    fn rows(&self) -> [(&[u8], &'static [u32]); 4] {
+        use crate::gameactions::control as c;
+        [
+            (&self.next_weapon, &[c::NEXT_WEAPON]),
+            (&self.previous_weapon, &[c::PREV_WEAPON]),
+            (&self.quick_throw, &[c::QUICK_THROW_AIM, c::DETONATE, c::SCOPED_DETONATE]),
+            (&self.switch_shoulder, &[c::SWITCH_SHOULDER]),
+        ]
+    }
+
+    fn any(&self) -> bool {
+        self.rows().iter().any(|(keys, _)| !keys.is_empty())
+    }
+
+    fn claims(&self, vk: u8) -> bool {
+        self.rows().iter().any(|(keys, _)| keys.contains(&vk))
+    }
+
+    /// The controls held now; `notch`: the wheel turns up (`true`) or down.
+    fn held(&self, keys: &[KeyState], mb: u32, notch: Option<bool>) -> Vec<u32> {
+        let wheel = notch.map(|up| if up { WHEEL_UP } else { WHEEL_DOWN });
+        self.rows()
+            .iter()
+            .filter(|(vks, _)| any_bound_vk_held(keys, mb, vks) || wheel.is_some_and(|w| vks.contains(&w)))
+            .flat_map(|(_, controls)| controls.iter().copied())
+            .collect()
+    }
+}
+
 const MB_LEFT: u32 = 1 << 0;
 const MB_RIGHT: u32 = 1 << 1;
 const MB_MIDDLE: u32 = 1 << 2;
@@ -548,6 +621,8 @@ struct Bindings {
     flight: FlightBinds,
     /// The second and further keys of the controls above that hold one.
     more: MoreKeys,
+    /// Keys of the game's own actions. None by default.
+    game: GameBinds,
 }
 
 /// The second and further keys of the controls whose first one has a field of its own in
@@ -590,6 +665,8 @@ fn parse_vk(name: &str) -> Option<u8> {
         "MOUSE3" | "MMB" => Some(0x04),
         "MOUSE4" | "XBUTTON1" => Some(0x05),
         "MOUSE5" | "XBUTTON2" => Some(0x06),
+        "WHEELUP" => Some(WHEEL_UP),
+        "WHEELDOWN" => Some(WHEEL_DOWN),
         "SPACE" | "SPACEBAR" => Some(0x20),
         "SHIFT" => Some(0x10),
         "LSHIFT" | "LEFT_SHIFT" | "LEFTSHIFT" => Some(0xA0),
@@ -667,6 +744,8 @@ fn vk_name(vk: u8) -> String {
         0x04 => "Mouse3".to_owned(),
         0x05 => "Mouse4".to_owned(),
         0x06 => "Mouse5".to_owned(),
+        WHEEL_UP => "WheelUp".to_owned(),
+        WHEEL_DOWN => "WheelDown".to_owned(),
         0x20 => "Space".to_owned(),
         0x10 => "Shift".to_owned(),
         0xA0 => "LShift".to_owned(),
@@ -965,6 +1044,12 @@ fn build_bindings(custom: &HashMap<String, String>) -> Bindings {
             move_right: more_keys(&["moveright", "move_right"]),
             handbrake: more_keys(&["handbrake"]),
             right_stick_mouse: more_keys(&["rightstickmouse", "right_stick_mouse"]),
+        },
+        game: GameBinds {
+            next_weapon: optional_keys(&["next_weapon"]),
+            previous_weapon: optional_keys(&["previous_weapon"]),
+            quick_throw: optional_keys(&["quick_throw"]),
+            switch_shoulder: optional_keys(&["switch_shoulder"]),
         },
     }
 }
@@ -2005,6 +2090,7 @@ fn bound_keys_of(cfg: &Bindings) -> Vec<(larp_core::pad::PadControl, Vec<u8>)> {
             || cfg.walk_vks.contains(&vk)
             || cfg.left_drag_vks.contains(&vk)
             || cfg.right_drag_vks.contains(&vk)
+            || cfg.game.claims(vk)
     };
     let then_mouse = |first: Vec<u8>, vk: u8| -> Vec<u8> {
         if mouse_claimed(vk) {
@@ -2135,6 +2221,12 @@ pub fn keyboard_driving_wanted() -> bool {
 /// `crate::vehicle` then reads where the player sits.
 pub fn flight_keys_wanted() -> bool {
     mnk_enabled() && load_config().flight.any()
+}
+
+/// Whether a key of the game's own actions is bound (`next_weapon` and the like):
+/// `crate::vehicle` then reads where the player is.
+pub fn game_actions_wanted() -> bool {
+    mnk_enabled() && load_config().game.any()
 }
 
 /// Whether the mouse's vertical look is inverted (`invert_y`).
@@ -2874,6 +2966,7 @@ fn eval_buttons(
             || cfg.more.left_trigger.contains(&vk)
             || cfg.more.right_trigger.contains(&vk)
             || cfg.more.moves(vk)
+            || cfg.game.claims(vk)
             || cfg.walk_vks.contains(&vk)
             || cfg.left_drag_vks.contains(&vk)
             || cfg.right_drag_vks.contains(&vk)
@@ -3112,7 +3205,7 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
 
     // Where the player sits, read only when a seat feature is on.
     let force_on_foot = FORCE_ON_FOOT_MODE.load(Ordering::Relaxed);
-    let seat = if !force_on_foot && (crate::vehicle::keyboard_driving() || cfg.flight.any()) {
+    let seat = if !force_on_foot && (crate::vehicle::keyboard_driving() || cfg.flight.any() || cfg.game.any()) {
         crate::vehicle::seat()
     } else {
         crate::vehicle::Seat::None
@@ -3155,9 +3248,8 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         eval_buttons(&cfg, keys, mb, driving, cinematic, direct_active)
     };
 
-    buttons |= wheel_button(WHEEL_ACCUM.swap(0, Ordering::Relaxed), quick_nav);
     // Ctrl puts the phone away in a vehicle too, where it leans otherwise.
-    let goes_back = {
+    let (goes_back, phone_up) = {
         static PHONE: Mutex<Phone> = Mutex::new(Phone {
             up: false,
             back_at: None,
@@ -3169,18 +3261,38 @@ pub(super) fn mnk_pad(keys: &[KeyState]) -> PadState {
         let held = seated && lean_back_held(&cfg, keys, mb);
         let menu = held && crate::mousehook::shop_menu_open();
         // In the pause menu and on the map the keys are those', not the phone's.
-        crate::vehicle::in_world()
-            && PHONE.lock().unwrap_or_else(|e| e.into_inner()).step(
-                super::now(),
-                calls_phone(&cfg, keys, mb, buttons, seated),
-                held,
-                menu,
-                buttons & B != 0,
-            )
+        if crate::vehicle::in_world() {
+            let mut phone = PHONE.lock().unwrap_or_else(|e| e.into_inner());
+            let calling = calls_phone(&cfg, keys, mb, buttons, seated);
+            (phone.step(super::now(), calling, held, menu, buttons & B != 0), phone.up)
+        } else {
+            (false, true)
+        }
     };
     if goes_back {
         buttons |= B;
     }
+
+    // The game's own actions on foot (`GameBinds`); on the phone, in a menu, on the map and in
+    // the weapon wheel the mouse wheel stays the D-pad's.
+    let on_foot_keys = cfg.game.any()
+        && captured
+        && seat == crate::vehicle::Seat::None
+        && !(map_open || wheel_open || quick_nav || phone_up)
+        && crate::gameactions::ready();
+    let turned = WHEEL_ACCUM.swap(0, Ordering::Relaxed);
+    let notch = {
+        static WHEEL: Mutex<crate::gameactions::Wheel> = Mutex::new(crate::gameactions::Wheel::new());
+        let mut wheel = WHEEL.lock().unwrap_or_else(|e| e.into_inner());
+        if on_foot_keys && (cfg.game.claims(WHEEL_UP) || cfg.game.claims(WHEEL_DOWN)) {
+            wheel.step(super::now(), turned)
+        } else {
+            wheel.clear();
+            buttons |= wheel_button(turned, quick_nav);
+            None
+        }
+    };
+    crate::gameactions::hold(&if on_foot_keys { cfg.game.held(keys, mb, notch) } else { Vec::new() });
 
     // Triggers: a mouse-button bind (e.g. `rt = Mouse4`) is read from the
     // mouse buttons; the hard LMB/RMB claims only stand while that trigger
@@ -3519,6 +3631,23 @@ mod tests {
     }
 
     #[test]
+    fn keys_and_the_wheel_hold_the_games_own_actions() {
+        use crate::gameactions::control as c;
+        assert!(!build_bindings(&HashMap::new()).game.any(), "none by default");
+        let g = build_bindings(&parse_ini_text(
+            "next_weapon = WHEELDOWN, N\nprevious_weapon = wheelup\nquick_throw = G\nswitch_shoulder = MOUSE4\n",
+        ))
+        .game;
+        assert!(g.claims(WHEEL_UP) && g.claims(WHEEL_DOWN) && g.claims(b'G'));
+        assert!(g.held(&[], 0, None).is_empty());
+        assert_eq!(g.held(&[], 0, Some(false)), [c::NEXT_WEAPON]);
+        assert_eq!(g.held(&[], 0, Some(true)), [c::PREV_WEAPON]);
+        assert_eq!(g.held(&[ks(b'N')], 0, None), [c::NEXT_WEAPON]);
+        assert_eq!(g.held(&[ks(b'G')], MB_X1, None), [c::QUICK_THROW_AIM, c::DETONATE, c::SCOPED_DETONATE, c::SWITCH_SHOULDER]);
+        assert_eq!(clean_binding("wheeldown, g").as_deref(), Some("WheelDown, G"));
+    }
+
+    #[test]
     fn a_key_is_added_behind_those_a_control_has() {
         assert_eq!(with_key("none", "G"), "G");
         assert_eq!(with_key("Shift", "Mouse4"), "Shift, Mouse4");
@@ -3811,6 +3940,7 @@ mod tests {
             right_drag_vks: Vec::new(),
             flight: FlightBinds::default(),
             more: MoreKeys::default(),
+            game: GameBinds::default(),
         }
     }
 
