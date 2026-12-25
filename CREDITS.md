@@ -213,3 +213,14 @@ The notes below are that contribution's own, kept as written.
 - Scripts that read a list or call an object that is not there (`crates/larp-loader/src/script_null.rs`): **LarpSandwich
   Native** 0.1.8 by MishuMocha, after Vodka 0.8.1 and Darner (GPL-3.0-or-later).
 - The job workers' look before they sleep (`apps/larp/src/joblook.rs`, off): **Hustler** by way of Darner (GPL-3.0-or-later).
+
+## Picture (25 December 2026)
+
+- Glass seen from under water (`apps/larp/src/water_glass.rs`): Coroq by way of **Victory Fidelity** b3f64ff
+  (GPL-3.0-or-later).
+- Hair and terrain quality as options (`crates/larp-game/src/settings.rs`): **Victory Fidelity** 47f6c7d, after VIctory-Hydra
+  and OverkillLabs3's list (GPL-3.0-or-later).
+- Containers' colours and the light probes' budget in reflections (`crates/larp-gpu/src/pipeline/host.rs` `ended_entries`,
+  `crates/larp-gpu/src/probes.rs`): **ZakME** bc2a7e1 (GPL-3.0-or-later).
+- Ray traced bodies whose update finds no structure (`crates/larp-gpu/src/rt.rs` `rebuilds_an_update`): **r3d**'s fork of
+  LarpSandwich, 7de117b (GPL-3.0-or-later). The check of the size its place was found for is ours.

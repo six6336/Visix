@@ -82,6 +82,10 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_RESIDENCY_PRIORITY` | `0`, `1` | `1` | What leaves the card's memory last when Windows runs short of it: the heaps of the title's targets, then those of buffers; what Windows itself ranks highest is left alone |
 | `LARP_INSTANCE_LIST` | `0`, `1` | `1` | The title's list of visible objects (47,500 places) is kept from being written past its end; what has no room is not drawn that frame |
 | `LARP_SCRIPT_NULL` | `0`, `1` | `1` | A script that reads a list, or calls an object, that is not there is answered 0 instead of ending the game |
+| `LARP_WATER_GLASS` | `0`, `1` | `1` | Windows and windshields seen with the camera under water show the scene behind them instead of black |
+| `LARP_RT_UPDATE_REBUILD` | `0`, `1` | `1` | An update of a ray traced body whose structure is gone is built in full with the layer's own scratch memory, where it was refused until the game built the body anew |
+| `LARP_RT_PAINT_END` | `0`, `1` | `1` | In the programs that look up what a ray hit, the paint records of batched objects are read through a view with an end: containers in reflections no longer take a random colour for a frame |
+| `LARP_PROBE_BUDGET` | `0` the game's own, up to `2048` | `640` | How many light probes of the ray traced light are at least traced again a frame (the game's own is 256): all in use come round in time, so a wall in a reflection no longer goes dark for a moment |
 | `LARP_JOB_LOOK` | microseconds, up to `200` | `0` | The game's job workers look so much longer for a next job before they sleep. Not measured (`LARP_AB=job_look:8` compares it, at 30, with the game's own in one run) |
 | `LARP_KEPT_RAM_FREE_MB` | `<n>` | `2048` | The PC's memory left free by the ring that parks textures dropped from the card (`LARP_KEPT_RAM_MB`): no 64 MB piece is added past it. With less than 1 GB free the ring gives its pieces back, one a second. |
 | `LARP_PARK_COPIES` | `<n>` | `384` | The most texture levels copied into that ring in one frame. |

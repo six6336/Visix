@@ -113,6 +113,7 @@ untested	decal_quality	setting.decal_quality.label	setting.decal_quality.about	g
 untested	deepsurface_quality	setting.deepsurface_quality.label	setting.deepsurface_quality.about	game	reset		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	fur_display_quality	setting.fur_display_quality.label	setting.fur_display_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	hair_gpu_memory_budget	setting.hair_gpu_memory_budget.label	setting.hair_gpu_memory_budget.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
+untested	hair_quality	setting.hair_quality.label	setting.hair_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	hair_simulation_quality	setting.hair_simulation_quality.label	setting.hair_simulation_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	max_tex_upgrades_per_frame	setting.max_tex_upgrades_per_frame.label	setting.max_tex_upgrades_per_frame.about	game	now		1=1|2=2|5=5|10=10|20=20|40=40
 untested	lens_flares_screen_res_div_exponent	setting.lens_flares_screen_res_div_exponent.label	setting.lens_flares_screen_res_div_exponent.about	game	now		0=0|1=1|2=2|3=3|4=4
@@ -120,6 +121,7 @@ untested	particle_lighting_quality	setting.particle_lighting_quality.label	setti
 untested	pom_quality	setting.pom_quality.label	setting.pom_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	sharpen_intensity	setting.sharpen_intensity.label	setting.sharpen_intensity.about	game	now		0=0|0.25=0.25|0.5=0.5|0.75=0.75|1=1|1.25=1.25|1.5=1.5|2=2
 untested	ssro_sample_count	setting.ssro_sample_count.label	setting.ssro_sample_count.about	game	now		1=1|2=2|4=4|8=8
+untested	terrain_quality	setting.terrain_quality.label	setting.terrain_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	transfer_queues_enabled	setting.transfer_queues_enabled.label	setting.transfer_queues_enabled.about	game	now		off=menu.choice.off|on=menu.choice.on
 untested	tree_quality	setting.tree_quality.label	setting.tree_quality.about	game	now		low=menu.choice.low|medium=menu.choice.medium|high=menu.choice.high|ultra=menu.choice.ultra
 untested	tree_tessellation_enabled	setting.tree_tessellation_enabled.label	setting.tree_tessellation_enabled.about	game	now		off=menu.choice.off|on=menu.choice.on

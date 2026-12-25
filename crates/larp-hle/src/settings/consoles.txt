@@ -73,6 +73,7 @@ directional_screen_space_shadow_quality	game	0	0	=
 fur_display_quality	game	medium	medium	=
 grass_lod	game	0.8	1	=
 hair_gpu_memory_budget	game	low	high	high
+hair_quality	game	?	?	=
 hair_simulation_quality	game	low	high	high
 lod_scale	game	1	1	=
 tex_lod_scale_global	game	1	1	=
@@ -108,6 +109,7 @@ shadow_particle_shadows	game	on	on	=
 shadow_soft_shadows	game	high	high	low
 sharpen_intensity	game	1	1	=
 ssro_sample_count	game	2	2	=
+terrain_quality	game	?	?	=
 transfer_queues_enabled	game	on	on	=
 tree_quality	game	low	medium	medium
 tree_tessellation_enabled	game	off	off	off
