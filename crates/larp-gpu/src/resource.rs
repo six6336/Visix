@@ -1514,6 +1514,8 @@ pub(crate) struct HostTexture {
     /// The title took it into unordered access at least once: its shaders write it
     /// (`crate::barriers`, `LARP_DISCARD_READ_KEEP`).
     shader_written: std::sync::atomic::AtomicBool,
+    /// The title made it with a clear value ([`Self::discard_clears`]).
+    title_clear: bool,
     /// Diagnostics: a list recorded it in a write state since its last
     /// upload at a lock of a texture the host writes (`crate::texevents`
     /// `lock_written`; set in `HostList::uses`).
@@ -2030,6 +2032,7 @@ fn hosted_ref<'a>(this: This, make: bool) -> Option<&'a Made> {
     let mut host = HostTexture::new(texture, layout);
     // (One made a render target only to be cleared, `crate::poolheap::clearable`, is what the title made it.)
     host.flags &= !(!r.desc.flags & 1);
+    host.title_clear = r.host.clear.is_some();
     host.filled = fills(&r.desc);
     if !casts.is_empty() {
         use crate::formatviews::{N, add};
@@ -2333,6 +2336,7 @@ impl HostTexture {
             filled: false,
             fed: std::sync::atomic::AtomicBool::new(false),
             shader_written: std::sync::atomic::AtomicBool::new(false),
+            title_clear: false,
             #[cfg(feature = "diagnostics")]
             list_wrote: std::sync::atomic::AtomicBool::new(false),
             casts: Box::default(),
@@ -2372,6 +2376,12 @@ impl HostTexture {
     /// Whether the title took it into unordered access before ([`Self::note_shader_written`]).
     pub(crate) fn shader_written(&self) -> bool {
         self.shader_written.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the console's discard empties it: the title made it a render target, or gave it a clear
+    /// value. One only its shaders write has no metadata that says cleared, so a discard leaves its bytes.
+    pub(crate) fn discard_clears(&self) -> bool {
+        self.flags & 1 != 0 || self.title_clear
     }
 
     /// Its resource flags, as made.
