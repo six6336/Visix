@@ -2119,7 +2119,12 @@ impl Store {
         let most_loose = loose_share(if over { KEPT_FLOOR_OVER } else { self.limit });
         self.most_loose = most_loose;
         let loose = self.loose.bytes.min(most_loose);
+        let floor = floor_at(kept_floor(), over).min(kept_limit(f.target(), kept_cap()));
+        let floor = floor_beside(floor, loose, f.used > f.target());
         self.limit -= loose;
+        if held_floor() && !over && kept_cap().is_none() {
+            self.limit = held_ceiling(self.limit, floor, self.kept_bytes);
+        }
         self.trim_to_limit(frame);
         let going: u64 = self.going.iter().map(|g| g.2).sum();
         let asked = f.used.saturating_add(f.reserve()).saturating_sub(f.target());
@@ -2129,8 +2134,6 @@ impl Store {
         let card = crate::host::host_if_initialized().map_or(0, |h| h.adapter_memory());
         let Some(mut free) = counted_free(card, going, crate::texheap::bytes) else { return };
         // (What [`with_room`] lets grow goes back to the plain limit once the card fills.)
-        let floor = floor_at(kept_floor(), over).min(kept_limit(f.target(), kept_cap()));
-        let floor = floor_beside(floor, loose, f.used > f.target());
         let mut most = if over { KEPT_DROP_A_FRAME } else { u64::MAX };
         while free < asked && self.kept_bytes > floor {
             let Some(bytes) = self.drop_oldest(frame) else { break };
@@ -2400,6 +2403,26 @@ fn floor_beside(floor: u64, loose: u64, past_target: bool) -> u64 {
     if past_target || !own_floor() { floor.saturating_sub(loose) } else { floor }
 }
 
+/// The kept side's ceiling for a frame that is not past the card's budget: never under `floor`, and
+/// no more than [`KEPT_DROP_A_FRAME`] under what is kept now.
+///
+/// `ceiling` alone breaks what [`floor_beside`] promises: 128 MB before the target ([`with_room`])
+/// it falls to the plain 278 MB of an 8 GB card, the finer levels no one asked for take up to 208 MB
+/// of that, and what is over 70 MB goes in that one frame (24 December 2026: 274 MB kept up to
+/// 6549 MB in use, 71 MB past it, with the target at 6676).
+fn held_ceiling(ceiling: u64, floor: u64, kept: u64) -> u64 {
+    ceiling.max(floor).max(kept.saturating_sub(KEPT_DROP_A_FRAME))
+}
+
+/// `LARP_KEPT_FLOOR_HELD=1` (or `LARP_AB=kept_held:<seconds>`): [`held_ceiling`]. Off: it keeps the
+/// card up to 208 MB fuller next to its target, where the title's drops are held no more
+/// (`hold_room` in the launcher's hooks), and which of the two costs more was not measured.
+fn held_floor() -> bool {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var("LARP_KEPT_FLOOR_HELD").is_ok_and(|v| v.trim() == "1"));
+    crate::abab::way("kept_held").unwrap_or(*ON)
+}
+
 fn own_floor() -> bool {
     static ON: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| larp_core::switch::on_by_default("LARP_KEPT_OWN_FLOOR"));
     crate::abab::way("kept_floor").unwrap_or(*ON)
@@ -2451,6 +2474,18 @@ mod growth_tests {
         assert_eq!(floor_beside(278 * MB, 400 * MB, false), 278 * MB);
         assert_eq!(floor_beside(278 * MB, 208 * MB, true), 70 * MB);
         assert_eq!(floor_beside(278 * MB, 400 * MB, true), 0);
+    }
+
+    #[test]
+    fn a_held_ceiling_keeps_the_floor_and_falls_a_step_a_frame() {
+        const MB: u64 = 1 << 20;
+        // Next to the target: the floor, not what the finer levels leave of the plain ceiling.
+        assert_eq!(held_ceiling(70 * MB, 278 * MB, 274 * MB), 278 * MB);
+        // Past it the floor is shared: down to it by steps.
+        assert_eq!(held_ceiling(70 * MB, 70 * MB, 274 * MB), 242 * MB);
+        assert_eq!(held_ceiling(70 * MB, 70 * MB, 80 * MB), 70 * MB);
+        // Room: the ceiling as it is.
+        assert_eq!(held_ceiling(900 * MB, 278 * MB, 300 * MB), 900 * MB);
     }
 
     #[test]
