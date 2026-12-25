@@ -33,6 +33,7 @@ mod subrender;
 mod translate;
 mod upscaler_masks;
 mod vehfree;
+mod water_glass;
 mod weather;
 mod ziplogs;
 

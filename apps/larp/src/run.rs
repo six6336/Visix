@@ -282,6 +282,9 @@ pub fn run(
     unsafe { crate::full_reflections::install(&hash, image.base()) };
     // SAFETY: as above.
     unsafe { crate::hair::install(&hash, image.base()) };
+    // Glass seen with the camera under water shows the scene, not black (LARP_WATER_GLASS=0 leaves the title's).
+    // SAFETY: as above.
+    unsafe { crate::water_glass::install(&hash, image.base()) };
     let weather_hooked = crate::weather::install(&hash, image.base());
     // The rain fix (F10's Rain fix row, LARP_RAIN_FIX): the title's rainy
     // weather kinds have dry presets, so rain clouds bring no rain; this gives
