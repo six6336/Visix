@@ -1,28 +1,27 @@
-# Contributing to larp
+# Contributing to Visix
 
-Thank you for helping improve `larp`! Because this project moves fast across Windows NVIDIA, Windows AMD, and Linux/Proton, please follow these guidelines so maintainers can review and merge your work quickly and safely.
+Problems and suggestions go to [Issues](https://github.com/six6336/Visix/issues), in English or Turkish. Please do not take
+problems of Visix or Visix Hustler to the projects they are based on.
 
-## Pull Request Rules
-1. **Keep PRs small and focused.** One PR = one bug fix, optimization, or feature. Large multi-feature PRs are hard to bisect and will be asked to split.
-2. **Never break Windows NVIDIA Stable (`main`).** Any AMD-only or Linux/Wine-only workaround must be cleanly vendor-gated (`is_amd()`, `on_wine()`) or target `amd-test` / `linux-test`.
-3. **State cache impact honestly.** Any change to `crates/larp-shader/` or `shaders/` invalidates users' compiled shader/pipeline caches — note `NONE`, `PARTIAL`, or `FULL` in the PR template.
-4. **Add tests and report real hardware honestly.** Always run:
-   ```pwsh
+## Sending a change
+
+1. Fork the repository and make a branch from `visix-vram`.
+2. Change one subject. Which folder is what, and the rules for shaders, texts, options and credits, are in
+   [AGENTS.md](AGENTS.md); they are the same for people.
+3. Build and test it. [README.md](README.md) has the build, with one command and by hand. Tests need no game:
+
+   ```powershell
    cargo test --workspace
-   cargo check --workspace --features diagnostics
-   cargo build --release -p larp
    ```
-   Clearly state whether a change was tested in-game (and on which GPU/driver/OS) or unit-tested only.
-5. **Respect `blobs.rs` scoping (PR #376).** Native Windows PSO blobs must stay scoped by adapter, driver version, and PIX mode (`legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory` must pass).
-6. **Pure LF on Linux scripts.** All files under `linux/` must use LF line endings and pass `bash -n`.
-7. **Zero copyrighted or binary files.** Never commit `.exe`, `.dll`, `.pdb`, game files, dumps, keys, or piracy/repack links. All contributions are licensed under **GPL-3.0-or-later**.
 
-## Becoming a Triage or Subsystem Maintainer
-Active contributors with a track record of clean, well-tested PRs or accurate log triage may be invited to:
-1. **Triage role:** label issues, request missing `zip-logs`, close verified duplicates.
-2. **Subsystem Reviewer / Maintainer:** review PRs in your area of expertise (GPU/D3D12, Shaders, AMD, Linux/Proton, Audio, Input). All merges to `main`, `amd-test`, and `linux-test` require green CI and PR review; release tags (`v*`) remain repository-admin only.
+   Run it in the root for Visix, and in `hustler` and `hustler\native` for Visix Hustler.
+4. Open a pull request to `visix-vram` and say what you tested: tests only, or in the game, and on which graphics card.
 
-### Maintainer Triage Queues
-- **New issues to triage:** `is:issue is:open label:triage`
-- **Safe zero-recompile PRs to review first:** `is:pr is:open label:cache:none -label:size:XL`
-- **Verified & ready for final merge:** `is:pr is:open label:reviewed-ready`
+## What cannot be taken
+
+- Game files, or anything made from them (`render.pack`, caches, saves), and links to copies of the game.
+- Built programs and libraries (`.exe`, `.dll`), or code taken out of them.
+- Speed gained by a worse picture or a lower resolution, unless it is an option that is off by default.
+
+What you send is licensed under **GPL-3.0-or-later**, like the rest. Your name goes into [CREDITS.md](CREDITS.md) as you
+want it written.

@@ -1,32 +1,17 @@
-name: Feature / QoL Request
-description: Suggest an improvement, setting, or quality-of-life feature.
-title: "[Feature]: "
-labels: ["enhancement", "triage"]
+name: Suggestion / Öneri
+description: Something to add or change in Visix, Visix Hustler or the launcher. English or Turkish.
+title: "[Suggestion]: "
+labels: ["enhancement"]
 body:
   - type: textarea
-    id: problem
+    id: what
     attributes:
-      label: Problem or Motivation
-      description: What limitation or annoyance does this solve?
+      label: What would you like / Ne istersiniz
     validations:
       required: true
 
   - type: textarea
-    id: proposal
+    id: why
     attributes:
-      label: Proposed Solution
-      description: Describe the option, env var, F10 menu row, or behavior you want (and whether it should be opt-in).
-    validations:
-      required: true
-
-  - type: dropdown
-    id: scope
-    attributes:
-      label: Target Platform
-      options:
-        - All platforms
-        - Windows (NVIDIA)
-        - Windows (AMD)
-        - Linux / Proton / SteamOS
-    validations:
-      required: true
+      label: What is it for / Ne işe yarar
+      description: If another project has it, add the link to its source. / Başka bir projede varsa kaynağının bağlantısını ekleyin.
