@@ -45,7 +45,8 @@ Ayarlar (Visix)
   ayarı varsayılanda bırakın; "Varsayılana döndür" açık olan sekmeyi sıfırlar. Her değerin
   yanında kimin varsayılanı olduğu yazar: "Yüksek (Series X varsayılanı, PS5 Pro)".
   "Grafik ön ayarı" bütün grafik ayarlarını Series S, Series X ya da PS5 Pro'daki gibi yapar. Çözünürlük
-  serbesttir; başka bir ayar değişirse Özel olur. Kendi ayarlarınız saklanır, Özel seçilince gelir.
+  serbesttir; başka bir ayar değişirse Özel olur. PS5 Pro ön ayarını feroz hazırlamıştır.
+  Kendi ayarlarınız saklanır, Özel seçilince gelir.
   "Visix önerilen" ekran kartına göre ayar seçer; Kaydet'e basmadan bir şey değişmez.
   F10'da yapılan değişiklikler oyun kapanınca launcher'da da görünür.
 
