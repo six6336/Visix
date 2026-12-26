@@ -7,7 +7,8 @@ commands are translated. The base is Darner `main` at `b71ed859` (2026-12-26). W
 
 | what | where | off with |
 |---|---|---|
-| Without Reverse ReBAR, textures of the files still go to the PC's memory while the game has more of the card than Windows gives it; Windows would otherwise move something of its own choice there, render targets too | `render/limit.rs` | `DARNER_RRB_OVER=0` |
+| Without Reverse ReBAR, textures of the files can still go to the PC's memory while the game has more of the card than Windows gives it. **Off unless asked for:** the first session in which it moved anything ended with the card lost; its part in that is not known | `render/limit.rs` | `DARNER_RRB_OVER=1` turns it on |
+| A structure for rays whose build could not be made is not used with what it held before, and one whose memory is dealt out again, though nobody said it had ended, is struck out at once | `render/rays.rs`, `render/structures.rs` | |
 | Up to 384 MiB of textures nobody shows stay on a card that is nearly full, as long as 256 MiB are free. On a card of 8 GB none stayed | `render/files.rs` | `DARNER_KEPT_FLOOR_MB=0` |
 | A buffer's memory that is let go, taken again and let go once more within a few frames is not given to others while the card may still read it (Hustler V1) | `render/space.rs` | |
 | Some of the engine's dispatches run beside the drawing (Hustler V1). **Off unless asked for:** Darner's own additions to the renderer were not made with it in mind | `engine/beside.rs`, `engine/order.rs` | `DARNER_PC_BESIDE=best` turns it on |
@@ -19,7 +20,7 @@ commands are translated. The base is Darner `main` at `b71ed859` (2026-12-26). W
 | The noise of the pixels that get a reflection's ray takes the whole number of the frame: no standing grain on half-rough floors (Bionov, larp-more-better 552, by way of CoinTosser's Hustler). Not yet seen in the game | `shaders/replace/f0c91b4d2578f5bf` | |
 | `darner native-ready <the game>` makes everything a first start makes, without a window, for the launcher | `native.rs` | |
 | A tile's lights with a shadow past the sixteenth are traced as its dimmest are, in place of black boxes on the ground (r3d, by way of Victory Fidelity). Not yet seen in the game | `darner-shader/src/emit/by_hash.rs` (`UNCOUNTED`) | |
-| What is over the card's limit goes to the PC's memory with 768 MiB of it free, not 2 GiB, and the log says how often there was none | `render/limit.rs` | |
+| With that rule on, what is over the card's limit goes to the PC's memory with 768 MiB of it free, not 2 GiB, and the log says how often there was none | `render/limit.rs` | |
 | The budgets for textures and models (Darner's) grow only while the card is not near its limit, whatever else may go beside it | `render/mod.rs` | |
 | The menu (F1 or F10) and the counter (F3 or F9) have Visix's logo, name and colours; the entry in the game's pause menu is "Visix Menu". Screenshots for the pictures folder go to `Pictures\Visix` | `panels/`, `locales/` | |
 | The renderer's tests take the fast card of a laptop, not the processor's | `render/testgpu.rs` | |

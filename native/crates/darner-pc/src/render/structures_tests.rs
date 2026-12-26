@@ -268,4 +268,17 @@ fn rays_hit_what_was_described() {
     assert_eq!((got[0], got[1]), (MISS, hit(60000, 2.0, 3, 0.0)));
     s.d.rec.segment();
     s.d.quiet();
+
+    // One of instances that cannot be built again (it would take more than its memory now) is not traced with those it had.
+    let (record, to) = s.record_of(Inputs::new(TOP, 8, 1, INSTANCES), 0);
+    // SAFETY: records of the test's.
+    unsafe { s.d.rec.build(&[record], &[to], &[]) };
+    s.show(to);
+    assert_ne!(s.d.r.rays.at(to).unwrap().1, None);
+    put(record + 0x28, Inputs::new(TOP, 8, 100_000, INSTANCES));
+    // SAFETY: as above.
+    unsafe { s.d.rec.build(&[record], &[to], &[]) };
+    assert_eq!(s.d.r.rays.at(to).unwrap().1, None);
+    s.d.raise(engine::DISPATCH_MASK);
+    assert_eq!(s.hits(), [MISS; 8]);
 }

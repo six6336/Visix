@@ -11,7 +11,7 @@
 //! * A structure that comes finished in one of the game's files is the console's own. The geometry it was made of comes with it, and it is
 //!   built from that.
 //! * A program that hit something reads the triangle's corners out of the console's structure. They are kept in a pool beside ours.
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::hash::Hasher;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -306,6 +306,10 @@ pub(crate) struct Counts {
     refused: AtomicU64,
     /// Programs that were given one that has memory, but was never built: they get the one with nothing in it.
     pub(super) early: AtomicU64,
+    /// Pieces that were dealt out again although nobody said what lay there had ended.
+    untold: AtomicU64,
+    /// Structures that are not used any more because what they were to become could not be built.
+    pub(super) struck: AtomicU64,
 }
 
 /// See the module.
@@ -317,7 +321,7 @@ pub(crate) struct Rays {
     /// For every [`ALIGN`] bytes of the structures' memory: where in the pool the triangles of the one that begins there are.
     places: Mapped,
     /// By their places. Each belongs to whoever took it, until it is given back.
-    taken: Mutex<HashMap<u64, Taken>>,
+    taken: Mutex<BTreeMap<u64, Taken>>,
     /// Given back, but still a structure for the card: since which frame, where, and its bytes. (Locked after `taken`, never before it.)
     fading: Mutex<Vec<(u64, u64, u64)>>,
     /// The stretch the engine deals out by itself.
@@ -509,7 +513,7 @@ impl Rays {
         &self.programs[which as usize]
     }
 
-    fn taken(&self) -> MutexGuard<'_, HashMap<u64, Taken>> {
+    fn taken(&self) -> MutexGuard<'_, BTreeMap<u64, Taken>> {
         self.taken.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -605,10 +609,22 @@ impl Rays {
             }
             !over
         });
-        let before = self.taken().insert(at, Taken { len: bytes, dealt: true, ..Default::default() });
-        // (One that began there and that nobody told us the end of.)
-        if let Some(t) = before {
-            self.leaves(at, &t, self.frame.load(Relaxed));
+        // Those that nobody told us the end of. One that began there: its entry is the next one's. One that began elsewhere is overwritten soon, and
+        // a ray sent into it would go wherever the new one's bytes lead.
+        let mut taken = self.taken();
+        let over: Vec<(u64, Taken)> = overlapped(&taken, at, bytes);
+        over.iter().for_each(|(from, _)| {
+            taken.remove(from);
+        });
+        taken.insert(at, Taken { len: bytes, dealt: true, ..Default::default() });
+        drop(taken);
+        for (from, t) in &over {
+            self.leaves(*from, t, self.frame.load(Relaxed));
+            if *from != at {
+                self.counts.untold.fetch_add(1, Relaxed);
+                self.fading().retain(|f| f.1 != *from);
+                self.places.put((*from / ALIGN) as u32, NOWHERE);
+            }
         }
         true
     }
@@ -631,7 +647,7 @@ impl Rays {
         let mut stretches = self.dealt.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(i) = stretches.iter().position(|s| s.0 == at) {
             let (at, bytes) = stretches.swap_remove(i);
-            let left: Vec<_> = self.taken().extract_if(|a, _| (at..at + bytes).contains(a)).collect();
+            let left: Vec<_> = self.taken().extract_if(at..at + bytes, |_, _| true).collect();
             left.iter().for_each(|(at, t)| self.leaves(*at, t, now));
             self.structures.leave_bare(at, bytes, now);
             return true;
@@ -706,6 +722,39 @@ impl Rays {
         let place = t.beside.map(|(place, _)| place as u32);
         self.places.put((at / ALIGN) as u32, place.unwrap_or(UNKEPT));
         place.unwrap_or(NOWHERE)
+    }
+
+    /// What was to be built at an address could not be, and what is there must not be used any more: programs get the one with nothing in it, and
+    /// instances of it are left out.
+    pub(super) fn strike(&self, address: u64) {
+        if !self.holds(address) {
+            return;
+        }
+        let at = address - self.structures.va;
+        self.notes("struck out", at, 0);
+        self.counts.struck.fetch_add(1, Relaxed);
+        let mut taken = self.taken();
+        if let Some(t) = taken.get_mut(&at) {
+            t.built = None;
+        }
+        self.places.put((at / ALIGN) as u32, NOWHERE);
+    }
+
+    /// Where an address lies that no structure of the books begins at, for the log.
+    pub(super) fn whereabouts(&self, address: u64) -> String {
+        if !self.holds(address) {
+            return format!("{address:#x}, not in our memory for them");
+        }
+        let at = address - self.structures.va;
+        let since = self.taken().range(..at).next_back().filter(|(from, t)| *from + t.len > at).map(|(from, _)| at - from);
+        let ended = self.fading().iter().find(|f| f.1 == at).map(|f| self.frame.load(Relaxed) - f.0);
+        let dealt = self.dealt.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|&(from, bytes)| (from..from + bytes).contains(&at));
+        format!(
+            "{at:#x}{}{}{}",
+            if dealt { ", in the engine's stretch" } else { "" },
+            since.map_or(String::new(), |n| format!(", {n:#x} bytes into another")),
+            ended.map_or(", not one that ended lately".into(), |n| format!(", ended {n} frames ago"))
+        )
     }
 
     /// A structure was made smaller: what is kept beside it goes along. (The first one's lists still find it where it was.)
@@ -790,7 +839,7 @@ impl Rays {
         format!(
             "structures: {} built ({} of the game's files, {} in place of an update), {} brought up to date, {} of instances ({} instances), {} made smaller; {} buffers unpacked, \
              {} triangles kept; {alive} there ({built} built), {} MiB in pieces of the engine's {} MiB, {} MiB in all with {} MiB of memory, triangles beside them {} of {} MiB; \
-             {} sizes asked, {} taken, {} given back, {} without memory; {} times one was named before it was built",
+             {} sizes asked, {} taken, {} given back, {} without memory; {} times one was named before it was built; {} overwritten that nobody ended, {} struck out",
             n(&c.built),
             n(&c.of_files),
             n(&c.anew),
@@ -810,9 +859,17 @@ impl Rays {
             n(&c.taken),
             n(&c.given_back),
             n(&c.refused),
-            n(&c.early)
+            n(&c.early),
+            n(&c.untold),
+            n(&c.struck)
         )
     }
+}
+
+/// The structures of the books that lie in these bytes, wholly or in part. (They do not lie over each other: one at the most begins before.)
+fn overlapped(taken: &BTreeMap<u64, Taken>, at: u64, bytes: u64) -> Vec<(u64, Taken)> {
+    let before = taken.range(..at).next_back().filter(|(from, t)| *from + t.len > at);
+    before.into_iter().chain(taken.range(at..at + bytes)).map(|(&from, &t)| (from, t)).collect()
 }
 
 /// Whether the card is one of NVIDIA's. (Its driver may stop for good where a structure that can be made smaller is brought up to date as one.)

@@ -5,8 +5,9 @@
 //! files go into ordinary memory where the card would come nearer than a tenth to that: the card reads them there over the bus, which is slow, but
 //! what it draws into and its structures for rays keep their places. (Without it Windows chooses what goes, and brings it back late.)
 //!
-//! Visix Hustler: without being asked they go there too, but only where the game has more than Windows gives it, when something has to go in any case
-//! ([`Beside::Over`]). On a card of 8 GB a player's session stood at 8,000 to 8,400 of 7,122 MiB for a quarter of an hour, at 8 to 11 frames a second.
+//! Visix Hustler: with `DARNER_RRB_OVER=1` they go there without the player's row too, but only where the game has more than Windows gives it, when
+//! something has to go in any case ([`Beside::Over`]). Off unless asked for, since 26 December 2026: the first session in which it moved anything ended
+//! with the card lost three minutes later. Whether it had a part in that is not known.
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 
@@ -15,7 +16,7 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 
 /// Bytes the player lets the game have (0: what Windows gives).
 static MOST: AtomicU64 = AtomicU64::new(0);
-static BESIDE: AtomicU8 = AtomicU8::new(Beside::Over as u8);
+static BESIDE: AtomicU8 = AtomicU8::new(Beside::Never as u8);
 /// So much stays free under the limit at the least.
 const FREE: u64 = 512 << 20;
 /// So much of the PC's memory, and of what Windows can promise of it, is left to others.
@@ -27,9 +28,9 @@ const LITTLE: u64 = 768 << 20;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 enum Beside {
-    /// Never (`DARNER_RRB_OVER=0`, and the row is off).
+    /// Never: the row is off.
     Never,
-    /// When the game has more of the card than Windows gives it.
+    /// When the game has more of the card than Windows gives it (`DARNER_RRB_OVER=1`, and the row is off).
     Over,
     /// Before that: when it comes near ([`FREE`], or a tenth). The menu's row.
     Near,
@@ -48,7 +49,15 @@ impl Beside {
 /// Whether what is too much for the card goes beside it though nobody asked for that.
 fn over_by_itself() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("DARNER_RRB_OVER").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| std::env::var("DARNER_RRB_OVER").is_ok_and(|v| v.trim() == "1"))
+}
+
+fn wanted(row: bool, over: bool) -> Beside {
+    match (row, over) {
+        (true, _) => Beside::Near,
+        (_, true) => Beside::Over,
+        _ => Beside::Never,
+    }
 }
 
 /// The game is to stay under so many MiB of the card's memory; none: under what Windows gives it. Counts at once.
@@ -61,7 +70,7 @@ pub(crate) fn set_most(mib: Option<u64>) {
 
 /// Textures of the files go into ordinary memory when the card's comes near its limit. Counts at once.
 pub(crate) fn set_beside(on: bool) {
-    let when = if on { Beside::Near } else if over_by_itself() { Beside::Over } else { Beside::Never };
+    let when = wanted(on, over_by_itself());
     if BESIDE.swap(when as u8, Relaxed) != when as u8 {
         let when = match when {
             Beside::Near => "when its memory comes near the limit",
@@ -158,6 +167,11 @@ mod tests {
         assert_eq!(left([4 * GIB, 10 * GIB]), 5 * GIB as i64);
         assert_eq!(left([4 * GIB, 4 * GIB]), -(FREE as i64));
         assert_eq!(left([GIB, 0]), -(GIB as i64));
+    }
+
+    #[test]
+    fn nothing_goes_beside_the_card_unless_somebody_asks() {
+        assert_eq!([(false, false), (false, true), (true, false), (true, true)].map(|(row, over)| wanted(row, over)), [Beside::Never, Beside::Over, Beside::Near, Beside::Near]);
     }
 
     /// (The numbers of an 8 GB card at play: 6,600 of 7,122 MiB are no reason to move anything, 8,200 are.)

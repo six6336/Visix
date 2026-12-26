@@ -185,9 +185,13 @@ impl Recorder {
             let mut batch = Batch::default();
             for job in jobs {
                 if let Err(why) = self.prepare(&mut batch, job) {
-                    r.why(&why);
-                    // Rays may come to it nevertheless: then there is nothing in it.
-                    if let Some((room, None)) = r.rays.at(job.to)
+                    r.why_of(&why, || format!("kind {} of {}{}: {}", job.of.kind, job.of.count, if job.again { ", again" } else { "" }, r.rays.whereabouts(job.to)));
+                    // Rays may come to it nevertheless: then there is nothing in it. (One of instances still names those of an earlier frame, whose
+                    // memory may be others' by now: programs get ours with nothing in it. One of geometry that was built before is whole as it was.)
+                    let there = r.rays.at(job.to);
+                    if job.of.kind == TOP {
+                        r.rays.strike(job.to);
+                    } else if let Some((room, None)) = there
                         && room >= r.rays.least
                         && job.of.count != 0
                     {

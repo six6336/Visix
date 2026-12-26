@@ -94,6 +94,25 @@ fn what_is_kept_beside_a_structure_follows_it() {
     r.given_back(stretch + 1024, "");
     assert!(r.piece(stretch + 1536, 1024));
     assert_eq!((place(stretch), place(stretch + 1024)), (UNKEPT, NOWHERE));
+    // The same where nobody said that the ones before had ended: what lies in the new one, or runs into it, is struck out, and the rest stays.
+    let far = stretch + (512 << 10);
+    for n in 0..4 {
+        assert!(r.piece(far + 1024 * n, 1024));
+        r.built(far + 1024 * n, is, 0, false);
+    }
+    assert!(r.piece(far + 1536, 1024));
+    let at = |n: u64| (place(far + n), r.at(far + n).is_some());
+    assert_eq!([at(0), at(1024), at(1536), at(2048), at(3072)], [(UNKEPT, true), (NOWHERE, false), (NOWHERE, true), (NOWHERE, false), (UNKEPT, true)]);
+    assert_eq!(r.counts.untold.load(Relaxed), 2);
+    r.built(far + 1536, is, 0, false);
+    (0..=super::super::field::FRAMES).for_each(|_| r.frame());
+    assert_eq!([at(0), at(1024), at(1536), at(2048), at(3072)], [(UNKEPT, true), (NOWHERE, false), (UNKEPT, true), (NOWHERE, false), (UNKEPT, true)]);
+    // What could not be built again is there, but not used.
+    r.strike(far);
+    assert_eq!((at(0), r.at(far)), ((NOWHERE, true), Some((1024, None))));
+    r.strike(0x1230_0000);
+    assert!(r.whereabouts(far + 1100).contains("in the engine's stretch, not one"), "{}", r.whereabouts(far + 1100));
+    assert!(r.whereabouts(far + 1600).contains("0x40 bytes into another"), "{}", r.whereabouts(far + 1600));
     assert_eq!(r.built(0x1230_0000, is, 100, false), NOWHERE, "memory of somebody else");
 }
 

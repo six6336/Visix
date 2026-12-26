@@ -339,8 +339,8 @@ gives its textures back and they come again into the card. 2 GiB of the PC's mem
 F3 names what nobody shows any more and only stays while there is room "KEPT FOR LATER", beside the files' textures. It fills a card up to 1 GiB below what
 Windows gives (one of 24 GB up to 3.3 GiB below), and goes first when anything needs the room; so it does not count where F3 decides whether to write the card's memory in red.
 
-Visix Hustler does the same without being asked, but only while the game has more of the card than Windows gives it, for then something leaves the card
-in any case and Windows would choose what (`DARNER_RRB_OVER=0`: not). And up to 384 MiB of textures nobody shows stay on the card although less than
+Visix Hustler can do the same without that row, but only while the game has more of the card than Windows gives it, for then something leaves the card
+in any case and Windows would choose what (`DARNER_RRB_OVER=1`; off unless asked for). And up to 384 MiB of textures nobody shows stay on the card although less than
 the reserve of 1 GiB is free, as long as 256 MiB are (`DARNER_KEPT_FLOOR_MB`; `0`: none, as in Darner). On a card of 8 GB nothing stayed before.
 
 ## Views
@@ -867,7 +867,7 @@ may make the same one at once; the first in stays), and each of the engine's sha
 | `DARNER_PC_RENDER_PIPELINES=<n>` | so many pipeline states stay at the most, whatever memory the PC has (few of them: a test of taking away and making again) |
 | `DARNER_CARD_BUDGET_MB=<n>` | the game takes no more of the card's memory than this (4096, 6144, 8192, 10240, 12288) |
 | `DARNER_RRB=1` | textures of the files that the card has no room for lie in the PC's memory |
-| `DARNER_RRB_OVER=0` | without `DARNER_RRB=1` they never do, even when the game has more of the card than Windows gives it (Visix Hustler) |
+| `DARNER_RRB_OVER=1` | without `DARNER_RRB=1` they do too, but only while the game has more of the card than Windows gives it (Visix Hustler) |
 | `DARNER_KEPT_FLOOR_MB=<MiB>` | so much of the textures nobody shows stays on a card that is nearly full (Visix Hustler; 384) |
 | `DARNER_PC_BESIDE=best`, `=on`, `=<kinds>` | the card does some of the engine's dispatches beside its drawing: those that made frames shorter with Hustler, all the engine would have, or these (a bit each, hexadecimal). With `+` between several of them they take turns from one report in the log to the next, so that one run compares them: `best+0`. Without it none (Visix Hustler) |
 | `DARNER_CHILD_GUARD=0`, `DARNER_WATER_GLASS=0`, `DARNER_HAIR_SUN_SHADOWS=0` | three small mistakes of the engine's stay as they are (`engine/small_fixes.rs`; Visix Hustler) |
