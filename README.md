@@ -47,6 +47,21 @@ The player's guide: [English](launcher/package/README.txt), [Turkish](launcher/p
 | F7 | First person |
 | Alt+Enter | Full screen |
 
+## Settings for your own computer
+
+The package is set up carefully, so that it suits computers it was never tried on. Three values in `bin\visix.env` are a
+matter of your hardware or taste. Close the game, change the line in Notepad, save, and start again. They are for Visix, not
+for Visix Hustler.
+
+| Line | In the package | What it does |
+|---|---|---|
+| `#LARP_DSTORAGE_WORKERS=6` | Off: up to 4 threads load the map | Take the `#` away for 6 threads. Roads and buildings can load faster, for more processor and memory use. Meant for a strong processor and 24 GB of RAM or more; leave it off with 16 GB. |
+| `LARP_VRAM_GOVERNOR=1` | Not there: off | Add the line to have textures not used for a while, and empty blocks, let go when the card's memory is full. Texture detail is not lowered. Experimental: no gain in speed was measured. |
+| `LARP_DLSS_PRESET=K` | `K` | The DLSS model. `K` was chosen against blur and shimmer in far trees. `M` is the program's own default; try it if you prefer its picture. |
+
+The memory work for 8 GB cards (small blocks, gaps filled tightly, models kept apart from textures) is on in the package.
+If something gets worse, put the line back as it was.
+
 ## Building
 
 One command builds both programs and the launcher and puts them in one folder. You need Windows 10 or 11 and:
