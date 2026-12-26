@@ -75,6 +75,7 @@
         "look.pacing.even": "Even",
         "look.pacing.smooth": "Smooth",
         "look.pacing.static": "Fixed",
+        "look.pause_entry": "Visix Menu",
         "look.pending_restart": "Some changes apply when the game restarts.",
         "look.perf.medium": "Medium",
         "look.perf.small": "Small",

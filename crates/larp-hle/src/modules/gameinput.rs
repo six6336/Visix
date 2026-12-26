@@ -525,6 +525,119 @@ fn menu_input(pads: &[Option<PadState>; PADS], keys: &[KeyState]) -> bool {
     menu::input_with_keys(held, anything, &raw_vks)
 }
 
+/// The keys that press A for the title: those the controls give it, or the stand-in pad's.
+#[cfg(windows)]
+fn confirm_keys() -> Vec<u8> {
+    let mut keys = vec![0x0D];
+    if mouse::mnk_enabled() {
+        let bound = mouse::bound_keys();
+        keys.extend(bound.into_iter().filter(|(c, _)| *c == larp_core::pad::PadControl::A).flat_map(|(_, k)| k));
+    }
+    keys
+}
+
+/// A fresh confirm (pad A, or a key that presses it) while the pause menu's own entry is selected
+/// (`crate::pausemenu::confirm`) opens the settings menu, and the press is kept from the title (it
+/// would open its Settings) until it is let go. (Darner's, as what follows.)
+#[cfg(windows)]
+fn pause_entry(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>, blocked: bool) {
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static WAS_DOWN: AtomicBool = AtomicBool::new(false);
+    static TAKEN: AtomicBool = AtomicBool::new(false);
+    if !crate::pausemenu::ready() {
+        return;
+    }
+    let confirms = if keys.is_empty() { Vec::new() } else { confirm_keys() };
+    let down = pads.iter().flatten().any(|p| p.buttons & A != 0) || keys.iter().any(|k| confirms.contains(&k.virtual_key));
+    // (The swap runs every poll, so a release is remembered.)
+    let fresh = down && !WAS_DOWN.swap(down, Relaxed);
+    let mut take = TAKEN.load(Relaxed);
+    if take && !down {
+        TAKEN.store(false, Relaxed);
+        take = false;
+    }
+    if fresh && !take && !blocked && crate::pausemenu::confirm() {
+        TAKEN.store(true, Relaxed);
+        take = true;
+        // The menu opens once the title has left its pause menu.
+        *lock(&RESUME) = Some(Resume::WaitRelease);
+    }
+    if take {
+        for pad in pads.iter_mut().flatten() {
+            pad.buttons &= !A;
+        }
+        keys.retain(|k| !confirms.contains(&k.virtual_key));
+    }
+    let mut resume = lock(&RESUME);
+    let Some(step) = *resume else { return };
+    let (next, press, open) = resume_step(step, down, Instant::now());
+    *resume = next;
+    drop(resume);
+    if press {
+        let mut pressed = false;
+        for pad in pads.iter_mut().flatten() {
+            pad.buttons |= MENU;
+            pressed = true;
+        }
+        if !pressed {
+            keys.push(KeyState { scan_code: 0x01, code_point: 0x1B, virtual_key: 0x1B, dead_key: false });
+        }
+    }
+    if open {
+        tracing::info!("pause menu entry: left the pause menu, opening the settings menu");
+        crate::settings::open_from_pause();
+    }
+}
+
+/// The steps after the pause menu's entry: wait for the confirm to be let go, press Menu (Esc
+/// without a pad) for the title so it leaves its pause menu, give it a moment to close, then open
+/// the settings menu.
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Resume {
+    WaitRelease,
+    Press(Instant),
+    Settle(Instant),
+}
+
+#[cfg(windows)]
+static RESUME: Mutex<Option<Resume>> = Mutex::new(None);
+
+/// How long Menu is held for the title, and how long it gets to close the pause menu.
+#[cfg(windows)]
+const RESUME_PRESS: Duration = Duration::from_millis(120);
+#[cfg(windows)]
+const RESUME_SETTLE: Duration = Duration::from_millis(400);
+
+/// One poll of those steps: the next, whether Menu is down for the title, and whether to open.
+#[cfg(windows)]
+fn resume_step(step: Resume, confirm_down: bool, now: Instant) -> (Option<Resume>, bool, bool) {
+    match step {
+        Resume::WaitRelease if confirm_down => (Some(step), false, false),
+        Resume::WaitRelease => (Some(Resume::Press(now + RESUME_PRESS)), false, false),
+        Resume::Press(until) if now < until => (Some(step), true, false),
+        Resume::Press(_) => (Some(Resume::Settle(now + RESUME_SETTLE)), false, false),
+        Resume::Settle(until) if now < until => (Some(step), false, false),
+        Resume::Settle(_) => (None, false, true),
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn the_pause_menu_is_left_before_the_settings_menu_opens() {
+    let t = Instant::now();
+    let at = |ms| t + Duration::from_millis(ms);
+    assert_eq!(resume_step(Resume::WaitRelease, true, t), (Some(Resume::WaitRelease), false, false));
+    let (press, down, _) = resume_step(Resume::WaitRelease, false, t);
+    assert!(!down);
+    let press = press.unwrap();
+    assert_eq!(resume_step(press, false, at(50)), (Some(press), true, false));
+    let (settle, down, open) = resume_step(press, false, at(130));
+    assert!(!down && !open);
+    assert_eq!(resume_step(settle.unwrap(), false, at(300)), (settle, false, false));
+    assert_eq!(resume_step(settle.unwrap(), false, at(600)), (None, false, true));
+}
+
 #[repr(C)]
 struct Table<const N: usize>([*const (); N]);
 // SAFETY: function addresses only.
@@ -830,7 +943,7 @@ impl Hub {
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
         stats::poll_begins();
-        let (pads, keys) = {
+        let (mut pads, keys) = {
             let asked = Instant::now();
             let mut source = lock(&self.source);
             let wait = asked.elapsed();
@@ -850,10 +963,13 @@ impl Hub {
         };
         #[cfg(feature = "diagnostics")]
         let keys = record_keys(keys);
-        let keys = altkeys::without_windows_keys(perf_key(keys));
+        let mut keys = altkeys::without_windows_keys(perf_key(keys));
         // Neutralise mapped mouse buttons as well as host keys/pads while
         // the settings overlay or pipeline prewarm owns input.
         let blocked = menu_input(&pads, &keys) || larp_gpu::pipeline::holding_input();
+        // The pause menu's Visix Menu entry: a confirm on it opens the settings menu.
+        #[cfg(windows)]
+        pause_entry(&mut pads, &mut keys, blocked);
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);

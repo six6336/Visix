@@ -427,10 +427,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         if s.menu.open {
             close(s);
         } else {
-            s.menu.open = true;
-            super::set_menu_open(true);
-            s.menu.swallow = false;
-            show(s);
+            open_now(s);
         }
         return true;
     }
@@ -462,6 +459,14 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         }
     }
     true
+}
+
+/// Opens the menu where it was.
+pub(super) fn open_now(s: &mut State) {
+    s.menu.open = true;
+    super::set_menu_open(true);
+    s.menu.swallow = false;
+    show(s);
 }
 
 pub(super) fn close(s: &mut State) {

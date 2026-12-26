@@ -345,6 +345,10 @@ pub fn run(
     // settings, redirected (build 1.0.2.1, its bytes checked first).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::screenfx::install(&hash, image.base()) };
+    // The Visix Menu entry of the title's pause menu (LARP_PAUSE_ENTRY=0 leaves the menu as it is).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    #[cfg(windows)]
+    unsafe { larp_hle::pausemenu::install(&hash, image.base()) };
     // 16-bit record-set overflow guard (byte-verified retail build only; LARP_RECSET_GUARD=0 disables).
     {
         let known = larp_game::hooks::hooks(&hash).is_some();

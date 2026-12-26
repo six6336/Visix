@@ -246,6 +246,9 @@ The notes below are that contribution's own, kept as written.
   script functions and the tyres' layout are **ImpulseTriggersVI** by **okone1995** (GPL-3.0-or-later), the tyres after
   DriveLab (MIT); taken from **Darner** (e75583b, GPL-3.0-or-later), as is the hook of the script update
   (`crates/larp-hle/src/scripthook.rs`).
+- The Visix Menu entry of the game's pause menu (`crates/larp-hle/src/pausemenu.rs`): **Meritline** by **SumoNoir**
+  (iamdopamine, `github.com/iamdopamine/Meritline`, MIT, Copyright (c) 2026 SumoNoir) found the menu's code, how its
+  Settings row is copied and how a confirm on the copy is seen; by way of **Darner** and **Hustler** (GPL-3.0-or-later).
 - The Darner controls profile, the mouse wheel, quick throw and shoulder as the game's own actions
   (`crates/larp-hle/src/gameactions.rs`, `gameinput/mouse.rs`): **Darner** and its native build (GPL-3.0-or-later).
 - Several keys for each control (`MoreKeys` in `gameinput/mouse.rs`): **Beer** 0.15.1 (GPL-3.0-or-later).
