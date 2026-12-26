@@ -132,6 +132,7 @@ Ekran kartına göre başlangıç ayarları
   8 - 10 GB        Series X     ekranınızınki    Dengeli           60
   12 GB ve üstü    Series X     ekranınızınki    Kalite            60
   Bunlar başlangıç noktasıdır; sonuç karta, işlemciye ve çözünürlüğe göre değişir.
+  RTX 20 ve 30'da düğme daha hafif olan K DLSS modelini de seçer (Ayrıntılı ayarlar > DLSS modeli).
   - Kart rahat kalıyorsa: önce Görüntü kalitesi'ni yükseltin, sonra Ray Reconstruction'ı ve
     Tam ayrıntılı yansımalar'ı deneyin. İkisi de kartı ve belleğini daha çok kullanır.
   - 6 GB kartta: Ray Reconstruction, Tam ayrıntılı yansımalar ve GI Ultra kapalı kalsın. Kare hızı

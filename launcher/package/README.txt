@@ -132,6 +132,7 @@ Settings to start with, by graphics card
   8 - 10 GB        Series X       your screen's   Balanced        60
   12 GB and more   Series X       your screen's   Quality         60
   These are only a start; the result depends on the card, the processor and the resolution.
+  On RTX 20 and 30 the button also chooses the lighter DLSS model, K (Detailed settings > DLSS model).
   - If the card has room to spare: raise Image quality first, then try Ray Reconstruction and
     Full-detail reflections. Both ask more of the card and its memory.
   - On a 6 GB card: keep Ray Reconstruction, Full-detail reflections and Ultra GI off. A frame rate
