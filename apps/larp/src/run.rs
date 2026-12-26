@@ -226,7 +226,10 @@ pub fn run(
     larp_hle::modules::d3d12x::stacks_at_stall(larp_loader::dump_stacks);
     larp_core::phase::init();
     larp_loader::start_rea_profiler(image.base(), image.info().size_of_image as usize);
-    larp_hle::on_frame_present(larp_loader::rea_profiler_frame);
+    larp_hle::on_frame_present(|interval, draws| {
+        larp_loader::rea_profiler_frame(interval, draws);
+        crate::model_check::frame();
+    });
     #[cfg(feature = "diagnostics")]
     diagnostics();
     // Before any hook: it aims the title's instructions at moved arrays, and a detour's copy of some would not follow.
@@ -320,6 +323,14 @@ pub fn run(
     }
     // SAFETY: as above.
     unsafe { larp_hle::impulse::install(&hash, image.base()) };
+    // An object that had no place the frame before stands still (LARP_FIRST_SPEED=0 leaves the title's).
+    // SAFETY: the mapped title image; no title thread runs yet.
+    unsafe { larp_hle::first_speed::install(&hash, image.base()) };
+    // A search for a type that finds nothing (LARP_KIND_LOOKUP_GUARD=0 leaves the crash).
+    // SAFETY: as above.
+    unsafe { larp_loader::kind_lookup_guard_unless_off(&hash, image.base()) };
+    // Whether the handle of no model is loaded (LARP_MODEL_NONE_GUARD=0 leaves the crash at title+0x4E68581).
+    crate::model_check::install(&hash, image.base());
     // Null-vtable child entity guard (0xC0000005 read 0x28; LARP_CHILD_GUARD=0 disables).
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::crashguard::install(&hash, image.base()) };

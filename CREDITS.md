@@ -36,6 +36,10 @@ what came from where.
   background frame rate (`crates/larp-gpu/src/frame.rs`), where the title reports achievements and the notice's sound
   (`crates/larp-hle/src/achievements.rs`), and the audio mixer kept at the title's priority.
 - **Kelvaroq**: refused textures made again, spare card memory given back, slow pipelines first and others.
+- **Suspect 2.3.0** (DKSus17/Suspect, GPL-3.0-or-later) and the work it carries: far trees and plants counted after both halves
+  of a group (manupa14, larp-more-better #571), no speed for a thing just made (manupa14, #578), what a pixel that finishes
+  early hands on in the lamp shadow filters (MaximiliumM, #683), the search for a type that finds nothing (tomk134's
+  Polka), and the handle of no model (the Kelvaroq contributors, Kelvaroq-Resurrectum 0.4.0).
 - **larpcity/larp**: its video memory pressure governor (off by default) and cheap refusals in the pager.
 - **VCRR**: a waiting thread makes its own pipeline, earlier pools evicted, idle tiles given back
   sooner on a full card.

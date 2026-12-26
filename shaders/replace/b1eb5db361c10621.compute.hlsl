@@ -1477,7 +1477,9 @@ void comp_main()
     // (v_readlane at 8 clamp(v1 + dy, 0, 7) + clamp(v0 + dx, 0, 7)). v5 is not written in any lane
     // from before the first read to after the last, so each lane writes it once into its dword, one
     // barrier, and the lanes of the loops' EXEC read it.
-    xch[_335] = _4852;
+    // A pixel that finished early hands its neighbours its value. The console's program leaves two packed halves or an
+    // address in that register, for a write nothing reads. (MaximiliumM, larp-more-better 683, by way of Suspect 2.3.0.)
+    xch[_335] = _925 ? _938 : _4852;
     GroupMemoryBarrierWithGroupSync();
     uint _4941 = _545;
     if (_4913)
