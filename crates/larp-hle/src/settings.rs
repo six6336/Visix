@@ -144,13 +144,14 @@ static QUEUED: AtomicBool = AtomicBool::new(false);
 /// Whether the F10 settings menu overlay is currently open (lock-free read).
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
-/// Opens the settings menu from the title's pause menu (`crate::pausemenu`).
 pub(crate) use trainer::keep_saves;
 
+/// Opens the settings menu from the title's pause menu (`crate::pausemenu`), in the new look
+/// whatever style F10 has.
 #[cfg(windows)]
 pub(crate) fn open_from_pause() {
     if let Some(s) = state().as_mut() {
-        menu::open_now(s);
+        menu::open_in_new_look(s);
     }
 }
 

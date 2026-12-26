@@ -50,7 +50,9 @@ Settings (Visix)
 
 In the game (Visix)
   F10         Settings
-  With a pad: "Visix Menu" in the pause menu (Menu / Options, or Esc) opens the same settings without F10.
+              The classic menu comes first; its top row, "Menu style", switches to the new look.
+  "Visix Menu" in the pause menu (Menu / Options, or Esc) opens the same settings, always in the
+  new look; a pad needs no F10.
   F9          Performance display
   F7          First person
   Alt+Enter   Full screen
@@ -58,7 +60,7 @@ In the game (Visix)
   not in an Xbox account. The notice is silenced or turned off in the same place.
 
 Trainer (Visix, optional)
-  The Trainer tab in F10: player, weapons, vehicles, police, weather and time, teleport, money. No option
+  The Trainer tab in F10 (in both menu styles): player, weapons, vehicles, police, weather and time, teleport, money. No option
   turns itself on. Some of those you turn on (invincibility, for one) are on again at the next start;
   "All switches off" is below the sections.
   It can affect saves, missions and achievements. Before its first use, once a day, the saves are copied
@@ -78,20 +80,23 @@ PlayStation controllers (Visix)
   only, and the pad's speaker stays silent. DS4Windows and Steam must be closed. Not tested in this package.
 
 Keys (keyboard and mouse)
-  On foot and in a fight as in RDR2, in vehicles and in the air as in GTA V:
-  Shift run         Space jump, climb     Ctrl crouch        E interact, enter a vehicle
-  F melee           R reload, block       Q cover            Tab weapon wheel
-  C look behind     Caps Lock focus       V, M map           P, Esc pause
-  Alt info          B satchel             Mouse wheel button, up arrow: phone
-  Driving  Space handbrake   G horn   H lights   X duck   Q radio   F get out   Shift/Ctrl lean
+  The default layout is "Darner", the one Visix Hustler has.
+  Shift run         Space jump, climb     Ctrl crouch        F enter/leave a vehicle
+  E interact        R reload, melee       Q cover            Tab weapon wheel
+  C look behind     Caps Lock focus       V map              Esc pause
+  G throw           X switch shoulder     Mouse wheel: previous/next weapon
+  Side mouse buttons: 4 focus, 5 cover    Wheel button: look behind
+  Up arrow (1) phone   Down arrow (2) info, held: quick menu   Left/right arrow (3, 4)
+  Alt held: the mouse is the right stick (small games such as picking a lock)
+  Driving  W/S gas, brake   Space handbrake   N horn   H lights   F get out   Shift/Ctrl lean
            Ctrl puts the phone away; Backspace always goes back
-  Flying   W/S throttle   A/D rudder   Num 8/5 nose down/up   Num 4/6 roll   G landing gear
-           Left mouse, Space fire   F get out   (NumLock on)
-  Alt held: the game's quick menu. Esc, Q, R and the mouse wheel choose in it, on foot and in
-  vehicles. Alt+Tab, Alt+F4 and Alt+Enter work as usual. If Windows asks about Sticky Keys
-  after five presses of Shift, turn that shortcut off there.
-  The game knows only the pad's buttons, so two actions of one button share its keys (F and R).
-  F10 > Controls (in the classic menu) has other layouts and changes single keys.
+  Flying   W/S throttle   A/D roll   Q/E rudder   Shift/Ctrl nose down/up   G landing gear
+           Left mouse fire   F get out
+  Alt+Tab, Alt+F4 and Alt+Enter work as usual. If Windows asks about Sticky Keys after five
+  presses of Shift, turn that shortcut off there.
+  For most actions the game knows only the pad's buttons, so two on one button share its key (R).
+  F10 > Controls (in the classic menu) has other layouts (Visix, Modern PC, Classic PC) and
+  changes single keys.
 
 Frame generation
   RTX 50      2x, 3x, 4x

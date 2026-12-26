@@ -13,7 +13,37 @@ Stock `larp` only supported keyboard-as-gamepad buttons with no mouse input. Our
 - **Release mouse:** Press **`F10`** (opens the settings overlay) or **`Alt+Tab`** out of the window.
 
 ### Default PC Keyboard & Mouse Bindings
-The default profile is **Visix**: on foot, in the HUD and hand to hand the PC keys of Red Dead Redemption 2, at the wheel and in the air those of Grand Theft Auto V. The game knows only the pad's buttons, so two actions of one button share its keys, and the key caps on the screen name the on-foot keys (for `X` that is `R`: `F` gets out of a vehicle).
+The default profile is **Darner**: the keys of Darner's native build, as Visix Hustler has them.
+
+| Keys | Pad | On foot | In a vehicle | Pilot's seat |
+|---|---|---|---|---|
+| `Shift` | `LS` | run | lean forward | nose down |
+| `Space` | `A` | jump, climb | handbrake | |
+| `Ctrl` | `B` | crouch, back | lean back; back while the phone is up | nose up |
+| `Backspace` | `B` | back | back | back |
+| `R` | `X` | reload, melee | `X` | |
+| `F` | `Y` | enter | get out | get out |
+| `E`, Right, `4` | D-pad Right | interact | the same | rudder (`E`) |
+| `Q`, Mouse5 | `RB` | cover | `RB` | rudder (`Q`) |
+| `Tab` | `LB` | weapon wheel | `LB` | `LB` |
+| `C`, Mouse3 | `RS` | look behind | look behind | look behind |
+| `Caps Lock`, Mouse4 | `LS`+`RS` | focus | | |
+| `V` | View | map | map | map |
+| `Esc` | Menu | pause | pause | pause |
+| Up, `1` / Down, `2` / Left, `3` | D-pad | phone / info; held, the quick navigation / left | the same | the same |
+| `G` | - / `LS` | quick throw, detonate | | landing gear |
+| `X` | - | switch shoulder | | |
+| Mouse wheel | - | next / previous weapon | | |
+| `N` / `H` | `LS` / `B` | | horn / lights | |
+| `W` / `S` | | move | gas / brake | throttle up / down (`RT` / `LT`) |
+| `A` / `D` | | move | steer | roll |
+| `Alt` held | right stick | the mouse is the right stick | the same | the same |
+| Left / right mouse | `RT` / `LT` | shoot / aim | shoot (`RB`) / - | fire (`RB`) / `LT` |
+
+Quick throw, the shoulder and the wheel's weapons are the game's own actions, which no pad button has (build 1.0.2.1).
+
+### The Visix layout (the default before 1.0.0)
+`profile = visix`: on foot, in the HUD and hand to hand the PC keys of Red Dead Redemption 2, at the wheel and in the air those of Grand Theft Auto V. The game knows only the pad's buttons, so two actions of one button share its keys, and the key caps on the screen name the on-foot keys (for `X` that is `R`: `F` gets out of a vehicle).
 
 | Keys | Pad | On foot | In a vehicle | Pilot's seat |
 |---|---|---|---|---|
@@ -77,9 +107,9 @@ The vehicle keys need `keyboard_driving`, which the launcher turns on for keyboa
 Xbox One and Series pads have a motor in each trigger. `F10` → Controls → **Xbox trigger vibration** (also in the launcher; `LARP_IMPULSE_TRIGGERS`, on) drives them: braking and ABS on the left, wheelspin, sliding, gear shifts and a damaged engine on the right, crashes and landings on both. It needs exactly one Xbox pad, by cable or the Xbox wireless adapter; over Bluetooth Windows may not offer these motors. With any other set of pads nothing changes. The vehicle part is for build `1.0.2.1`.
 
 ### Controls profiles
-`F10` → Controls starts with a **Controls profile** row. **Visix (default)** is the first table above, **Modern PC** the second (the ini names follow Xbox buttons: `sprint` is A, `jump` is X, `crouch` is L3). **Classic PC** maps traditional PC action-game keys onto the title's Default pad scheme so the in-game *effects* match: `Shift` runs (L3, not A), `Space` jumps (A, not X), `Ctrl` crouches (B, not L3), `F`/`E` interact or enter (Y), `Q` takes cover (RB), `Tab` is the loadout (LB), `C` looks behind (R3), `Caps Lock` is Focus, `Mouse3`/`B` melee (X), `V`/`M` the map (View), `T` the phone, and — in a vehicle — `G` horn (L3), `Q` radio / vehicle menu (D-pad Left), `H` headlights (B), `Space` handbrake (A); in an aircraft's pilot seat the flight keys (below); `Mouse4` / `Mouse5` held for the puzzle drag (below). A `profile = classic` file written before those keys existed stays Classic PC and takes them at the next start. Picking a preset replaces every binding (sensitivity and the other options stay); changing even one binding turns the profile into **Custom**. It is saved as `profile = visix|modern|classic|custom` in `controls.ini`; a file without that line is Visix when it binds nothing, Modern or Classic PC when it holds exactly that layout, and Custom otherwise, so existing files keep working unchanged. This Classic PC mapping is for the title's **Default** control scheme (not Classic).
+`F10` → Controls starts with a **Controls profile** row. **Darner (default)** is the first table above, **Visix** the second, **Modern PC** the third (the ini names follow Xbox buttons: `sprint` is A, `jump` is X, `crouch` is L3). **Classic PC** maps traditional PC action-game keys onto the title's Default pad scheme so the in-game *effects* match: `Shift` runs (L3, not A), `Space` jumps (A, not X), `Ctrl` crouches (B, not L3), `F`/`E` interact or enter (Y), `Q` takes cover (RB), `Tab` is the loadout (LB), `C` looks behind (R3), `Caps Lock` is Focus, `Mouse3`/`B` melee (X), `V`/`M` the map (View), `T` the phone, and — in a vehicle — `G` horn (L3), `Q` radio / vehicle menu (D-pad Left), `H` headlights (B), `Space` handbrake (A); in an aircraft's pilot seat the flight keys (below); `Mouse4` / `Mouse5` held for the puzzle drag (below). A `profile = classic` file written before those keys existed stays Classic PC and takes them at the next start. Picking a preset replaces every binding (sensitivity and the other options stay); changing even one binding turns the profile into **Custom**. It is saved as `profile = visix|modern|classic|custom` in `controls.ini`; a file without that line is Visix when it binds nothing, Modern or Classic PC when it holds exactly that layout, and Custom otherwise, so existing files keep working unchanged. This Classic PC mapping is for the title's **Default** control scheme (not Classic).
 
-**Darner** has the keys of Darner's native build: Shift runs, Space jumps, R reloads, Ctrl crouches, F enters and leaves, Q or Mouse5 takes cover, C or Mouse3 looks behind, CapsLock or Mouse4 focuses, Alt gives the mouse the right stick; at the wheel N is the horn and H the lights; in the air Q / E yaw, Shift / Ctrl pitch and G the landing gear. On foot the mouse wheel changes the weapon, G throws at once and X changes the shoulder. The Visix profile stays the default and keeps its keys.
+**Darner**, the default, has the keys of Darner's native build: Shift runs, Space jumps, R reloads, Ctrl crouches, F enters and leaves, Q or Mouse5 takes cover, C or Mouse3 looks behind, CapsLock or Mouse4 focuses, Alt gives the mouse the right stick; at the wheel N is the horn and H the lights; in the air Q / E yaw, Shift / Ctrl pitch and G the landing gear. On foot the mouse wheel changes the weapon, G throws at once and X changes the shoulder. The Visix profile stays the default and keeps its keys.
 
 These last three work the game's own actions, which no pad button has (build `1.0.2.1`, through its script function for that): `next_weapon`, `previous_weapon`, `quick_throw` and `switch_shoulder` in `controls.ini`, unbound outside the Darner profile. `WheelUp` and `WheelDown` name the mouse wheel for the first two; on the phone, in menus, on the map, in the weapon wheel and in vehicles it stays D-pad Left / Right.
 

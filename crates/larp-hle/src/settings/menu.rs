@@ -12,7 +12,8 @@ use larp_gpu::overlay::{self, Band, Panel, Row, Span, Tone};
 
 use crate::modules::gameinput::mouse;
 
-use super::{Pick, QUEUED, State, consoles, file, save, share, state};
+use super::trainer::Entry;
+use super::{Pick, QUEUED, State, consoles, file, save, share, state, trainer};
 
 /// The menu's actions, as bits of what is held.
 pub const UP: u32 = 1;
@@ -54,10 +55,14 @@ const ABOUT_ROWS: usize = 2;
 /// Rows of when its change takes effect.
 const EFFECT_ROWS: usize = 2;
 
-const PAGE_COUNT: usize = 3;
+const PAGE_COUNT: usize = 4;
 const TAB_PICTURE: usize = 0;
 const TAB_CONTROLS: usize = 1;
 const TAB_UNTESTED: usize = 2;
+/// The last one: it is not there with the trainer locked ([`page_count`]).
+const TAB_TRAINER: usize = 3;
+/// Rows under the trainer's list: what its row does, or how it went.
+const TRAINER_ROWS: usize = ABOUT_ROWS + EFFECT_ROWS + 1;
 
 /// Look sensitivity multiplier presets offered in `F10 -> Controls`.
 const SENS_STEPS: &[f32] = &[
@@ -133,6 +138,8 @@ pub(super) struct Menu {
     /// The menu's own file (style, console, see-through and the start
     /// options), as key and value; `None` until read.
     values: Option<std::collections::BTreeMap<String, String>>,
+    /// Opened from the title's pause menu: in the new look until it closes, whatever the style.
+    in_new_look: bool,
     /// Where the cursor is in the new look.
     pub(super) look: super::look::Place,
 }
@@ -164,9 +171,19 @@ pub(super) fn set_value(s: &mut State, key: &str, to: Option<&str>) {
     }
 }
 
-/// Whether the classic panel is shown: it is unless the menu file asks for the new look.
+/// Whether F10 has the classic panel: it does unless the menu file asks for the new look.
 pub(super) fn classic(s: &State) -> bool {
     value(s, "style").as_deref() != Some("new")
+}
+
+/// Whether the menu shows as the classic panel now.
+fn shows_classic(s: &State) -> bool {
+    classic(s) && !s.menu.in_new_look
+}
+
+/// The classic panel's tabs: the trainer's is not there while it is locked or off.
+fn page_count() -> usize {
+    if crate::trainer::locked() { PAGE_COUNT - 1 } else { PAGE_COUNT }
 }
 
 /// The console chosen for the next start (true: Series S).
@@ -209,6 +226,11 @@ pub(super) fn switch_console(s: &mut State) {
 pub(super) fn switch_style(s: &mut State) {
     let to = !classic(s);
     set_value(s, "style", Some(if to { "classic" } else { "new" }));
+    // Picked by hand, it shows at once.
+    s.menu.in_new_look = false;
+    if to {
+        settle(s);
+    }
 }
 
 /// The options of a settings page (`TAB_PICTURE` or `TAB_UNTESTED`), by index.
@@ -218,20 +240,19 @@ fn on_page(s: &State, page: usize) -> Vec<usize> {
         TAB_UNTESTED => Page::Untested,
         _ => return Vec::new(),
     };
-    let mut list: Vec<usize> = (0..s.opts.len())
-        .filter(|&i| s.opts[i].def.page == target)
-        .collect();
-    // The first page ends with the menu's style (the way to the new look) and
-    // the export and import of the settings.
+    let options = (0..s.opts.len()).filter(|&i| s.opts[i].def.page == target);
+    // The first page starts with the menu's style (the way to the new look) and
+    // ends with the export and import of the settings.
     if page == TAB_PICTURE {
-        list.extend([STYLE_ROW, EXPORT_ROW, IMPORT_ROW]);
+        std::iter::once(STYLE_ROW).chain(options).chain([EXPORT_ROW, IMPORT_ROW]).collect()
+    } else {
+        options.collect()
     }
-    list
 }
 
 /// The menu's style as a row of the classic panel (not one of the options).
 const STYLE_ROW: usize = usize::MAX;
-/// The settings export and import, rows of the classic panel after the style.
+/// The settings export and import, the last rows of the classic panel's first page.
 const EXPORT_ROW: usize = usize::MAX - 1;
 const IMPORT_ROW: usize = usize::MAX - 2;
 
@@ -461,8 +482,16 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
     true
 }
 
+/// Opens the menu in the new look, whatever style is kept, until it closes or one is picked.
+#[cfg(windows)]
+pub(super) fn open_in_new_look(s: &mut State) {
+    s.menu.in_new_look = true;
+    open_now(s);
+}
+
 /// Opens the menu where it was.
 pub(super) fn open_now(s: &mut State) {
+    settle(s);
     s.menu.open = true;
     super::set_menu_open(true);
     s.menu.swallow = false;
@@ -472,6 +501,7 @@ pub(super) fn open_now(s: &mut State) {
 pub(super) fn close(s: &mut State) {
     s.menu.open = false;
     s.menu.look.choosing = None;
+    s.menu.in_new_look = false;
     super::set_menu_open(false);
     s.menu.edit = None;
     s.menu.rebind = None;
@@ -495,14 +525,37 @@ fn keep_cursor_in_view(s: &mut State) {
     }
 }
 
+/// The classic panel's cursor on a tab and a row that are there: the new look opens the trainer's
+/// pages too, and locks it.
+fn settle(s: &mut State) {
+    if s.menu.page >= page_count() {
+        s.menu.page = TAB_PICTURE;
+    }
+    if s.menu.page == TAB_TRAINER {
+        let last = trainer::entries().len().saturating_sub(1);
+        s.menu.cursor[TAB_TRAINER] = s.menu.cursor[TAB_TRAINER].min(last);
+    }
+    keep_cursor_in_view(s);
+}
+
+/// The tab `by` tabs on, around the ends.
+fn turn_page(s: &mut State, by: usize) {
+    s.menu.page = (s.menu.page + by) % page_count();
+    settle(s);
+}
+
 fn act_on(s: &mut State, act: u32) {
-    if !classic(s) {
+    if !shows_classic(s) {
         super::look::act_on(s, act);
         return;
     }
     let page = s.menu.page;
     if page == TAB_CONTROLS {
         act_on_controls(s, act);
+        return;
+    }
+    if page == TAB_TRAINER {
+        act_on_trainer(s, act);
         return;
     }
     let list = on_page(s, page);
@@ -540,9 +593,9 @@ fn act_on(s: &mut State, act: u32) {
     } else if act & DOWN != 0 {
         s.menu.cursor[page] = (at + 1) % list.len();
     } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (page + PAGE_COUNT - 1) % PAGE_COUNT;
+        turn_page(s, page_count() - 1);
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (page + 1) % PAGE_COUNT;
+        turn_page(s, 1);
     } else if act & CONFIRM != 0 && !special(o) {
         match s.opts[o].def.env.filter(|_| s.opts[o].env.is_some()) {
             Some(var) => {
@@ -713,7 +766,7 @@ fn apply_control_edit(s: &mut State, row: ControlRow, idx: usize) {
         ControlRow::ResetDefaults => match idx {
             1 => mouse::reset_defaults().map(|p| {
                 format!(
-                    "Reset all controls to Standard PC defaults ({}).",
+                    "Reset all controls to the default layout, Darner ({}).",
                     p.file_name().unwrap_or_default().to_string_lossy()
                 )
             }),
@@ -772,9 +825,9 @@ fn act_on_controls(s: &mut State, act: u32) {
     } else if act & DOWN != 0 {
         s.menu.cursor[TAB_CONTROLS] = (at + 1) % rows.len();
     } else if act & (LEFT | PREV_PAGE) != 0 {
-        s.menu.page = (TAB_CONTROLS + PAGE_COUNT - 1) % PAGE_COUNT;
+        turn_page(s, page_count() - 1);
     } else if act & (RIGHT | NEXT_PAGE) != 0 {
-        s.menu.page = (TAB_CONTROLS + 1) % PAGE_COUNT;
+        turn_page(s, 1);
     } else if act & CONFIRM != 0 {
         match cur {
             ControlRow::Enabled if mouse::controls_mode() == mouse::ControlsMode::Pad => {
@@ -802,6 +855,174 @@ fn act_on_controls(s: &mut State, act: u32) {
         return;
     }
     keep_cursor_in_view(s);
+}
+
+/// The values of a trainer row that Enter opens and left and right go through, and the one it
+/// has; none for a row Enter acts on at once (a section, a switch, an action).
+fn trainer_values(entry: Entry) -> Option<(Vec<String>, usize)> {
+    match entry {
+        Entry::Class(c) => Some(trainer::class_values(c)),
+        Entry::Option(i) if crate::trainer::is_list(i) => Some(trainer::values(i)),
+        _ => None,
+    }
+}
+
+fn act_on_trainer(s: &mut State, act: u32) {
+    let list = trainer::entries();
+    let at = s.menu.cursor[TAB_TRAINER].min(list.len().saturating_sub(1));
+    let Some(&entry) = list.get(at) else { return };
+    s.menu.note = None;
+    if let Some(e) = s.menu.edit
+        && let Some((names, _)) = trainer_values(entry)
+    {
+        let n = names.len().max(1);
+        if act & (UP | LEFT) != 0 {
+            s.menu.edit = Some((e + n - 1) % n);
+        } else if act & (DOWN | RIGHT) != 0 {
+            s.menu.edit = Some((e + 1) % n);
+        } else if act & CONFIRM != 0 {
+            s.menu.edit = None;
+            let e = e.min(n - 1);
+            s.menu.note = match entry {
+                Entry::Class(c) => {
+                    trainer::pick_vehicle(c, e);
+                    Some(trainer::spawn_picked(c))
+                }
+                Entry::Option(i) => {
+                    let note = Some(trainer::pick(&s.path, i, e)).filter(|n| *n != trainer::label(i));
+                    if trainer::enter_runs(i) { Some(trainer::run(i)) } else { note }
+                }
+                Entry::Section(_) => None,
+            };
+        } else if act & BACK != 0 {
+            s.menu.edit = None;
+        }
+        return;
+    }
+    s.menu.edit = None;
+    if act & UP != 0 {
+        s.menu.cursor[TAB_TRAINER] = (at + list.len() - 1) % list.len();
+    } else if act & DOWN != 0 {
+        s.menu.cursor[TAB_TRAINER] = (at + 1) % list.len();
+    } else if act & (LEFT | PREV_PAGE) != 0 {
+        turn_page(s, page_count() - 1);
+    } else if act & (RIGHT | NEXT_PAGE) != 0 {
+        turn_page(s, 1);
+    } else if act & CONFIRM != 0 {
+        match entry {
+            Entry::Section(k) => {
+                trainer::set_page(Some(k));
+                s.menu.cursor[TAB_TRAINER] = 0;
+            }
+            Entry::Option(i) if trainer::is_toggle(i) => {
+                s.menu.note = trainer::set(&s.path, i, !crate::trainer::is_on(i));
+            }
+            Entry::Option(i) if trainer::is_all_off(i) => s.menu.note = Some(trainer::all_off(&s.path)),
+            Entry::Option(i) if !crate::trainer::is_list(i) => s.menu.note = Some(trainer::run(i)),
+            _ => s.menu.edit = trainer_values(entry).map(|(_, now)| now),
+        }
+    } else if act & BACK != 0 {
+        // From a section's page to the sections, on the one it was.
+        let Some(k) = trainer::page() else {
+            close(s);
+            return;
+        };
+        trainer::set_page(None);
+        s.menu.cursor[TAB_TRAINER] = k;
+    }
+    settle(s);
+}
+
+/// The trainer's tab in the classic panel: the sections, or a section's rows.
+fn trainer_panel(s: &State) -> Panel {
+    let list = trainer::entries();
+    let at = s.menu.cursor[TAB_TRAINER].min(list.len().saturating_sub(1));
+    let top = s.menu.top[TAB_TRAINER];
+    let t = larp_core::i18n::text;
+    let mut rows = vec![title_row(TAB_TRAINER)];
+    let heading = trainer::page().map_or_else(|| t("look.tab.trainer").to_owned(), trainer::fold_label);
+    rows.push(row(
+        Band::Plain,
+        vec![
+            span(1, heading, Tone::Dim),
+            span(WHEN_AT + 6, format!("{}/{}", at + 1, list.len()), Tone::Dim),
+        ],
+    ));
+    rows.push(rule());
+    // The sections are few: what the list leaves free goes to the credit and the warning.
+    let slots = if trainer::page().is_none() { list.len().min(VISIBLE) } else { VISIBLE };
+    let width = (COLUMNS - 2) as usize;
+    let edit = s.menu.edit.filter(|_| list.get(at).is_some_and(|&e| trainer_values(e).is_some()));
+    for slot in 0..slots {
+        let Some(&entry) = list.get(top + slot) else {
+            rows.push(row(Band::Plain, Vec::new()));
+            continue;
+        };
+        let selected = top + slot == at;
+        let (label, value) = match entry {
+            Entry::Section(k) => (trainer::fold_label(k), trainer::fold_value(k)),
+            Entry::Class(c) => (trainer::class_label(c), trainer_value(trainer::class_values(c), None)),
+            Entry::Option(i) => (trainer::label(i), trainer_value(trainer::values(i), None)),
+        };
+        let value = match trainer_values(entry).filter(|_| selected && edit.is_some()) {
+            Some(values) => format!("< {} >", trainer_value(values, edit)),
+            None => value,
+        };
+        // A long label pushes its value on.
+        let value_at = VALUE_AT.max(LABEL_AT + larp_core::i18n::display_width(&label) as u16 + 1);
+        let on = matches!(entry, Entry::Option(i) if crate::trainer::is_on(i) || crate::trainer::group_is_on(i));
+        rows.push(row(
+            if selected { Band::Selected } else { Band::Plain },
+            vec![
+                span(LABEL_AT, label, if selected { Tone::Heading } else { Tone::Text }),
+                span(value_at, value, if on { Tone::Now } else { Tone::Value }),
+            ],
+        ));
+    }
+    rows.push(rule());
+    let ready = crate::trainer::ready();
+    let mut under: Vec<(String, Tone)> = Vec::new();
+    match list.get(at) {
+        Some(Entry::Section(_)) | None => under.push((t("trainer.fold.about").to_owned(), Tone::Text)),
+        Some(&Entry::Class(c)) => {
+            // (Its how-to is the new look's, where no Enter comes first.)
+            under.push((t(trainer::class_about(c).0).to_owned(), Tone::Text));
+            if let Some(stage) = trainer::spawn_stage_of(c) {
+                under.push((t(stage).to_owned(), Tone::Later));
+            }
+        }
+        Some(&Entry::Option(i)) => under.push((trainer::about(i), Tone::Text)),
+    }
+    if trainer::page().is_none() {
+        under.push((t("trainer.warning").to_owned(), Tone::Later));
+        under.push((t("trainer.credit").to_owned(), Tone::Dim));
+    }
+    let notes = match &s.menu.note {
+        Some(note) => vec![note.clone()],
+        // The last of them is the warning, which the sections show.
+        None => trainer::notes().into_iter().filter(|n| !n.starts_with('\t')).collect(),
+    };
+    under.extend(notes.into_iter().map(|n| (n, if ready { Tone::Later } else { Tone::Fixed })));
+    let mut lines: Vec<Row> = under
+        .into_iter()
+        .flat_map(|(text, tone)| wrap(&text, width).into_iter().map(move |l| row(Band::Plain, vec![span(1, l, tone)])))
+        .collect();
+    lines.resize_with(VISIBLE - slots + TRAINER_ROWS, || row(Band::Plain, Vec::new()));
+    rows.extend(lines);
+    rows.push(rule());
+    let hints = t(if edit.is_some() { "menu.hints.edit" } else { "menu.hints.browse" });
+    rows.push(row(Band::Plain, vec![span(1, close_up(hints), Tone::Dim)]));
+    Panel { columns: COLUMNS, rows }
+}
+
+/// The hints with less room between them if the panel is too narrow for them otherwise.
+fn close_up(hints: &str) -> String {
+    if larp_core::i18n::display_width(hints) > (COLUMNS - 2) as usize { hints.replace("   ", "  ") } else { hints.to_owned() }
+}
+
+/// The value a trainer row shows: the one at `edit`, or the one it has.
+fn trainer_value((names, now): (Vec<String>, usize), edit: Option<usize>) -> String {
+    names.get(edit.unwrap_or(now)).cloned().unwrap_or_default()
 }
 
 /// The file's value of option `o` becomes `to`: written to the file at
@@ -949,11 +1170,13 @@ pub(super) fn setting_about(def: &larp_game::settings::Setting) -> &str {
 
 fn title_row(page: usize) -> Row {
     let mut title = vec![span(1, larp_core::i18n::text("menu.title"), Tone::Heading)];
-    let page_names = [
+    let all_names: [&str; PAGE_COUNT] = [
         larp_core::i18n::text("menu.page.picture"),
-        larp_core::i18n::lookup("menu.page.controls").unwrap_or("Controls"),
+        larp_core::i18n::text("look.tab.controls"),
         larp_core::i18n::text("menu.page.untested"),
+        larp_core::i18n::text("look.tab.trainer"),
     ];
+    let page_names = &all_names[..page_count()];
     let tabs_width: u16 = page_names
         .iter()
         .map(|name| larp_core::i18n::display_width(name) as u16 + 4)
@@ -980,7 +1203,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Controls profile",
             mouse::profile().label().to_owned(),
             "preset",
-            "Visix = Red Dead Redemption 2's keys on foot and Grand Theft Auto V's in vehicles, Modern PC = the layout of earlier versions, Classic PC = traditional PC action layout. Picking one replaces every binding; changing even one binding turns it into Custom.",
+            "Darner = the default, Visix Hustler's layout. Visix = RDR2's keys on foot, GTA V's in vehicles. Modern / Classic PC = older layouts. Picking one replaces every binding; changing one makes it Custom.",
         ),
         ControlRow::Enabled => (
             "Mouse & keyboard",
@@ -1042,7 +1265,7 @@ fn control_row_info(item: ControlRow) -> (&'static str, String, &'static str, &'
             "Reset / Preset",
             "choose...".to_owned(),
             "action",
-            "Reset to Standard PC defaults or apply Standard FPS preset (crouch=Shift, sprint=Ctrl).",
+            "Reset to the default layout (Darner) or apply Standard FPS preset (crouch=Shift, sprint=Ctrl).",
         ),
     }
 }
@@ -1120,7 +1343,7 @@ fn show_controls(s: &State) {
     } else if let Some(ControlRow::Bind(i)) = list.get(at).copied() {
         format!(
             "Default: {}. Applies immediately and updates controls.ini (keycap prompts update on restart).",
-            mouse::CONTROLS[i].default_text
+            mouse::default_binding(i)
         )
     } else {
         "Applies immediately and updates controls.ini. Hotkeys while captured: [ / ] adjust sensitivity."
@@ -1180,7 +1403,7 @@ fn show_controls(s: &State) {
 /// The menu as it stands, shown from the next present: the new look, or
 /// the classic panel if it is chosen or the new look cannot be painted.
 fn show(s: &State) {
-    if !classic(s) && super::look::show(s) {
+    if !shows_classic(s) && super::look::show(s) {
         return;
     }
     show_classic(s);
@@ -1193,6 +1416,11 @@ fn show_classic(s: &State) {
         show_controls(s);
         return;
     }
+    overlay::show(if page == TAB_TRAINER { trainer_panel(s) } else { options_panel(s, page) });
+}
+
+/// A settings page in the classic panel.
+fn options_panel(s: &State, page: usize) -> Panel {
     let list = on_page(s, page);
     let at = s.menu.cursor[page].min(list.len().saturating_sub(1));
     let top = s.menu.top[page];
@@ -1335,16 +1563,129 @@ fn show_classic(s: &State) {
     } else {
         larp_core::i18n::text("menu.hints.browse")
     };
-    rows.push(row(Band::Plain, vec![span(1, hints, Tone::Dim)]));
-    overlay::show(Panel {
-        columns: COLUMNS,
-        rows,
-    });
+    rows.push(row(Band::Plain, vec![span(1, close_up(hints), Tone::Dim)]));
+    Panel { columns: COLUMNS, rows }
 }
 
 #[cfg(test)]
 mod release_tests {
     use super::*;
+
+    fn a_state(style: &str) -> State {
+        let mut s = State {
+            path: std::path::PathBuf::from("no-such-folder/settings.ini"),
+            file: file::File::parse(""),
+            opts: larp_game::settings::SETTINGS
+                .iter()
+                .map(|def| crate::settings::Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
+                .collect(),
+            menu: Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+            seen: Default::default(),
+        };
+        s.menu.values = Some([("style".to_owned(), style.to_owned())].into());
+        s
+    }
+
+    /// From the title's pause menu the new look shows once; the style F10 has is not touched.
+    #[cfg(windows)]
+    #[test]
+    fn the_pause_menu_s_entry_shows_the_new_look_and_leaves_f10_s_style() {
+        let mut s = a_state("classic");
+        assert!(shows_classic(&s));
+        open_in_new_look(&mut s);
+        assert!(!shows_classic(&s) && classic(&s));
+        close(&mut s);
+        assert!(shows_classic(&s), "F10 after it is the classic panel");
+        assert!(classic(&a_state("anything")) && !classic(&a_state("new")), "classic is the default");
+    }
+
+    #[test]
+    fn the_style_is_the_first_row_of_the_first_tab() {
+        let s = a_state("classic");
+        let list = on_page(&s, TAB_PICTURE);
+        assert_eq!((list[0], s.menu.page, s.menu.cursor[0]), (STYLE_ROW, TAB_PICTURE, 0));
+        assert_eq!(list[list.len() - 2..], [EXPORT_ROW, IMPORT_ROW]);
+        assert_eq!(list.iter().filter(|&&o| special(o)).count(), 3);
+    }
+
+    /// The classic panel's trainer: a page a section with every option on one of them, a list row
+    /// opened with Enter, back to the section it was, and never more rows than the other tabs.
+    #[test]
+    fn the_classic_panel_has_the_trainer_s_pages_too() {
+        use crate::trainer::{ACTIONS, Section};
+        let _one = trainer::page_lock();
+        trainer::set_page(None);
+        let mut s = a_state("classic");
+        act_on(&mut s, PREV_PAGE);
+        assert_eq!(s.menu.page, TAB_TRAINER, "the last tab");
+        let first = texts(&trainer_panel(&s));
+        assert!(first.contains("worldsmithh"), "the credit shows:\n{first}");
+        let height = trainer_panel(&s).rows.len();
+        assert_eq!(height, 3 + VISIBLE + 1 + TRAINER_ROWS + 2);
+        let (mut found, mut lists) = (0, 0);
+        for k in 0..Section::ALL.len() {
+            s.menu.cursor[TAB_TRAINER] = k;
+            act_on(&mut s, CONFIRM);
+            assert_eq!((trainer::page(), s.menu.cursor[TAB_TRAINER]), (Some(k), 0));
+            let rows = trainer::entries();
+            found += rows.iter().filter(|e| matches!(e, Entry::Option(_))).count();
+            for (at, &entry) in rows.iter().enumerate() {
+                assert_eq!(s.menu.cursor[TAB_TRAINER], at);
+                let panel = trainer_panel(&s);
+                assert_eq!(panel.rows.len(), height);
+                assert_eq!(panel.rows.iter().filter(|r| r.band == Band::Selected).count(), 1, "the row picked is in view");
+                if let Some((names, now)) = trainer_values(entry) {
+                    lists += 1;
+                    act_on(&mut s, CONFIRM);
+                    assert_eq!(s.menu.edit, Some(now));
+                    act_on(&mut s, RIGHT);
+                    assert_eq!(s.menu.edit, Some((now + 1) % names.len()));
+                    assert!(texts(&trainer_panel(&s)).contains(&format!("< {} >", names[(now + 1) % names.len()])));
+                    act_on(&mut s, BACK);
+                    assert_eq!((s.menu.edit, trainer_values(entry).unwrap().1), (None, now), "left as it was");
+                }
+                act_on(&mut s, DOWN);
+            }
+            assert_eq!(s.menu.cursor[TAB_TRAINER], 0, "around the end");
+            act_on(&mut s, BACK);
+            assert_eq!((trainer::page(), s.menu.cursor[TAB_TRAINER]), (None, k));
+        }
+        assert!(lists > 10);
+        assert_eq!(found + 1, (0..ACTIONS.len()).filter(|&i| !crate::trainer::in_group(i)).count());
+        // Opened on a page the new look left it on, the cursor is on a row that is there.
+        s.menu.cursor[TAB_TRAINER] = 500;
+        settle(&mut s);
+        assert_eq!(s.menu.cursor[TAB_TRAINER], trainer::entries().len() - 1);
+        act_on(&mut s, NEXT_PAGE);
+        assert_eq!(s.menu.page, TAB_PICTURE);
+    }
+
+    /// The classic panel's first tab and the trainer's as pictures: `<LARP_MENU_SHOT><name>.ppm`,
+    /// in the language `LARP_LANG` names.
+    #[test]
+    #[ignore = "writes pictures; run with LARP_MENU_SHOT"]
+    fn classic_pictures() {
+        let Some(path) = std::env::var_os("LARP_MENU_SHOT") else { return };
+        larp_core::i18n::set_language(std::env::var("LARP_LANG").ok().as_deref());
+        let _one = trainer::page_lock();
+        let write = |name: &str, p: Panel| std::fs::write(format!("{}{name}.ppm", path.to_string_lossy()), overlay::panel_ppm(&p)).unwrap();
+        let mut s = a_state("classic");
+        write("first", options_panel(&s, TAB_PICTURE));
+        s.menu.page = TAB_TRAINER;
+        trainer::set_page(None);
+        write("trainer", trainer_panel(&s));
+        for k in 0..crate::trainer::Section::ALL.len() {
+            trainer::set_page(Some(k));
+            write(&format!("trainer-{k}"), trainer_panel(&s));
+        }
+    }
+
+    fn texts(p: &Panel) -> String {
+        p.rows.iter().flat_map(|r| r.spans.iter().map(|sp| sp.text.as_str())).collect::<Vec<_>>().join("\n")
+    }
 
     #[test]
     fn keys_still_down_after_the_dialog_keep_the_menu_waiting() {

@@ -537,21 +537,43 @@ fn confirm_keys() -> Vec<u8> {
     keys
 }
 
+/// Tells a press from one held on, given what is down at every poll.
+#[cfg(windows)]
+struct Edge(std::sync::atomic::AtomicBool);
+
+#[cfg(windows)]
+impl Edge {
+    /// Whether this poll is a press's first. The release has to be noted as well as the press, so
+    /// the swap is not behind the `&&`: there only the first press of a run was ever fresh, and
+    /// every later one on the pause menu's entry opened the title's own Settings.
+    fn fresh(&self, down: bool) -> bool {
+        let was = self.0.swap(down, std::sync::atomic::Ordering::Relaxed);
+        down && !was
+    }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn every_press_is_a_fresh_one_not_just_the_first() {
+    let press = Edge(std::sync::atomic::AtomicBool::new(false));
+    let polls = [false, true, true, false, false, true, true, false, true];
+    assert_eq!(polls.map(|down| press.fresh(down)), [false, true, false, false, false, true, false, false, true]);
+}
+
 /// A fresh confirm (pad A, or a key that presses it) while the pause menu's own entry is selected
 /// (`crate::pausemenu::confirm`) opens the settings menu, and the press is kept from the title (it
 /// would open its Settings) until it is let go. (Darner's, as what follows.)
 #[cfg(windows)]
 fn pause_entry(pads: &mut [Option<PadState>; PADS], keys: &mut Vec<KeyState>, blocked: bool) {
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    static WAS_DOWN: AtomicBool = AtomicBool::new(false);
+    static PRESS: Edge = Edge(AtomicBool::new(false));
     static TAKEN: AtomicBool = AtomicBool::new(false);
     if !crate::pausemenu::ready() {
         return;
     }
     let confirms = if keys.is_empty() { Vec::new() } else { confirm_keys() };
     let down = pads.iter().flatten().any(|p| p.buttons & A != 0) || keys.iter().any(|k| confirms.contains(&k.virtual_key));
-    // (The swap runs every poll, so a release is remembered.)
-    let fresh = down && !WAS_DOWN.swap(down, Relaxed);
+    let fresh = PRESS.fresh(down);
     let mut take = TAKEN.load(Relaxed);
     if take && !down {
         TAKEN.store(false, Relaxed);

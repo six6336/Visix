@@ -430,6 +430,14 @@ fn scale(panel: &Panel, width: u32, height: u32) -> u32 {
     s
 }
 
+/// `panel` as the settings menu draws it, as a .ppm picture: for the menu's tests.
+pub fn panel_ppm(panel: &Panel) -> Vec<u8> {
+    let picture = raster(panel, Look::menu(1));
+    let mut ppm = format!("P6\n{} {}\n255\n", picture.width, picture.height).into_bytes();
+    ppm.extend(picture.pixels.iter().flatten());
+    ppm
+}
+
 /// A panel drawn: `width` x `height` pixels, RGB, rows top to bottom.
 pub(crate) struct Picture {
     pub(crate) width: u32,
