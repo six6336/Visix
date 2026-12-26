@@ -1,3 +1,7 @@
+> **This file is Darner's, kept as it was.** Here the code is part of Visix, and [Visix's own AGENTS.md](../AGENTS.md) comes
+> first. The technical rules below mostly hold. The addresses, issue numbers, tags, bots and roadmap are Darner's: do not
+> post anything about Visix Hustler there.
+
 # AGENTS.md — Contributor & AI Agent Rules for `TrustNo1/Darner`
 
 Keep work focused, verified, and lightweight. All AI agents (Claude Code, Codex, Cursor, Copilot, custom harnesses) and contributors must follow these rules before creating issues, opening PRs, or posting reviews.

@@ -1,32 +1,61 @@
-# AGENTS.md — Contributor & AI Agent Rules for `larpcity/larp`
+# AGENTS.md: rules for AI agents and contributors
 
-Keep work focused, verified, and lightweight. All AI agents (Claude Code, Codex, Cursor, Copilot, custom harnesses) and contributors must follow these rules before creating issues, opening PRs, or posting reviews.
+This is **Visix** (https://github.com/six6336/Visix). It has two programs in one repository:
 
-## 1. Hard Invariants (Never Violate)
-- **PR #376 PSO blob scoping (`crates/larp-gpu/src/pipeline/blobs.rs`):** Never weaken native Windows per-adapter / per-driver / per-PIX scoping. `legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory` must pass.
-- **Platform gating (`CONTRIBUTING.md` Rule 2):** AMD-only and Linux/Wine-only workarounds must be gated behind `is_amd()` / `on_wine()` or target `amd-test` / `linux-test` — never break Windows NVIDIA `main`.
-- **No binaries or copyrighted assets:** Never commit `.exe`, `.dll`, `.pdb`, `.zip`, game dumps, proprietary SDKs, or trademarked game titles.
-- **Pure LF on `linux/*`:** Every `linux/*.sh` and `linux/*.env` file must be pure LF (`0` CR bytes) and pass `bash -n`.
-- **Valid `locales/*.json`:** Every locale file must parse as valid UTF-8 JSON (checked in Hygiene CI).
-- **Shader cache & milestones:**
-  - `Cache: NONE` (does not touch `crates/larp-shader/`, `shaders/`, `crates/larp-gpu/src/shader_cache.rs`, or blob keys) -> target the active `Cache: NONE` milestone.
-  - `Cache: PARTIAL` / `Cache: FULL` (touches `crates/larp-shader/`, `shaders/`, or `crates/larp-gpu/src/shader_cache.rs`) -> batch into the active `Cache: FULL` milestone. Any new `crates/larp-shader/src/` module outside `emit/by_hash/*.rs` and `emit/sites/table.rs` must be registered in `larp_shader::sources()` (`crates/larp-shader/src/lib.rs`) so stale translations are never silently reused.
+| Folder | What | Based on |
+|---|---|---|
+| `apps/larp`, `crates/`, `shaders/`, `locales/` | Visix: the compatibility layer (`larp.exe`) | larp |
+| `hustler/` | Visix Hustler (`darner.exe`), a Cargo workspace of its own | Darner |
+| `launcher/` | The launcher (C#), the package script, the players' guides | |
 
-## 2. Issues & Bug Reports (NEVER Create Duplicates)
-- **Mandatory search before filing:** Before running `gh issue create` (or opening a new issue), **always search** open and recently closed issues (`gh issue list -R larpcity/larp --state all --search "<keywords>"`).
-- **Append to existing issues instead of opening a new one:** If a matching open issue already exists (same crash code, same GPU/driver symptom, or same feature), **post your hardware, build commit, and logs as a comment (`gh issue comment`) on that existing issue** — do NOT open a duplicate.
-- **Required fields for bug reports:** Exact LARP version/commit, GPU + driver, OS/Proton, profile (`series-s` / `series-x`), env vars/mods, and `bin\larp.exe zip-logs` (plus `LARP_D3D12_DRED=1` for `0x887A0005` / `0x887A0006` GPU hangs).
-- **Stay strictly on-topic:** No speculative threads, off-topic chat, or logless one-liners.
+Read [README.md](README.md) first, then [launcher/README.md](launcher/README.md) or
+[hustler/VISIXHUSTLER.md](hustler/VISIXHUSTLER.md) for the part you change.
 
-## 3. Opening Pull Requests
-- **Check existing PRs first:** Search open PRs (`gh pr list -R larpcity/larp --search "<keywords>"`) before opening a competing PR; contribute to or reference existing work where possible.
-- **One focused change per PR:** No unrelated refactors, formatting sweeps, or mega-PR bundles.
-- **Before / After evidence required for `perf`, `shader`, and `gpu` PRs:** Include measured numbers (`larp translate --jobs 8 <path>` wall time — note `translate` requires an explicit `<path>`, with no `LARP_GAME_DIR` fallback — DXIL byte delta, FPS / frame-time p99, or VRAM/RAM delta). For `larp-shader/`, confirm both **wave32 (NVIDIA)** and **wave64 (AMD)** impact. For `larp-gpu/` / RT, check D3D12/Vulkan spec validity (Debug Layer / validation / DRED).
-- **Regression test required (code/bugfix PRs):** Add a unit test covering the fixed edge case or invariant (not required for pure `docs/`, `locales/*.json`, or `linux/*.sh` PRs).
-- **Honest verification:** Only check build/test/hardware boxes you actually ran.
+## Where things are posted
 
-## 4. Reviewing Pull Requests (Humans & Review Agents)
-- **Always read all existing reviews and comments first** so you never repeat already-raised points or miss fixes pushed in later commits.
-- **Verify against the exact PR head SHA** and real source lines — never guess line numbers or spec rules.
-- **Be concrete and concise:** Cite `file:line`, explain the exact bug/spec rule, and use `COMMENT` (not `APPROVE`) if runtime/hardware checks are still needed.
-- **Fork CI safety:** Never click "Approve and run" on a first-time fork PR modifying `.github/workflows/`, `**/build.rs`, or `**/Cargo.toml` without inspecting those changes first.
+- Issues and pull requests about this code belong in **this repository only**. Never report a problem of Visix or Visix
+  Hustler to larp, LarpCeption, Darner, CoinTosser's Hustler or any other project it is based on: they do not support it.
+- `CONTRIBUTING.md`, `docs/`, `hustler/AGENTS.md`, `hustler/CONTRIBUTING.md` and `hustler/docs/` came from those projects.
+  Their technical notes mostly hold here; their addresses, issue numbers, milestones, branches and support channels do not.
+- Post, push, tag or publish only when the person you work for asked for it. Search the existing issues before a new one.
+
+## Never
+
+- **Commit anything of the game**: its files, code, assets, dumps, keys, or what is made from it on a player's computer
+  (`render.pack`, `render.pipelines`, `created-*.bin`, caches, saves). No links to copies of the game either.
+- **Commit `.exe`, `.dll`, `.pdb` or `.zip` files**, or NVIDIA's, AMD's or Microsoft's runtimes. `build.ps1` and the launcher
+  fetch those from their makers and check them. A changed address needs a new SHA-256 of a file you checked.
+- **Remove a credit or a licence text.** Code taken from another project keeps its author's name in `CREDITS.md`, and is
+  taken from its source, never from a built program. Everything here is GPL-3.0-or-later.
+- **Lower the picture quality or the resolution to gain speed**, or change a player's saved settings without being asked.
+- **Weaken the scoping of the pipeline blobs** by adapter, driver and PIX (`crates/larp-gpu/src/pipeline/blobs.rs`, and the
+  same file in `hustler/crates/darner-gpu`).
+
+## When you change something
+
+- **Shaders and caches.** A change in `crates/larp-shader/`, `shaders/` or `crates/larp-gpu/src/shader_cache.rs` can make every
+  player's shaders be prepared again, which takes long. Say so in the commit or pull request. A new module in
+  `crates/larp-shader/src/` outside `emit/by_hash/` must be listed in `larp_shader::sources()`. The same goes for
+  `hustler/crates/darner-shader`.
+- **Other hardware.** Workarounds for AMD, or for Wine, stay behind `is_amd()` / `on_wine()`.
+- **Texts.** The launcher and the menu are in ten languages: change all of `launcher/lang/*.txt` or `locales/*.json` together.
+  The latter must stay valid JSON. Do not change the line endings of a file.
+- **Options.** `launcher/settings.txt` lists the menu's options and a test compares the two;
+  [launcher/README.md](launcher/README.md) says how to write it anew.
+- **One subject per change**, with a test for a bug that was fixed where one is possible.
+
+## Building and testing
+
+[README.md](README.md) has the build, with `build.ps1` and by hand. Tests, without the game:
+
+```powershell
+cargo test --workspace          # Visix, from the root
+cd hustler
+cargo test --workspace          # Visix Hustler; again in hustler\native for the game's side
+```
+
+Say only what you did: which tests you ran, whether it was seen in the game, and on which graphics card. A number for speed
+needs a measurement before and after, in the same place in the game.
+
+Pushing to `main` or a tag that begins with `v` starts a GitHub build that also adds its programs to the release. Work goes to
+`visix-vram`, and release tags are plain numbers such as `1.0.0`.
