@@ -441,6 +441,17 @@ namespace Visix
             Is(by.Count > 90 && options == by.Count * Say.Codes.Length, true, "options read, each once");
             by["reflex"].Value = "boost"; by["tree_quality"].Value = "high";
             by["display_mode"].Value = "borderless"; by["sensitivity"].Value = "1.5";
+            string env = File.Exists(Paths.EnvFile) ? File.ReadAllText(Paths.EnvFile) : null;
+            Directory.CreateDirectory(Paths.Bin);
+            File.WriteAllText(Paths.EnvFile, "# DLSS: M or K\nLARP_DLSS_PRESET=M\nLARP_UI_HALF=1\n");
+            Option model = by["LARP_DLSS_PRESET"];
+            Is(model.Value + string.Join("", model.Choices(50).ConvertAll(delegate(Choice c) { return c.Value; }).ToArray()), "MMKL", "DLSS's model is read from visix.env");
+            model.Value = "K";
+            Is(Engine.Env("", "auto", 50)["LARP_DLSS_PRESET"] + Engine.Env("", "auto", 50)["LARP_UI_HALF"] + File.ReadAllLines(Paths.EnvFile)[0], "K1# DLSS: M or K", "and written there, the rest as it was");
+            model.Value = "J";
+            Is(model.Choices(50).Exists(delegate(Choice c) { return c.Value == "J"; }), true, "a model of the player's own stays");
+            Is(model.Shown(new Machine()).ToString() + Advice.For(new Machine { Gpu = "NVIDIA GeForce RTX 3060 Laptop GPU", VramMb = 6144 }, "1920x1080")["LARP_DLSS_PRESET"] + Advice.For(new Machine { Gpu = "NVIDIA GeForce RTX 5070 Laptop GPU", VramMb = 8188 }, "1920x1080")["LARP_DLSS_PRESET"], "FalseKM", "DLSS's model: RTX only, K advised for 20 and 30");
+            if (env == null) File.Delete(Paths.EnvFile); else File.WriteAllText(Paths.EnvFile, env);
             Is(Ini.Get(Paths.SettingsIni, "reflex") + Ini.Get(Paths.SettingsIni, "tree_quality") + Ini.Get(Paths.MenuIni, "display_mode") + Ini.Get(Paths.ControlsIni, "sensitivity"),
                 "boosthighborderless1.5", "each option goes to its own file");
             by["display_mode"].Value = "windowed"; by["reflex"].Value = "default";

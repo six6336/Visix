@@ -962,6 +962,8 @@ namespace Visix
             // Made frames need a good rate of the game's own first, and memory of the card.
             r["frame_generation"] = "off";
             r["frame_generator"] = Engine.Generator(pc.RtxSeries);
+            // M and L cost RTX 20 and 30 much more: those cards have no FP8.
+            r["LARP_DLSS_PRESET"] = pc.RtxSeries == 20 || pc.RtxSeries == 30 ? "K" : "M";
             r["frame_rate"] = small ? "default" : "60";
             r["texture_detail"] = small ? "1 level down" : "default";
             r["texture_filtering"] = "16x";
@@ -1156,7 +1158,7 @@ namespace Visix
         /// What the main window chooses itself and always writes: it has no "default" here.
         bool Main { get { return Key == "resolution" || Key == "upscaler_mode" || Key == "frame_generation" || Key == "frame_generator"; } }
 
-        string File { get { return Own ? Paths.SettingsIni : Store == "menu" ? Paths.MenuIni : Paths.ControlsIni; } }
+        string File { get { return Own ? Paths.SettingsIni : Store == "menu" ? Paths.MenuIni : Store == "env" ? Paths.EnvFile : Paths.ControlsIni; } }
 
         public string Usual { get { return !Own ? Default.Substring(1) : Main ? null : "default"; } }
 
@@ -1190,6 +1192,8 @@ namespace Visix
                     string text = Key == "stream_budget" && c.Value == "" ? Machine.StreamBudget(VramMb) + " MB" : Name(c.Text);
                     r.Add(Named(c.Value, c.Value, text));
                 }
+                // Another model the player wrote into visix.env stays.
+                if (Store == "env" && !r.Exists(delegate(Choice c) { return c.Value == kept; })) r.Add(new Choice(kept, kept));
                 return r;
             }
             string fallen = Main ? null : Fallen(), now = Plain(kept);
@@ -1219,7 +1223,7 @@ namespace Visix
                 return System.IO.File.Exists(Path.Combine(Paths.Bin, "reflex2", "sl.latewarp.dll")) ||
                     System.IO.File.Exists(Path.Combine(Paths.Bin, "streamline", "sl.latewarp.dll"));
             if (Key == "reflex" || Key == "nvapi_cvv") return pc.Nvidia;
-            return Key != "ray_reconstruction" || pc.RtxSeries > 0;
+            return Key != "ray_reconstruction" && Store != "env" || pc.RtxSeries > 0;
         }
 
         static string Name(string text)
@@ -1275,6 +1279,16 @@ namespace Visix
                         string name = s[s.Count - 1].Key;
                         s.Find(delegate(KeyValuePair<string, List<Option>> x) { return x.Key == name; }).Value.Add(o);
                     }
+                }
+            // DLSS's model is no option of the menu: a line of visix.env, read when the game starts.
+            foreach (OptionTab t in tabs)
+                foreach (KeyValuePair<string, List<Option>> s in t.Sections)
+                {
+                    int at = s.Value.FindIndex(delegate(Option x) { return x.Key == "upscaler_mode"; });
+                    if (at < 0) continue;
+                    var model = new Option { Store = "env", Key = "LARP_DLSS_PRESET", Label = "dlss.model", About = "dlss.model.about", Default = "=M", First = "" };
+                    foreach (string v in new[] { "M", "K", "L" }) model.Values.Add(new Choice(v, v));
+                    s.Value.Insert(at + 1, model);
                 }
             foreach (OptionTab t in tabs) t.Sections.RemoveAll(delegate(KeyValuePair<string, List<Option>> s) { return s.Value.Count == 0; });
             tabs.RemoveAll(delegate(OptionTab t) { return t.Sections.Count == 0; });

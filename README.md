@@ -57,7 +57,7 @@ Notepad, change the line, save, and start again. They are for Visix, not for Vis
 |---|---|---|
 | `LARP_DSTORAGE_WORKERS=6` | 6 threads load the map, so that roads and buildings can come faster | With 16 GB of RAM or a weaker processor, if the game stutters: put a `#` in front. It then uses 4 at most. |
 | `LARP_VRAM_GOVERNOR=1` | When the card's memory is full, textures not used for a while and empty blocks are let go. Texture detail is not lowered. Experimental: no gain in speed was measured. | If textures come late or it stutters more: write `0`. |
-| `LARP_DLSS_PRESET=M` | The DLSS model | If far trees look blurred or shimmer: write `K`. |
+| `LARP_DLSS_PRESET=M` | The DLSS model. Also in the launcher: *Detailed settings*, "DLSS model". No effect while Ray Reconstruction is on. | On RTX 20 and 30, where `M` costs much more, or if far trees look blurred or shimmer: `K`. |
 
 ## Building
 
