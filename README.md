@@ -49,18 +49,15 @@ The player's guide: [English](launcher/package/README.txt), [Turkish](launcher/p
 
 ## Settings for your own computer
 
-The package is set up carefully, so that it suits computers it was never tried on. Three values in `bin\visix.env` are a
-matter of your hardware or taste. Close the game, change the line in Notepad, save, and start again. They are for Visix, not
-for Visix Hustler.
+The package has the values its maker plays with, on an RTX 5070 Laptop 8 GB with a Core i7-13650HX and 24 GB of RAM. On a
+weaker computer, or if something looks or runs worse, change these in `bin\visix.env`: close the game, open the file in
+Notepad, change the line, save, and start again. They are for Visix, not for Visix Hustler.
 
-| Line | In the package | What it does |
+| Line | What it does | When to change it |
 |---|---|---|
-| `#LARP_DSTORAGE_WORKERS=6` | Off: up to 4 threads load the map | Take the `#` away for 6 threads. Roads and buildings can load faster, for more processor and memory use. Meant for a strong processor and 24 GB of RAM or more; leave it off with 16 GB. |
-| `LARP_VRAM_GOVERNOR=1` | Not there: off | Add the line to have textures not used for a while, and empty blocks, let go when the card's memory is full. Texture detail is not lowered. Experimental: no gain in speed was measured. |
-| `LARP_DLSS_PRESET=K` | `K` | The DLSS model. `K` was chosen against blur and shimmer in far trees. `M` is the program's own default; try it if you prefer its picture. |
-
-The memory work for 8 GB cards (small blocks, gaps filled tightly, models kept apart from textures) is on in the package.
-If something gets worse, put the line back as it was.
+| `LARP_DSTORAGE_WORKERS=6` | 6 threads load the map, so that roads and buildings can come faster | With 16 GB of RAM or a weaker processor, if the game stutters: put a `#` in front. It then uses 4 at most. |
+| `LARP_VRAM_GOVERNOR=1` | When the card's memory is full, textures not used for a while and empty blocks are let go. Texture detail is not lowered. Experimental: no gain in speed was measured. | If textures come late or it stutters more: write `0`. |
+| `LARP_DLSS_PRESET=M` | The DLSS model | If far trees look blurred or shimmer: write `K`. |
 
 ## Building
 
