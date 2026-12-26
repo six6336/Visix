@@ -13,15 +13,17 @@ Kurulum
    - NVIDIA dosyaları: "İndir"e bas (yaklaşık 118 MB, NVIDIA'nın kendi sayfasından).
 4. OYNA'ya bas.
 
-VisixNative (deneysel, isteğe bağlı)
-  Pakette iki ayrı program var. OYNA, Visix'i açar. Yanındaki düğme VisixNative'i açar: oyunu
-  konsol komutlarını çevirmeden, kendi PC çizicisiyle çalıştırır. Denendiği bilgisayarda daha hızlıydı.
-  - İlk seferde "render.pack hazırla"ya bas. Dosya senin oyunundan, senin bilgisayarında üretilir;
-    ardından ekran kartı için derleme yapılır. En az 12 GB boş yer ister ve uzun sürebilir.
-    "Durdur" ile kesebilirsin, sonra kaldığı yerden devam eder. Bitince düğme "Başlat" olur.
-  - Ayarları, kayıtları ve önbelleği ayrıdır (VisixNative klasörü). Hazırlık bitince Visix
+Visix ve Visix Hustler
+  Pakette iki ayrı program var. Launcher'ın üstünden seçersin; seçimin hatırlanır. OYNA seçili olanı açar.
+  Visix, konsol komutlarını çevirerek çalışır. Visix Hustler (deneysel) oyunu çevirmeden, kendi PC
+  çizicisiyle çalıştırır; denendiği bilgisayarda daha hızlıydı.
+  - Visix Hustler ilk seferde hazırlık ister: "render.pack hazırla"ya bas. Dosya senin oyunundan, senin
+    bilgisayarında üretilir; ardından ekran kartı için derleme yapılır. En az 12 GB boş yer ister ve uzun
+    sürebilir. "Durdur" ile kesebilirsin, sonra kaldığı yerden devam eder. Bitince düğme OYNA olur.
+  - Ayarları, kayıtları ve önbelleği ayrıdır (VisixHustler klasörü). Hazırlık bitince Visix
     kayıtlarını kopyalamayı sorar; sonrasında ikisi birbirini etkilemez.
-  - Ayar menüsü oyunda F1 ile açılır. Launcher'daki ayarlar yalnız Visix içindir.
+  - Launcher'da grafik modu, kumanda, çözünürlük, görüntü kalitesi ve kare üretimi seçili programa
+    yazılır. Visix Hustler'ın diğer ayarları oyunun içindedir: F1 veya F10. Gösterge F3 veya F9.
   - İkisi aynı anda açılamaz.
   - BIOS'ta Resizable BAR açık olmalı. 6 GB ekran kartında ve AMD/Intel kartlarda denenmedi.
   - render.pack oyun içeriğidir. Kimseyle paylaşma, kimseden alma.
@@ -34,9 +36,9 @@ Başka bir sürümün kaydıyla devam etmek
 
 İlk açılış uzun sürer. Gölgelendiriciler senin bilgisayarında hazırlanır; bu sırada
 bilgisayar yavaşlayabilir. Kapatma. Sonraki açılışlar kısalır. Diskte en az 20 GB boş yer bırak
-(VisixNative de hazırlanacaksa 32 GB).
+(Visix Hustler da hazırlanacaksa 32 GB).
 
-Ayarlar
+Ayarlar (Visix)
   Launcher'daki "Ayrıntılı ayarlar" oyundaki F10 menüsünün aynısıdır. Ne yaptığını bilmediğin
   ayarı varsayılanda bırak; "Varsayılana döndür" açık olan sekmeyi sıfırlar. Her değerin
   yanında kimin varsayılanı olduğu yazar: "Yüksek (Series X varsayılanı, PS5 Pro)".
@@ -45,7 +47,7 @@ Ayarlar
   "Visix önerilen" ekran kartına göre ayar seçer; Kaydet'e basmadan bir şey değişmez.
   F10'da yaptığın değişiklikler oyun kapanınca launcher'da da görünür.
 
-Oyun içinde
+Oyun içinde (Visix)
   F10         Ayarlar
   F9          Performans göstergesi
   F7          Birinci şahıs
@@ -111,7 +113,7 @@ Yavaşsa sırayla dene
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatma. Zip'in SHA256 değerini paketi gönderen kişiden iste ve karşılaştır:
-    PowerShell'de:  Get-FileHash .\Visix-2.0.zip
+    PowerShell'de:  Get-FileHash .\Visix-2.1.zip
 
 Sorun olursa
   Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki ...-logs-....zip dosyasını
@@ -131,6 +133,7 @@ Ne kadar denendi
 Lisans
   Visix özgür yazılımdır (GPL-3.0-or-later), garantisi yoktur. LarpCeption, larp, Vodka,
   larp-more-better ve başka projelerin kodundan türetilmiş, değiştirilmiş bir sürümdür.
-  VisixNative, Darner ve Hustler by CoinTosser kodundan türetilmiştir (VisixNative\NOTICE.md).
-  Kaynak kodun tamamı: kaynak\visix-kaynak.zip ve kaynak\visixnative-kaynak.zip. Emeği geçenler: CREDITS.md. Lisanslar: lisanslar\
+  Visix Hustler, Darner'dan türetilmiştir; Darner'ın bu sürümü de CoinTosser'ın Hustler'ı üzerine kuruludur
+  (VisixHustler\NOTICE.md).
+  Kaynak kodun tamamı: kaynak\visix-kaynak.zip ve kaynak\visixhustler-kaynak.zip. Emeği geçenler: CREDITS.md. Lisanslar: lisanslar\
   Oyunun yapımcısıyla, Microsoft, NVIDIA ya da AMD ile bir bağı yoktur.

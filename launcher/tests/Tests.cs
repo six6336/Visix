@@ -285,7 +285,7 @@ namespace Visix
             said = File.ReadAllText(log, Encoding.UTF8);
             Is(said.Contains("[run][" + Path.Combine(game, Paths.GameExe) + "][--execute]"), true, "native: arguments");
             Is(said.Contains("DARNER_DATA_DIR=" + Native.Data) && said.Contains("DARNER_CACHE_DIR=" + Native.Cache) && said.Contains("DARNER_GAME_DIR=" + game)
-                && said.Contains("DARNER_NATIVE_ONLY=1") && said.Contains("DARNER_ENGINE=native"), true, "native: variables");
+                && !said.Contains("DARNER_ENGINE="), true, "native: variables");
             using (Process p = Process.Start(Native.Prepare(game)))
             {
                 said = p.StandardOutput.ReadToEnd(); p.WaitForExit();
@@ -299,9 +299,24 @@ namespace Visix
             File.WriteAllText(Native.Pack, ""); Is(Native.Ready, false, "native: a pack alone is not all");
             File.WriteAllText(Path.Combine(Native.Root, "native", "prepared.txt"), ""); Is(Native.Ready, true, "native: ready");
             Ini.Set(Paths.MenuIni, null, "console", "series-s");
-            Native.First("tr"); Ini.Set(Native.MenuIni, null, "console", "series-x"); Native.First("de");
-            Is(Ini.Get(Native.MenuIni, "language") + Ini.Get(Native.MenuIni, "console") + Ini.Get(Paths.MenuIni, "console"), "trseries-xseries-s", "native: first values once, its own from then on");
-            Saves.Found ours = Saves.Ours();
+            Native.Keep("series-s", "mnk", "1920x1080", "native", "off", "tr", 50);
+            Is(Ini.Get(Native.MenuIni, "language") + Ini.Get(Native.MenuIni, "console") + Ini.Get(Native.MenuIni, "controls") + Ini.Get(Native.MenuIni, "prompts"), "trseries-smnkkeys", "native: the menu's file");
+            Is(Ini.Get(Native.SettingsIni, "resolution") + Ini.Get(Native.SettingsIni, "upscaler_mode") + Ini.Get(Native.SettingsIni, "upscaler") + Ini.Get(Native.SettingsIni, "frame_generation") + Ini.Get(Native.SettingsIni, "frame_generator"),
+                "1920x1080nativedlssoffdlss", "native: the settings' file");
+            Ini.Set(Native.SettingsIni, "picture", "upscaler", "fsr"); Ini.Set(Native.SettingsIni, "picture", "frame_generator", "mvfg"); Ini.Set(Native.SettingsIni, "picture", "gamma", "15");
+            string before = File.Exists(Paths.SettingsIni) ? File.ReadAllText(Paths.SettingsIni) : "", menu = File.ReadAllText(Paths.MenuIni);
+            Native.Keep("series-x", "ps", "2560x1440", "quality", "2x", "de", 50);
+            Is(Ini.Get(Native.SettingsIni, "upscaler") + Ini.Get(Native.SettingsIni, "frame_generator") + Ini.Get(Native.SettingsIni, "gamma") + Ini.Get(Native.MenuIni, "language"), "fsrmvfg15tr", "native: what was chosen in its menu stays");
+            Is(Engine.MenuControls(null, Native.MenuIni) + Ini.Get(Native.MenuIni, "console"), "psseries-x", "native: read back");
+            Is((File.Exists(Paths.SettingsIni) ? File.ReadAllText(Paths.SettingsIni) : "") == before && File.ReadAllText(Paths.MenuIni) == menu, true, "native: nothing of it in Visix's files");
+            Is(Native.Generator(50) + Native.Generator(30) + Native.Generator(0), "dlssfsrfsr", "native: generators");
+            string visix = Saves.Folder;
+            Is(Native.Chosen, false, "native: Visix until it is chosen");
+            Native.Chosen = true;
+            Is(Native.Chosen && Saves.Folder == Native.Folder && Saves.Ours() == null, true, "native: chosen, with saves of its own");
+            Native.Chosen = false;
+            Is(!Native.Chosen && Saves.Folder == visix, true, "native: and back");
+            Saves.Found ours = Saves.Visix();
             Is(ours != null, true, "native: Visix has saves here");
             Saves.Install(ours, Native.Data);
             Saves.Found there = Saves.In(Path.Combine(Native.Folder, "saves"));

@@ -691,8 +691,9 @@ namespace Visix
         const long Most = 4L << 30;
         const int MostEntries = 200000;
 
-        public static string Folder { get { return Path.Combine(Paths.Data, Paths.TitleId); } }
-        public static string Backups { get { return Path.Combine(Paths.Data, "save-backups"); } }
+        /// Of the program chosen in the window.
+        static string Data { get { return Native.Chosen ? Native.Data : Paths.Data; } }
+        public static string Folder { get { return Path.Combine(Data, Paths.TitleId); } }
 
         /// Saves found somewhere: the folder of users, or the zip they are in.
         public class Found
@@ -752,6 +753,7 @@ namespace Visix
         }
 
         public static Found Ours() { return In(Path.Combine(Folder, "saves")); }
+        public static Found Visix() { return In(Path.Combine(Paths.Data, Paths.TitleId, "saves")); }
 
         /// The saves a dropped folder, zip or file belongs to or holds; none if null.
         public static Found Find(string item)
@@ -833,7 +835,7 @@ namespace Visix
 
         /// Puts them in place. What was there is moved to a folder of its own first, whose
         /// path is returned (null: there was nothing). Whatever fails, the old saves stay.
-        public static string Install(Found f) { return Install(f, Paths.Data); }
+        public static string Install(Found f) { return Install(f, Data); }
 
         /// The same into another program's data folder.
         public static string Install(Found f, string data)
@@ -1310,9 +1312,9 @@ namespace Visix
         }
 
         /// Whether the game menu's own file says what `controls` stands for.
-        static bool Says(string controls)
+        static bool Says(string controls, string menu)
         {
-            string c = Ini.Get(Paths.MenuIni, "controls"), p = Ini.Get(Paths.MenuIni, "prompts");
+            string c = Ini.Get(menu, "controls"), p = Ini.Get(menu, "prompts");
             switch (controls)
             {
                 case "mnk": return c == "mnk";
@@ -1323,22 +1325,27 @@ namespace Visix
         }
 
         /// The controls as the game menu's file has them: a change made with F10 is one here.
-        public static string MenuControls(string controls)
+        public static string MenuControls(string controls) { return MenuControls(controls, Paths.MenuIni); }
+
+        /// The same of the menu's file of either program: both have the same names and values.
+        public static string MenuControls(string controls, string menu)
         {
-            foreach (string k in new[] { controls, "auto", "mnk", "ps", "xbox" }) if (k != null && Says(k)) return k;
+            foreach (string k in new[] { controls, "auto", "mnk", "ps", "xbox" }) if (k != null && Says(k, menu)) return k;
             return "auto";
         }
 
         /// The console and the controls go to the game menu's file, not to the command line or the
         /// environment, which would keep the F10 menu from changing them.
-        public static void ToMenu(string console, string controls)
+        public static void ToMenu(string console, string controls) { ToMenu(console, controls, Paths.MenuIni); }
+
+        public static void ToMenu(string console, string controls, string menu)
         {
-            if (Ini.Get(Paths.MenuIni, "console") != console) Ini.Set(Paths.MenuIni, null, "console", console);
-            if (Says(controls)) return;
-            if (controls == "auto") { Ini.Remove(Paths.MenuIni, "controls"); Ini.Remove(Paths.MenuIni, "prompts"); return; }
-            Ini.Set(Paths.MenuIni, null, "controls", controls == "mnk" ? "mnk" : "pad");
-            Ini.Set(Paths.MenuIni, null, "prompts", controls == "mnk" ? "keys" : controls == "ps" ? "playstation" : "xbox");
-            if (controls == "ps") Ini.Set(Paths.MenuIni, null, "ds_triggers", "1");
+            if (Ini.Get(menu, "console") != console) Ini.Set(menu, null, "console", console);
+            if (Says(controls, menu)) return;
+            if (controls == "auto") { Ini.Remove(menu, "controls"); Ini.Remove(menu, "prompts"); return; }
+            Ini.Set(menu, null, "controls", controls == "mnk" ? "mnk" : "pad");
+            Ini.Set(menu, null, "prompts", controls == "mnk" ? "keys" : controls == "ps" ? "playstation" : "xbox");
+            if (controls == "ps") Ini.Set(menu, null, "ds_triggers", "1");
         }
 
         /// Through cmd, so that the output goes straight to the log file and
@@ -1369,13 +1376,13 @@ namespace Visix
         }
     }
 
-    /// VisixNative, the package's second program: it turns the game into a Windows program with a PC
+    /// Visix Hustler (VisixNative before), the package's second program: it turns the game into a Windows program with a PC
     /// renderer of its own. It has its own settings, saves and shader cache, all in its folder; only the
     /// game's folder (read), NVIDIA's and AMD's files are shared. What it draws with, native\render.pack,
     /// is made here from the player's own copy of the game and is never in the package.
     static class Native
     {
-        public static string Root { get { return Path.Combine(Paths.Root, "VisixNative"); } }
+        public static string Root { get { return Path.Combine(Paths.Root, "VisixHustler"); } }
         public static string Program { get { return Path.Combine(Root, "darner.exe"); } }
         public static string Game { get { return Path.Combine(Root, "native", "darner.exe"); } }
         public static string Pack { get { return Path.Combine(Root, "native", "render.pack"); } }
@@ -1386,6 +1393,15 @@ namespace Visix
         public static string MenuIni { get { return Path.Combine(Folder, "menu_style.ini"); } }
         /// The pack, room to make it in, and the pipelines the driver compiles.
         public const int NeedGb = 12;
+        public const string Name = "Visix Hustler";
+        public static string SettingsIni { get { return Path.Combine(Folder, "settings.ini"); } }
+
+        /// Which of the two the window is for. Kept; Visix until the player chooses.
+        public static bool Chosen
+        {
+            get { return Installed && Ini.Get(Paths.LauncherIni, "program") == "hustler"; }
+            set { Ini.Set(Paths.LauncherIni, "visix", "program", value ? "hustler" : "visix"); }
+        }
 
         public static bool Installed { get { return File.Exists(Program); } }
         /// Everything was made once. (A new driver or card is seen to by the program itself, in a window of its own.)
@@ -1407,9 +1423,6 @@ namespace Visix
             p.EnvironmentVariables["DARNER_CACHE_DIR"] = Cache;
             p.EnvironmentVariables["DARNER_GAME_DIR"] = gameDir;
             p.EnvironmentVariables["DARNER_UPDATE_CHECK"] = "0";
-            // Where it cannot run, it says so here; the classic way would translate every shader a second time.
-            p.EnvironmentVariables["DARNER_ENGINE"] = "native";
-            p.EnvironmentVariables["DARNER_NATIVE_ONLY"] = "1";
             foreach (string[] v in new[] { new[] { "DARNER_DLSS_PATH", "dlss" }, new[] { "DARNER_STREAMLINE_DIR", "streamline" }, new[] { "DARNER_FSR_PATH", "fsr" } })
                 if (Directory.Exists(Path.Combine(Paths.Bin, v[1]))) p.EnvironmentVariables[v[0]] = Path.Combine(Paths.Bin, v[1]);
         }
@@ -1447,16 +1460,28 @@ namespace Visix
             return w[3] == "native.step.programs" ? "native.pack" : "native.pipes";
         }
 
-        /// A first start has the language, the console and the controls chosen in this window.
-        public static void First(string language)
+        /// What this window has of its settings, in its own files. They have Visix's names and values, but for DLSS as
+        /// the maker of frames, which is "skodar" there. All else is changed in its own menu.
+        public static void Keep(string console, string controls, string resolution, string quality, string frames, string language, int rtx)
         {
-            if (File.Exists(MenuIni)) return;
-            Ini.Set(MenuIni, null, "language", language);
-            foreach (string k in new[] { "console", "controls", "prompts" })
-            {
-                string v = Ini.Get(Paths.MenuIni, k);
-                if (!string.IsNullOrEmpty(v)) Ini.Set(MenuIni, null, k, v);
-            }
+            Directory.CreateDirectory(Folder);
+            // From here only once: the language is a row of its menu too.
+            if (Ini.Get(MenuIni, "language") == null) Ini.Set(MenuIni, null, "language", language);
+            Engine.ToMenu(console, controls, MenuIni);
+            Set("resolution", resolution);
+            Set("upscaler_mode", quality);
+            if (Unset("upscaler")) Set("upscaler", rtx > 0 ? "dlss" : "fsr");
+            Set("frame_generation", frames);
+            if (Unset("frame_generator")) Set("frame_generator", Generator(rtx));
+        }
+
+        public static string Generator(int rtx) { return rtx >= 40 ? "dlss" : "fsr"; }
+
+        static bool Unset(string key) { string v = Ini.Get(SettingsIni, key); return string.IsNullOrEmpty(v) || v == "default"; }
+
+        static void Set(string key, string value)
+        {
+            if (value != null && Ini.Get(SettingsIni, key) != value) Ini.Set(SettingsIni, "picture", key, value);
         }
 
         public static DateTime Last(string logs)
@@ -1562,13 +1587,14 @@ namespace Visix
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
             quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox(), preset = new ComboBox();
         readonly Dictionary<string, Option> options = OptionTab.ByKey();
-        readonly Button play = new Button(), native = new Button(), unlocker = new Button(), xemfg = new Button(), details = new Button();
-        readonly Label framesName;
+        readonly Button play = new Button(), first = new Button(), second = new Button(), unlocker = new Button(), xemfg = new Button(), details = new Button();
+        readonly Label framesName, title, note, hustler;
+        Label presetName;
         readonly Label status = new Label();
         readonly ProgressBar bar = new ProgressBar();
         string gameDir = "";
         bool busy, running, wasOpen;
-        /// The work that makes VisixNative's files, while it runs.
+        /// The work that makes Visix Hustler's files, while it runs.
         Process making;
         bool stopped;
 
@@ -1599,7 +1625,7 @@ namespace Visix
             BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Normal;
             ClientSize = new Size(S(680), S(644));
 
-            var title = new Label { Text = "VISIX", Font = Theme.Big, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(108), S(12)) };
+            title = new Label { Text = "VISIX", Font = Theme.Big, ForeColor = Theme.Text, AutoSize = true, Location = new Point(S(108), S(12)) };
             var sub = new Label { Text = Say.S("sub"), ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(112), S(56)) };
             Controls.Add(title); Controls.Add(sub);
             AddChoice("", language, 454, 6, Array.ConvertAll(Say.Codes, delegate(string c) { return new Choice(c, Say.Texts(c)["name"]); }));
@@ -1618,8 +1644,8 @@ namespace Visix
             system.Action.Click += delegate { ShaderHeap(); };
             nvidia.Action.Click += delegate { Download(); };
 
-            AddChoice(Say.Menu("look.preset.label"), preset, 20, 323, Array.ConvertAll(Consoles.Presets, delegate(string p) { return new Choice(p, Consoles.Name(p)); }));
-            var said = new Label { Text = Say.S("preset.note"), ForeColor = Theme.Dim, AutoEllipsis = true };
+            presetName = AddChoice(Say.Menu("look.preset.label"), preset, 20, 323, Array.ConvertAll(Consoles.Presets, delegate(string p) { return new Choice(p, Consoles.Name(p)); }));
+            var said = note = new Label { Text = Say.S("preset.note"), ForeColor = Theme.Dim, AutoEllipsis = true };
             bool older = pc.RtxSeries == 20 || pc.RtxSeries == 30;
             said.SetBounds(S(237), S(323), S(older ? 206 : 423), S(48));
             tips.SetToolTip(said, said.Text);
@@ -1650,20 +1676,17 @@ namespace Visix
             Controls.Add(xemfg);
 
             Theme.Flat(play, true); play.Font = Theme.Play; play.Text = Say.S("play");
-            play.SetBounds(S(20), S(494), S(Native.Installed ? 412 : 640), S(50));
-            play.Click += delegate { Play(); };
+            play.SetBounds(S(20), S(494), S(640), S(50));
+            play.Click += delegate { if (Native.Chosen) NativeButton(); else Play(); };
             play.Paint += delegate(object o, PaintEventArgs e) {
                 if (play.Enabled) return;
                 using (var b = new SolidBrush(Theme.Card)) e.Graphics.FillRectangle(b, play.ClientRectangle);
                 TextRenderer.DrawText(e.Graphics, play.Text, play.Font, play.ClientRectangle, Theme.Wait, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             };
             Controls.Add(play);
-            Theme.Flat(native, false); native.Font = Theme.Bold;
-            native.SetBounds(S(440), S(494), S(220), S(50));
-            native.Visible = Native.Installed;
-            native.Click += delegate { NativeButton(); };
-            tips.SetToolTip(native, Say.S("native.tip"));
-            Controls.Add(native);
+            hustler = new Label { Text = Say.S("native.tip") + "\n" + Say.S("native.more"), ForeColor = Theme.Dim, Visible = false };
+            hustler.SetBounds(S(20), S(323), S(640), S(50));
+            Controls.Add(hustler);
             bar.SetBounds(S(20), S(550), S(640), S(6)); bar.Visible = false; Controls.Add(bar);
             status.ForeColor = Theme.Dim; status.SetBounds(S(20), S(560), S(640), S(40)); Controls.Add(status);
 
@@ -1675,6 +1698,16 @@ namespace Visix
             Controls.Add(new Label { Text = "made by six#0189 on Fluxer", ForeColor = Theme.Wait, Font = new Font("Segoe UI", 7.5f),
                 TextAlign = ContentAlignment.MiddleRight, Bounds = new Rectangle(S(400), S(628), S(272), S(15)) });
 
+            if (Native.Installed)
+            {
+                // Two programs: which one, over everything that is about it.
+                foreach (Control c in Controls) if (c.Top >= S(80)) c.Top += S(36);
+                ClientSize = new Size(S(680), S(680));
+                Tab(first, "Visix", 20, false);
+                Tab(second, Native.Name, 344, true);
+                tips.SetToolTip(second, Say.S("native.tip"));
+            }
+            ShowProgram();
             LoadChoices();
             // Kept at once, so that this window and the game's menu never disagree.
             foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.SelectionChangeCommitted += delegate { Keep(); };
@@ -1685,7 +1718,7 @@ namespace Visix
             var timer = new System.Windows.Forms.Timer { Interval = 2000 };
             timer.Tick += delegate {
                 if (busy || running) return;
-                bool open = Engine.Running() || Native.Running();
+                bool open = GameOpen();
                 // A game this window did not start has ended: its F10 changes are read too.
                 if (wasOpen && !open) { LoadChoices(); Refresh3(); } else SetPlay();
                 wasOpen = open;
@@ -1698,6 +1731,34 @@ namespace Visix
                 if (!e.Cancel) StopMaking();
             };
         }
+
+        void Tab(Button b, string name, int x, bool own)
+        {
+            Theme.Flat(b, false); b.Font = Theme.Bold; b.Text = name;
+            b.SetBounds(S(x), S(86), S(316), S(30));
+            b.Click += delegate {
+                if (busy || running || GameOpen() || Native.Chosen == own) return;
+                try { SaveChoices(); Native.Chosen = own; }
+                catch (Exception e) { status.Text = Say.S("write.failed") + " " + e.Message; return; }
+                status.Text = "";
+                ShowProgram(); LoadChoices(); Refresh3();
+            };
+            Controls.Add(b);
+        }
+
+        /// What is there for the program chosen, and what only the other one has.
+        void ShowProgram()
+        {
+            bool own = Native.Chosen;
+            title.Text = own ? "VISIX HUSTLER" : "VISIX";
+            first.BackColor = own ? Theme.Card : Theme.Accent; second.BackColor = own ? Theme.Accent : Theme.Card;
+            first.ForeColor = own ? Theme.Dim : Theme.Text; second.ForeColor = own ? Theme.Text : Theme.Dim;
+            foreach (Control c in new Control[] { preset, presetName, note, details, xemfg, system.Action }) c.Visible = !own;
+            unlocker.Visible = !own && (pc.RtxSeries == 20 || pc.RtxSeries == 30);
+            hustler.Visible = own;
+        }
+
+        static bool GameOpen() { return Engine.Running() || Native.Installed && Native.Running(); }
 
         /// Saves dropped anywhere on the window.
         void Accept(Control c)
@@ -1722,7 +1783,7 @@ namespace Visix
 
         void LoadSaves()
         {
-            if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
             Saves.Found known = null;
             Work(false, delegate { known = Saves.Known(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)); }, delegate {
                 if (known != null)
@@ -1738,7 +1799,7 @@ namespace Visix
 
         void BringIn(string item)
         {
-            if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
             Saves.Found found = null;
             Work(false, delegate { found = Saves.Find(item); }, delegate {
                 if (found == null) { MessageBox.Show(this, Say.S("save.none", item), Say.S("save.load"), MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
@@ -1751,7 +1812,7 @@ namespace Visix
 
         void Install(Saves.Found found)
         {
-            if (Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            if (GameOpen()) { status.Text = Say.S("game.first"); return; }
             string backup = null;
             Work(false, delegate { backup = Saves.Install(found); }, delegate {
                 status.Text = Say.S("save.done") + (backup == null ? "" : " " + Say.S("save.kept", backup));
@@ -1765,13 +1826,14 @@ namespace Visix
         {
             string code = Picked(language);
             if (code == null || code == Say.Code) return;
-            if (busy || running || Engine.Running()) { Pick(language, Say.Code, "en"); status.Text = Say.S("game.first"); return; }
+            if (busy || running || GameOpen()) { Pick(language, Say.Code, "en"); status.Text = Say.S("game.first"); return; }
             try
             {
                 SaveChoices();
                 Ini.Set(Paths.LauncherIni, "visix", "language", code);
                 // The menu in the game follows; it can be changed there on its own.
                 SetGame("language", code);
+                if (Native.Installed && File.Exists(Native.MenuIni)) Ini.Set(Native.MenuIni, null, "language", code);
             }
             catch (Exception e)
             {
@@ -1833,6 +1895,7 @@ namespace Visix
 
         void LoadChoices()
         {
+            if (Native.Chosen) { LoadHustler(); return; }
             // Once this launcher has written the game menu's file, that has the word: F10 changes it.
             string c = Ini.Get(Paths.LauncherIni, "controls"), menu = Ini.Get(Paths.MenuIni, "console");
             bool kept = Ini.Get(Paths.LauncherIni, "menu") == "set";
@@ -1841,9 +1904,20 @@ namespace Visix
             LoadGameChoices();
         }
 
+        /// Its own files have the word; where they say nothing yet, it begins with what Visix has.
+        void LoadHustler()
+        {
+            string menu = Ini.Get(Native.MenuIni, "console");
+            Pick(console, menu == "series-s" || menu == "series-x" ? menu : Ini.Get(Paths.LauncherIni, "console"), Advice.Console(pc));
+            Pick(controls, File.Exists(Native.MenuIni) ? Engine.MenuControls(null, Native.MenuIni) : Ini.Get(Paths.LauncherIni, "controls"), "auto");
+            Pick(resolution, Ini.Get(Native.SettingsIni, "resolution") ?? Ini.Get(Paths.SettingsIni, "resolution"), ScreenSize());
+            Pick(quality, Ini.Get(Native.SettingsIni, "upscaler_mode") ?? Ini.Get(Paths.SettingsIni, "upscaler_mode"), "quality");
+            LoadFrames(Ini.Get(Native.SettingsIni, "frame_generation"));
+        }
+
         void Keep()
         {
-            try { SaveChoices(); ShowPreset(); }
+            try { SaveChoices(); if (!Native.Chosen) ShowPreset(); }
             catch (Exception e) { status.Text = Say.S("write.failed") + " " + e.Message; }
         }
 
@@ -1870,7 +1944,7 @@ namespace Visix
         void Preset()
         {
             string to = Picked(preset);
-            if (busy || running || Engine.Running()) { ShowPreset(); status.Text = Say.S("game.first"); return; }
+            if (busy || running || GameOpen()) { ShowPreset(); status.Text = Say.S("game.first"); return; }
             try
             {
                 SaveChoices();
@@ -1896,14 +1970,16 @@ namespace Visix
 
         void LoadFrames(string value)
         {
-            string maker = Ini.Get(Paths.SettingsIni, "frame_generator");
-            bool external = Engine.External(pc.RtxSeries), card = pc.RtxSeries >= 40 || external,
+            bool own = Native.Chosen;
+            string maker = Ini.Get(own ? Native.SettingsIni : Paths.SettingsIni, "frame_generator");
+            // (The unlockers are DLLs for Visix alone.)
+            bool external = !own && Engine.External(pc.RtxSeries), card = pc.RtxSeries >= 40 || external,
                 dlss = maker == "mvfg" || card && maker != "fsr";
             framesName.Text = Say.S("frames", maker == "mvfg" ? "MVFG" : dlss ? "DLSS" : "AMD FSR");
             unlocker.Text = MfgUnlocker.Installed ? Say.S("mfg.off") : Say.S("mfg.on");
             xemfg.Text = Xemfg.Installed ? Say.S("xe.off") : Say.S("xe.on");
             frames.Items.Clear();
-            foreach (string v in dlss ? new[] { "off", "2x", "3x", "4x" } : new[] { "off", "2x" })
+            foreach (string v in dlss ? own && pc.RtxSeries >= 50 ? new[] { "off", "2x", "3x", "4x", "5x", "6x" } : new[] { "off", "2x", "3x", "4x" } : new[] { "off", "2x" })
                 frames.Items.Add(new Choice(v, v == "off" ? Say.S("off") : v));
             // FSR makes one frame to each, whatever was chosen before.
             if (!dlss && !string.IsNullOrEmpty(value) && value != "off" && value != "default") value = "2x";
@@ -1912,7 +1988,7 @@ namespace Visix
 
         void Unlocker()
         {
-            if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
             if (MfgUnlocker.Installed)
             {
                 if (MessageBox.Show(this, Say.S("mfg.remove"),
@@ -1937,7 +2013,7 @@ namespace Visix
 
         void XemfgButton()
         {
-            if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
             if (Xemfg.Installed)
             {
                 if (MessageBox.Show(this, Say.S("xe.remove"), "XeMFG", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
@@ -1962,7 +2038,7 @@ namespace Visix
 
         void Details()
         {
-            if (busy || running || Engine.Running()) { status.Text = Say.S("game.first"); return; }
+            if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
             try
             {
                 SaveChoices();
@@ -1978,6 +2054,11 @@ namespace Visix
 
         void SaveChoices()
         {
+            if (Native.Chosen)
+            {
+                Native.Keep(Picked(console), Picked(controls), Picked(resolution), Picked(quality), Picked(frames), Say.Code, pc.RtxSeries);
+                return;
+            }
             // Full screen from the first start; afterwards as chosen (the layer's own default is a window).
             if (Ini.Get(Paths.LauncherIni, "screen") == null)
             {
@@ -2048,23 +2129,26 @@ namespace Visix
 
         void SetPlay()
         {
-            bool own = Native.Installed && Native.Running(), open = own || Engine.Running();
+            bool own = Native.Chosen, open = GameOpen();
             unlocker.Enabled = xemfg.Enabled = details.Enabled = language.Enabled = save.Second.Enabled = !busy && !running && !open;
-            foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.Enabled = !running && !open;
-            play.Enabled = !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
+            first.Enabled = second.Enabled = !busy && !running && !open;
+            foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.Enabled = !running && !open && making == null;
+            play.Enabled = making != null || !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
             play.BackColor = play.Enabled ? Theme.Accent : Theme.Card;
-            play.Text = running || open ? Say.S("open") : Say.S("play");
-            bool files = pc.RtxSeries == 0 || Nvidia.Missing().Count == 0;
-            native.Enabled = making != null || !busy && !running && !open && gameDir != "" && pc.Avx2 && files;
-            native.Text = "VisixNative (" + Say.S("native.trial") + ")\n" + Say.S(making != null ? "native.stop" : Native.Ready ? "native.play" : "native.make");
-            native.BackColor = native.Enabled ? Color.FromArgb(18, 106, 122) : Theme.Card;
+            play.Text = Say.S(making != null ? "native.stop" : running || open ? "open" : own && !Native.Ready ? "native.make" : "play");
         }
 
         void NativeButton()
         {
             if (making != null) { StopMaking(); return; }
-            if (busy || running || Engine.Running() || Native.Running()) { SetPlay(); return; }
+            if (busy || running || GameOpen()) { SetPlay(); return; }
             if (!Machine.VcRuntime()) { AskRuntime(); return; }
+            try { SaveChoices(); }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, Say.S("write.failed") + "\n\n" + e.Message, Native.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
             if (Native.Ready) NativePlay(); else NativeMake();
         }
 
@@ -2082,16 +2166,15 @@ namespace Visix
             long free = FreeGb();
             if (free >= 0 && free < Native.NeedGb)
             {
-                MessageBox.Show(this, Say.S("native.disk", Native.NeedGb, free), "VisixNative", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                MessageBox.Show(this, Say.S("native.disk", Native.NeedGb, free), Native.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
-            if (MessageBox.Show(this, Say.S("native.ask", Native.NeedGb), "VisixNative", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            if (MessageBox.Show(this, Say.S("native.ask", Native.NeedGb), Native.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             stopped = false;
-            string why = null, language = Say.Code;
+            string why = null;
             int code = -1;
             Work(true, delegate {
                 Directory.CreateDirectory(Native.Logs);
-                Native.First(language);
                 using (var log = new StreamWriter(Path.Combine(Native.Logs, "hazirlik-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log"), false, new UTF8Encoding(false)))
                 using (Process p = Process.Start(Native.Prepare(gameDir)))
                 {
@@ -2118,24 +2201,24 @@ namespace Visix
                 if (stopped) { status.Text = Say.S("native.stopped"); return; }
                 if (code != 0 || !Native.Ready)
                 {
-                    MessageBox.Show(this, Say.S("native.failed", why ?? "0x" + code.ToString("X8")), "VisixNative", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, Say.S("native.failed", why ?? "0x" + code.ToString("X8")), Native.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
                 status.Text = Say.S("native.done");
                 // Its saves are its own; those of Visix are copied, never shared.
-                Saves.Found ours = Saves.Ours();
+                Saves.Found ours = Saves.Visix();
                 if (ours == null || Saves.In(Path.Combine(Native.Folder, "saves")) != null) return;
-                if (MessageBox.Show(this, Say.S("native.saves", Told(ours)), "VisixNative", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                if (MessageBox.Show(this, Say.S("native.saves", Told(ours)), Native.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 Work(false, delegate { Saves.Install(ours, Native.Data); }, delegate { status.Text = Say.S("save.done"); });
             });
         }
 
         void NativePlay()
         {
-            string log = Path.Combine(Native.Logs, "visixnative-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
+            string log = Path.Combine(Native.Logs, "visixhustler-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
             Process p;
             try { Directory.CreateDirectory(Native.Logs); p = Process.Start(Native.Command(gameDir, log)); }
-            catch (Exception e) { MessageBox.Show(this, Say.S("start.failed") + "\n\n" + e.Message, "VisixNative", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+            catch (Exception e) { MessageBox.Show(this, Say.S("start.failed") + "\n\n" + e.Message, Native.Name, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
             running = true;
             status.Text = Say.S("native.starting");
             SetPlay();
@@ -2148,7 +2231,7 @@ namespace Visix
                 Ui(delegate {
                     running = false; status.Text = "";
                     WindowState = FormWindowState.Normal;
-                    Refresh3();
+                    LoadChoices(); Refresh3();
                     if (code != 0) Crashed(log, code);
                 });
             });
@@ -2235,7 +2318,7 @@ namespace Visix
 
         void Play()
         {
-            if (Engine.Running() || Native.Running()) { SetPlay(); return; }
+            if (GameOpen()) { SetPlay(); return; }
             if (!Machine.VcRuntime()) { AskRuntime(); return; }
             try
             {

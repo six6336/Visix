@@ -249,3 +249,12 @@ The notes below are that contribution's own, kept as written.
   cap, and the clock made from the cap, are **LarpCity**'s (`set_cap`), by way of **Fidelity** (3106fa0) and **Darner**
   (cd43d633); that no frame is made up after a late one is **Vodka**'s, there from recompdev/tequila (all
   GPL-3.0-or-later). Written anew for Visix's pacing modes.
+
+## Visix Hustler (26 December 2026)
+
+The package's second program is not made from Visix. It is a variation of **Darner** by TrustNo1 and its contributors
+(`git.gtahub.st/TrustNo1/Darner`, main at b71ed859), whose version of this kind is built on **Hustler** by **CoinTosser**
+(`git.gtahub.st/skodar/CoinTosser`); both GPL-3.0-or-later. The renderer, the menu and the counter are theirs; the logo,
+the colours and the changes listed in `VisixHustler\VISIXHUSTLER.md` are Visix's. It also has work of **r3d** and
+**Coroq** by way of **Victory Fidelity**, of **LARPing Man Bad**, and of **Vodka** by skuza with the many people named in
+`VisixHustler\NOTICE.md`, `CREDITS.md` and `THIRD-PARTY-NOTICES.md`. Thank you all.
