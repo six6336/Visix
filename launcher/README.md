@@ -18,7 +18,8 @@ own releases and checks each against a SHA-256 in `Launcher.cs`. MFG Unlocker is
 package either; the launcher takes it from its author's release, only when the player asks. AMD's FidelityFX DLLs are
 in the package, with their licence.
 
-VisixNative is a second program with a repository of its own; `package.ps1 -NativeSource <its source> -NativeProgram
-<its darner.exe>` puts it in the folder `VisixNative` beside `bin`. The launcher shows its button only where that
-folder is. The button first has `darner.exe native-ready <the game>` make `render.pack` and the pipelines, whose
-lines it shows as progress, and then starts the game. `render.pack` is made from the player's game and is never packed.
+Visix Hustler (VisixNative before) is a second program with a repository of its own; `package.ps1 -NativeSource <its
+source> -NativeProgram <its darner.exe>` puts it in the folder `VisixHustler` beside `bin`. Only where that folder is has
+the window the choice between the two at its top. The one chosen is what the window shows, writes and starts. For Visix
+Hustler the button first has `darner.exe native-ready <the game>` make `render.pack` and the pipelines, whose lines it
+shows as progress. `render.pack` is made from the player's game and is never packed.
