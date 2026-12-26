@@ -69,6 +69,46 @@ The script fetches AMD's FSR files and Microsoft's Direct3D 12 runtime from AMD 
 launcher fetches NVIDIA's DLSS files with one press. Your own game is not needed to build, only to play: Visix Hustler
 makes its `render.pack` from it on your computer, and that file must not be shared.
 
+### By hand
+
+`build.ps1` only runs these for you. In PowerShell, from the root of the source:
+
+```powershell
+# Visix: target\release\larp.exe and target\shader-replace
+$p = (Join-Path $PWD 'pgo/merged.profdata').Replace('\','/')
+(Get-Content .cargo/config.avx2.toml -Raw).Replace('__PGO_PROFILE__', $p) | Set-Content .cargo/config.toml
+cargo build --release --locked -p larp
+
+# The launcher: target\launcher\Visix.exe
+powershell -ExecutionPolicy Bypass -File launcher\build.ps1
+```
+
+Visix Hustler is built in two steps, because `darner.exe` carries what the first one makes. Use a new PowerShell window.
+`D3D12Core.dll` is in `build\native\bin\x64` of the NuGet package
+[Microsoft.Direct3D.D3D12 1.620.2](https://www.nuget.org/packages/Microsoft.Direct3D.D3D12/1.620.2); put it in a folder with
+the package's `LICENSE.txt`, renamed `microsoft-d3d12-license.txt`.
+
+```powershell
+$root = "$PWD"
+$env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=user"
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = 'link.exe'
+$env:DARNER_BUILD = 'visixhustler-2'
+$env:DARNER_BUILD_ID = 'dev-yerel'
+$env:DARNER_D3D12_DIR = 'C:\path\to\D3D12'
+$env:DARNER_NATIVE_DIR = "$root\target\hustler-native\release"
+
+cd "$root\hustler\native"
+$env:CARGO_TARGET_DIR = "$root\target\hustler-native"
+cargo build --release --locked -p darner-native
+
+cd "$root\hustler"
+$env:CARGO_TARGET_DIR = "$root\target\hustler"
+cargo build --release --locked -p darner
+```
+
+Where each file goes in the folder to play from is in [launcher/package.ps1](launcher/package.ps1): `larp.exe` and
+`shader-replace` in `bin`, AMD's three DLLs in `bin\fsr`, `darner.exe` in `VisixHustler`.
+
 ## Where things are
 
 | Folder | |
