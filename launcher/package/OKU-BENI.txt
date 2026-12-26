@@ -51,11 +51,32 @@ Ayarlar (Visix)
 
 Oyun içinde (Visix)
   F10         Ayarlar
+  Kolla: duraklatma menüsünde (Menu / Options ya da Esc) "Visix Menüsü" aynı ayarları açar; F10 gerekmez.
   F9          Performans göstergesi
   F7          Birinci şahıs
   Alt+Enter   Tam ekran
   Başarımlar F10'daki sekmededir. Bu bilgisayarda (data\7952987A\achievements.txt) saklanır,
   Xbox hesabına gitmez. Bildirimi aynı yerden sessize alınır ya da kapatılır.
+
+Trainer (Visix, isteğe bağlı)
+  F10 > Trainer sekmesi: oyuncu, silahlar, araçlar, polis, hava ve saat, ışınlanma, para. Hiçbir
+  seçenek kendiliğinden açılmaz. Açılanların bir kısmı (ölümsüzlük gibi) sonraki açılışta da açık gelir;
+  "Bütün anahtarları kapat" bölümlerin sonundadır.
+  Kayıtları, görevleri ve başarımları etkileyebilir. İlk kullanımdan önce, günde bir kez, kayıtlar
+  data\7952987A\save-backups klasörüne kopyalanır. Visix Hustler'ın trainer'ı kendi F1 menüsündedir.
+
+Modlar (isteğe bağlı)
+  Pakette mod yoktur. Launcher'daki "Modlar" düğmesi klasörü açar; .dll ve .asi dosyaları oraya konur,
+  tek tek açılıp kapatılır. "Oyunu modlarla başlat" kutusu kaldırılırsa oyun modsuz açılır.
+  Bir mod, bilgisayarda kullanıcının bütün yetkileriyle çalışır. Yalnız güvenilir kaynaktan alın.
+  Modlar denenmedi; her modun çalışacağı garanti edilmez. Modlarla açılışta kayıtlar günde bir kez
+  save-backups klasörüne kopyalanır. F10'daki Trainer başka bir trainer ile aynı anda kullanılmamalı.
+
+PlayStation kolları (Visix)
+  DualSense, DualSense Edge ve DualShock 4 ek program istemez; USB ile de Bluetooth ile de bağlanır.
+  Launcher'da Kumanda: "PlayStation kolu" seçilirse ekranda PlayStation düğmeleri görünür. DualSense'in uyarlanır
+  tetikleri, ışık çubuğu ve titreşimi desteklenir; ayrıntılı dokunsal titreşim yalnız USB ile çalışır,
+  kolun hoparlöründen ses gelmez. DS4Windows ve Steam kapalı olmalı. Bu pakette denenmedi.
 
 Tuşlar (klavye ve fare)
   Yürürken ve dövüşürken RDR2, araçta ve havada GTA 5 düzeni:

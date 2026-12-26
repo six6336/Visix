@@ -50,11 +50,32 @@ Settings (Visix)
 
 In the game (Visix)
   F10         Settings
+  With a pad: "Visix Menu" in the pause menu (Menu / Options, or Esc) opens the same settings without F10.
   F9          Performance display
   F7          First person
   Alt+Enter   Full screen
   Achievements have a tab in F10. They are kept on this computer (data\7952987A\achievements.txt),
   not in an Xbox account. The notice is silenced or turned off in the same place.
+
+Trainer (Visix, optional)
+  The Trainer tab in F10: player, weapons, vehicles, police, weather and time, teleport, money. No option
+  turns itself on. Some of those you turn on (invincibility, for one) are on again at the next start;
+  "All switches off" is below the sections.
+  It can affect saves, missions and achievements. Before its first use, once a day, the saves are copied
+  to data\7952987A\save-backups. The trainer of Visix Hustler is in its own F1 menu.
+
+Mods (optional)
+  The package has no mods. The "Mods" button in the launcher opens the folder for them; .dll and .asi files
+  go there and can be turned on and off one by one. Clear "Start the game with mods" to play without them.
+  A mod runs on the computer with all the user's rights. Take mods only from trusted sources.
+  Mods were not tested, and not every mod will work. Once a day, before a start with mods, the saves are
+  copied to the save-backups folder. Do not use the Trainer in F10 together with another trainer.
+
+PlayStation controllers (Visix)
+  DualSense, DualSense Edge and DualShock 4 need no extra program and work over USB and Bluetooth.
+  With Controls set to "PlayStation controller" in the launcher, the game shows PlayStation buttons. The
+  DualSense's adaptive triggers, light bar and vibration are supported; detailed haptics work over USB
+  only, and the pad's speaker stays silent. DS4Windows and Steam must be closed. Not tested in this package.
 
 Keys (keyboard and mouse)
   On foot and in a fight as in RDR2, in vehicles and in the air as in GTA V:
