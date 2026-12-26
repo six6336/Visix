@@ -16,7 +16,7 @@ Setup
 Visix and Visix Hustler
   The package has two separate programs. Choose one at the top of the launcher; it remembers. PLAY starts
   the one chosen. Visix translates the console's commands. Visix Hustler (experimental) runs the game with
-  a PC renderer of its own and translates none. On the 8 GB test card it could run out of card memory and slow down; start with Visix.
+  a PC renderer of its own and translates none. Starting with Visix is advised.
   - Visix Hustler has to be prepared once: press "Prepare render.pack". The file is made on your computer
     from your own game; then it is compiled for your graphics card. It wants at least 12 GB free and can
     take long. "Stop" breaks it off; it goes on from there later. When it is done the button says PLAY.
@@ -25,7 +25,8 @@ Visix and Visix Hustler
   - The graphics mode, controls, resolution, picture quality and frame generation in the launcher go to the
     program chosen. The other settings of Visix Hustler are in the game: F1 or F10. Its counter: F3 or F9.
   - The two cannot run at the same time.
-  - Resizable BAR has to be on in the BIOS. Not tested on 6 GB cards, nor on AMD or Intel.
+  - Resizable BAR has to be on in the BIOS. It can use more card memory than Visix: on an 8 GB card the
+    memory was seen to fill up and the game to slow down. Not tested on 6 GB cards, nor on AMD or Intel.
   - render.pack is game content. Do not share it, and do not take one from anybody.
 
 Going on with the saves of another build
@@ -85,7 +86,7 @@ Frame generation
   It is not part of Visix. If the picture breaks or DLSS stops working, remove it with the same
   button; AMD FSR 2x is used again.
 
-XeMFG (optional, not tested)
+XeMFG (optional; tried only at 2x on one RTX 50 card)
   Intel's model makes the extra frames and NVIDIA DLSS-G shows them, up to 6x. The button is
   there on every card, but it needs an NVIDIA RTX card to work.
   Press "Enable XeMFG (download)" in the launcher. It takes MFG Unlock 2.0.0, a file of another
@@ -97,29 +98,36 @@ XeMFG (optional, not tested)
   It is not part of Visix. If the game does not start or the picture breaks, remove it with the
   same button.
 
+Settings to start with, by graphics card
+  The easy way: press "Visix recommended" in Detailed settings; it chooses for your card. Its choices:
+  Card memory      Graphics mode  Resolution      Image quality   Frame rate limit
+  6 GB             Series S       1920x1080       Performance     Default (the game's own)
+  8 - 10 GB        Series X       your screen's   Balanced        60
+  12 GB and more   Series X       your screen's   Quality         60
+  These are only a start; the result depends on the card, the processor and the resolution.
+  - If the card has room to spare: raise Image quality first, then try Ray Reconstruction and
+    Full-detail reflections. Both ask more of the card and its memory.
+  - On a 6 GB card: keep Ray Reconstruction, Full-detail reflections and Ultra GI off. A frame rate
+    limit of 30 gives steadier play. 2560x1440 is too much for these cards.
+  - Frame generation: advised if you get at least 40 frames without it. It needs card memory too.
+  - Cards other than RTX (GTX, AMD, Intel): the picture is upscaled with AMD FSR. Not tested.
+  - RAM: 16 GB or more is advised. With 16 GB, close programs such as the browser before playing.
+
 If it is slow, try in this order
   - Image quality: Balanced, Performance, last Ultra performance (fastest, blurriest)
+  - Ray Reconstruction off (F10 menu)
   - Graphics mode: Series S
-  - Ray Reconstruction off in the F10 menu
-
-6 GB graphics card (for example RTX 3060 Laptop)
-  Tried on one RTX 3060 Laptop; its memory is just enough. Suggested ("Visix recommended" sets most):
-  - Graphics mode: Series S (the launcher picks it by itself on 6 GB)
-  - Resolution 1920x1080, image quality: Performance. 2560x1440 is too much for it.
-  - Frame generation off. If you get more than 40 frames without it, try 2x.
-  - Frame rate limit 30: steadier play.
-  - Keep Ray Reconstruction, Full-detail reflections and Ultra GI off.
-  - Close programs that use much memory, such as the browser, before playing.
+  - On a laptop, plug in the charger; on battery the graphics card is much slower
 
 Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
-  Do not turn off your antivirus. Ask the person who sent you the package for the zip's SHA256
+  Do not turn off your antivirus. Ask the person you got the package from for the zip's SHA256
   and compare it:
     In PowerShell:  Get-FileHash .\Visix-1.0.0.zip
 
 If something goes wrong
   Press "Make a problem report" in the launcher and send the ...-logs-....zip file in the logs
-  folder to the person who gave you Visix. Your Windows user name is removed from it.
+  folder to the person you got the package from. Your Windows user name is removed from it.
 
 Undoing "Crash guard"
   In a PowerShell opened as administrator, in the Visix folder:
@@ -129,8 +137,9 @@ Removing Visix
   Delete the Visix folder. Your saves are in the data folder; copy it first if you want to keep them.
 
 How much was tested
-  It was played on one computer only: RTX 5070 Laptop 8 GB, 24 GB RAM, Windows 11, 1920x1080.
-  It is not guaranteed to work on other hardware.
+  Visix was played on two laptops: RTX 5070 Laptop 8 GB (24 GB RAM) and, in an earlier version,
+  RTX 3060 Laptop 6 GB (16 GB RAM). Visix Hustler was played on the first only.
+  Other cards, more powerful ones included, were not tested. It is not guaranteed to work.
 
 Licence
   Visix is free software (GPL-3.0-or-later) and comes without warranty. It is a modified version

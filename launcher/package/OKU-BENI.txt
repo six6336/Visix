@@ -3,50 +3,51 @@ VISIX
 six#0189 on Fluxer tarafından yapıldı.
 
 Kurulum
-1. Zip'in tamamını basit bir klasöre çıkar, örneğin C:\Visix. OneDrive'a, Masaüstüne
-   ya da Program Files'a koyma.
-2. Visix.exe'yi aç. Dil listesi sağ üsttedir.
-3. Üç adımı tamamla:
-   - Oyun klasörü: içinde game_scarlett_master.exe olan klasörü seç.
-     Oyun bu pakette yoktur; kendi yasal kopyan olmalı.
+1. Zip'in tamamını basit bir klasöre çıkarın, örneğin C:\Visix. OneDrive'a, Masaüstüne
+   ya da Program Files'a koymayın.
+2. Visix.exe'yi açın. Dil listesi sağ üsttedir.
+3. Üç adımı tamamlayın:
+   - Oyun klasörü: içinde game_scarlett_master.exe olan klasörü seçin.
+     Oyun bu pakette yoktur; kendi yasal kopyanız olmalı.
    - Bilgisayar: launcher kendisi bakar. "Çökme önlemi" düğmesi isteğe bağlıdır.
-   - NVIDIA dosyaları: "İndir"e bas (yaklaşık 118 MB, NVIDIA'nın kendi sayfasından).
-4. OYNA'ya bas.
+   - NVIDIA dosyaları: "İndir"e basın (yaklaşık 118 MB, NVIDIA'nın kendi sayfasından).
+4. OYNA'ya basın.
 
 Visix ve Visix Hustler
-  Pakette iki ayrı program var. Launcher'ın üstünden seçersin; seçimin hatırlanır. OYNA seçili olanı açar.
+  Pakette iki ayrı program var. Launcher'ın üstünden seçilir; seçim hatırlanır. OYNA seçili olanı açar.
   Visix, konsol komutlarını çevirerek çalışır. Visix Hustler (deneysel) oyunu çevirmeden, kendi PC
-  çizicisiyle çalıştırır. 8 GB kartlı test bilgisayarında ekran kartı belleğini taşırıp yavaşlayabildi;
-  önce Visix ile başla.
-  - Visix Hustler ilk seferde hazırlık ister: "render.pack hazırla"ya bas. Dosya senin oyunundan, senin
-    bilgisayarında üretilir; ardından ekran kartı için derleme yapılır. En az 12 GB boş yer ister ve uzun
-    sürebilir. "Durdur" ile kesebilirsin, sonra kaldığı yerden devam eder. Bitince düğme OYNA olur.
+  çizicisiyle çalıştırır. Önce Visix ile başlamanız önerilir.
+  - Visix Hustler ilk seferde hazırlık ister: "render.pack hazırla"ya basın. Dosya kendi oyununuzdan, kendi
+    bilgisayarınızda üretilir; ardından ekran kartı için derleme yapılır. En az 12 GB boş yer ister ve uzun
+    sürebilir. "Durdur" ile kesilebilir, sonra kaldığı yerden devam eder. Bitince düğme OYNA olur.
   - Ayarları, kayıtları ve önbelleği ayrıdır (VisixHustler klasörü). Hazırlık bitince Visix
     kayıtlarını kopyalamayı sorar; sonrasında ikisi birbirini etkilemez.
   - Launcher'da grafik modu, kumanda, çözünürlük, görüntü kalitesi ve kare üretimi seçili programa
     yazılır. Visix Hustler'ın diğer ayarları oyunun içindedir: F1 veya F10. Gösterge F3 veya F9.
   - İkisi aynı anda açılamaz.
-  - BIOS'ta Resizable BAR açık olmalı. 6 GB ekran kartında ve AMD/Intel kartlarda denenmedi.
-  - render.pack oyun içeriğidir. Kimseyle paylaşma, kimseden alma.
+  - BIOS'ta Resizable BAR açık olmalı. Ekran kartı belleğini Visix'ten daha
+    çok kullanabilir: 8 GB'lık bir kartta belleğin dolup oyunun yavaşladığı görüldü. 6 GB kartlarda ve
+    AMD/Intel kartlarda denenmedi.
+  - render.pack oyun içeriğidir. Kimseyle paylaşmayın, kimseden almayın.
 
 Başka bir sürümün kaydıyla devam etmek
   Öbür sürümün data klasörünü (ya da içindeki 7952987A klasörünü veya bunun zip'ini) launcher
-  penceresine sürükle. "Yükle..." düğmesi bilinen yerlere kendisi de bakar. Öbür sürümdeki kayıtlar
+  penceresine sürükleyin. "Yükle..." düğmesi bilinen yerlere kendisi de bakar. Öbür sürümdeki kayıtlar
   yerinde kalır; Visix'te kayıt varsa silinmez, data\save-backups klasörüne taşınır.
   Kayıtların klasörü pencerede yazar; "Aç" onu açar.
 
-İlk açılış uzun sürer. Gölgelendiriciler senin bilgisayarında hazırlanır; bu sırada
-bilgisayar yavaşlayabilir. Kapatma. Sonraki açılışlar kısalır. Diskte en az 20 GB boş yer bırak
+İlk açılış uzun sürer. Gölgelendiriciler bilgisayarınızda hazırlanır; bu sırada
+bilgisayar yavaşlayabilir. Kapatmayın. Sonraki açılışlar kısalır. Diskte en az 20 GB boş yer bırakın
 (Visix Hustler da hazırlanacaksa 32 GB).
 
 Ayarlar (Visix)
-  Launcher'daki "Ayrıntılı ayarlar" oyundaki F10 menüsünün aynısıdır. Ne yaptığını bilmediğin
-  ayarı varsayılanda bırak; "Varsayılana döndür" açık olan sekmeyi sıfırlar. Her değerin
+  Launcher'daki "Ayrıntılı ayarlar" oyundaki F10 menüsünün aynısıdır. Ne yaptığını bilmediğiniz
+  ayarı varsayılanda bırakın; "Varsayılana döndür" açık olan sekmeyi sıfırlar. Her değerin
   yanında kimin varsayılanı olduğu yazar: "Yüksek (Series X varsayılanı, PS5 Pro)".
   "Grafik ön ayarı" bütün grafik ayarlarını Series S, Series X ya da PS5 Pro'daki gibi yapar. Çözünürlük
-  serbesttir; başka bir ayarı değiştirirsen Özel olur. Kendi ayarların saklanır, Özel seçilince gelir.
+  serbesttir; başka bir ayar değişirse Özel olur. Kendi ayarlarınız saklanır, Özel seçilince gelir.
   "Visix önerilen" ekran kartına göre ayar seçer; Kaydet'e basmadan bir şey değişmez.
-  F10'da yaptığın değişiklikler oyun kapanınca launcher'da da görünür.
+  F10'da yapılan değişiklikler oyun kapanınca launcher'da da görünür.
 
 Oyun içinde (Visix)
   F10         Ayarlar
@@ -68,7 +69,7 @@ Tuşlar (klavye ve fare)
            Sol fare, Space ateş   F in   (NumLock açık olmalı)
   Alt basılı: oyunun hızlı menüsü. İçinde Esc, Q, R ve fare tekeri seçer; yürürken de araçta da.
   Alt+Tab, Alt+F4 ve Alt+Enter her zamanki gibi çalışır. Shift'e beş kez basınca Windows
-  Yapışkan Tuşlar'ı sorarsa o kısayolu Windows'tan kapat.
+  Yapışkan Tuşlar'ı sorarsa o kısayolu Windows'tan kapatın.
   Oyun yalnız kol düğmelerini bilir; aynı düğmedeki iki iş ayrılamaz (F ve R gibi).
   F10 > Kontroller'den (klasik menüde) başka düzen seçilir ya da tek tek değiştirilir.
 
@@ -81,55 +82,63 @@ Kare üretimi
   Normal kare hızı çok düşükken açmak gecikmeyi artırır.
 
 RTX 20/30'da 3x ve 4x (isteğe bağlı, denenmedi)
-  Launcher'da "3x/4x'i aç (indir)" tuşuna bas. Başka bir projenin dosyası olan MFG Unlocker 1.7.3,
+  Launcher'da "3x/4x'i aç (indir)" tuşuna basın. Başka bir projenin dosyası olan MFG Unlocker 1.7.3,
   yazarının sayfasından iner: https://github.com/dashdogy/MFG-Unlocker
-  Visix'in parçası değildir. Görüntü bozulur ya da DLSS çalışmazsa aynı tuşla kaldır;
+  Visix'in parçası değildir. Görüntü bozulur ya da DLSS çalışmazsa aynı tuşla kaldırın;
   yeniden AMD FSR 2x kullanılır.
 
-XeMFG (isteğe bağlı, denenmedi)
+XeMFG (isteğe bağlı; yalnız bir RTX 50 kartta 2x denendi)
   Ara kareleri Intel'in modeli üretir, NVIDIA DLSS-G gösterir; 6x'e kadar. Düğme her kartta
   görünür, ama çalışması için NVIDIA RTX kart gerekir.
-  Launcher'da "XeMFG'yi aç (indir)" düğmesine bas. Başka bir projenin dosyası olan MFG Unlock 2.0.0
+  Launcher'da "XeMFG'yi aç (indir)" düğmesine basın. Başka bir projenin dosyası olan MFG Unlock 2.0.0
   yazarının sayfasından, gereken iki dosya Intel'in sayfasından iner:
   https://github.com/mavismmg/MFGAdaUnlock-RenoDx
-  Sonra Kare üretimi'nden 2x ya da üstünü seç; kare üreteci Skodar ya da DLSS olmalı.
+  Sonra Kare üretimi'nden 2x ya da üstünü seçin; kare üreteci Skodar ya da DLSS olmalı.
   Oyunda Ctrl+Home panelini açar. General sayfasındaki Generator satırı Intel XeFG demiyorsa
   çalışmıyordur. Kurulunca 3x/4x için indirilen MFG Unlocker yüklenmez.
-  Visix'in parçası değildir. Oyun açılmaz ya da görüntü bozulursa aynı düğmeyle kaldır.
+  Visix'in parçası değildir. Oyun açılmaz ya da görüntü bozulursa aynı düğmeyle kaldırın.
 
-Yavaşsa sırayla dene
+Ekran kartına göre başlangıç ayarları
+  En kolayı: Ayrıntılı ayarlar'da "Visix önerilen"e basın; kartınıza göre seçer. Seçtikleri:
+  Kart belleği     Grafik modu  Çözünürlük       Görüntü kalitesi  Kare hızı sınırı
+  6 GB             Series S     1920x1080        Performans        Varsayılan (oyunun kendisi)
+  8 - 10 GB        Series X     ekranınızınki    Dengeli           60
+  12 GB ve üstü    Series X     ekranınızınki    Kalite            60
+  Bunlar başlangıç noktasıdır; sonuç karta, işlemciye ve çözünürlüğe göre değişir.
+  - Kart rahat kalıyorsa: önce Görüntü kalitesi'ni yükseltin, sonra Ray Reconstruction'ı ve
+    Tam ayrıntılı yansımalar'ı deneyin. İkisi de kartı ve belleğini daha çok kullanır.
+  - 6 GB kartta: Ray Reconstruction, Tam ayrıntılı yansımalar ve GI Ultra kapalı kalsın. Kare hızı
+    sınırı 30 daha düzgün bir oynanış verir. 2560x1440 bu kartlara ağırdır.
+  - Kare üretimi: üretim kapalıyken en az 40 kare alınıyorsa önerilir. Kart belleği de ister.
+  - RTX olmayan kartlar (GTX, AMD, Intel): görüntü AMD FSR ile büyütülür. Denenmedi.
+  - RAM: 16 GB ve üstü önerilir. 16 GB'ta oyundan önce tarayıcı gibi programları kapatın.
+
+Yavaşsa sırayla deneyin
   - Görüntü kalitesi: Dengeli, Performans, en son Ultra performans (en hızlı, en bulanık)
+  - Ray Reconstruction kapalı (F10 menüsü)
   - Grafik modu: Series S
-  - F10 menüsünde Ray Reconstruction kapalı olsun
-
-6 GB ekran kartı (örneğin RTX 3060 Laptop)
-  Bir RTX 3060 Laptop'ta denendi; ekran kartı belleği sınırda. Öneri ("Visix önerilen" çoğunu seçer):
-  - Grafik modu: Series S (launcher 6 GB'ta bunu kendisi seçer)
-  - Çözünürlük 1920x1080, görüntü kalitesi: Performans. 2560x1440 bu karta ağır.
-  - Kare üretimi kapalı. Normalde 40 kareyi geçiyorsan 2x dene.
-  - Kare hızı sınırı 30: oynanış daha düzgün olur.
-  - Ray Reconstruction, Tam ayrıntılı yansımalar ve GI Ultra kapalı kalsın.
-  - Oyundan önce tarayıcı gibi bellek yiyen programları kapat.
+  - Dizüstünde şarj aletini takın; pilde ekran kartı çok yavaşlar
 
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
-  Virüs korumasını kapatma. Zip'in SHA256 değerini paketi gönderen kişiden iste ve karşılaştır:
+  Virüs korumasını kapatmayın. Zip'in SHA256 değerini paketi aldığınız kişiden isteyip karşılaştırın:
     PowerShell'de:  Get-FileHash .\Visix-1.0.0.zip
 
 Sorun olursa
-  Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki ...-logs-....zip dosyasını
-  sana Visix'i gönderen kişiye yolla. Windows kullanıcı adın içinden silinir.
+  Launcher'da "Sorun dosyası hazırla"ya basın ve logs klasöründeki ...-logs-....zip dosyasını
+  paketi aldığınız kişiye gönderin. Windows kullanıcı adınız içinden silinir.
 
 "Çökme önlemi"ni geri almak
   Yönetici olarak açılan PowerShell'de, Visix klasöründeyken:
     .\bin\larp.exe nv-profile --remove
 
 Silmek
-  Visix klasörünü sil. Kayıtların data klasöründedir; saklamak istersen önce onu kopyala.
+  Visix klasörünü silin. Kayıtlar data klasöründedir; saklamak isterseniz önce onu kopyalayın.
 
 Ne kadar denendi
-  Sadece tek bir bilgisayarda oynandı: RTX 5070 Laptop 8 GB, 24 GB RAM, Windows 11, 1920x1080.
-  Başka donanımda çalışacağı garanti değildir.
+  Visix iki dizüstünde oynandı: RTX 5070 Laptop 8 GB (24 GB RAM) ve daha eski bir sürümüyle
+  RTX 3060 Laptop 6 GB (16 GB RAM). Visix Hustler yalnız ilkinde oynandı.
+  Diğer kartlar, daha güçlü olanlar da, denenmedi. Çalışacağı garanti edilmez.
 
 Lisans
   Visix özgür yazılımdır (GPL-3.0-or-later), garantisi yoktur. LarpCeption, larp, Vodka,

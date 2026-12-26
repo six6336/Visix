@@ -82,6 +82,7 @@ window's caption.
 | NVIDIA Image Scaling | `crates/larp-gpu/src/nis` | `LICENSE.txt` there |
 | libdeflate | `third-party/libdeflate-1.27` | `COPYING` there |
 | Opus | `crates/larp-hle/lib/opus.lib` | in the package, `lisanslar/opus.txt` |
+| Direct3D 12 Agility SDK (Microsoft), `D3D12Core.dll` | only in the package, `VisixHustler/D3D12` | in the package, `VisixHustler/D3D12/microsoft-d3d12-license.txt` |
 | AMD FidelityFX DLLs | only in the package, `bin/fsr` | in the package, `lisanslar/AMD-FidelityFX.md` |
 
 Not part of Visix, and not in its source or package. The launcher downloads them from their owners' own pages when the
@@ -89,6 +90,8 @@ player asks for it:
 
 - NVIDIA DLSS and Streamline DLLs, under NVIDIA's own licence.
 - [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) by DashyDoge, optional, for RTX 20 and 30 cards.
+- [MFG Unlock](https://github.com/mavismmg/MFGAdaUnlock-RenoDx) 2.0.0 by mavismmg, optional (the "XeMFG" button), and with it
+  Intel's XeSS frame generation and XeLL DLLs, under Intel's own licence.
 
 ## Contributors to larp
 
@@ -260,5 +263,5 @@ The package's second program is not made from Visix. It is a variation of **Darn
 (`git.gtahub.st/TrustNo1/Darner`, main at b71ed859), whose version of this kind is built on **Hustler** by **CoinTosser**
 (`git.gtahub.st/skodar/CoinTosser`); both GPL-3.0-or-later. The renderer, the menu and the counter are theirs; the logo,
 the colours and the changes listed in `VisixHustler\VISIXHUSTLER.md` are Visix's. It also has work of **r3d** and
-**Coroq** by way of **Victory Fidelity**, of **LARPing Man Bad**, and of **Vodka** by skuza with the many people named in
+**Coroq** by way of **Victory Fidelity**, of **LARPing Man Bad**, of **Suspect** 2.3.0 (DKSus17) and those it credits, and of **Vodka** by skuza with the many people named in
 `VisixHustler\NOTICE.md`, `CREDITS.md` and `THIRD-PARTY-NOTICES.md`. Thank you all.
