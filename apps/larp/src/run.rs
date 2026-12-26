@@ -312,14 +312,19 @@ pub fn run(
     // SAFETY: the mapped title image; no title thread runs yet.
     unsafe { larp_hle::vehicle::install(&hash, image.base()) };
     // The title's script update (build 1.0.2.1, its bytes checked): the trigger motors of Xbox
-    // pads (LARP_IMPULSE_TRIGGERS=0 turns them off) and the keys of the game's own actions.
+    // pads (LARP_IMPULSE_TRIGGERS=0 turns them off), the keys of the game's own actions and the
+    // trainer (F10 > Trainer; LARP_TRAINER_MENU=0 leaves it out).
     let keys = larp_hle::modules::gameinput::mouse::mnk_enabled();
-    if keys || larp_hle::impulse::enabled() {
+    let trainer = larp_hle::trainer::enabled();
+    if keys || trainer || larp_hle::impulse::enabled() {
         // SAFETY: the mapped title image; no title thread runs yet.
         unsafe { larp_hle::scripthook::install(&hash, image.base()) };
     }
     if keys {
         larp_hle::gameactions::install();
+    }
+    if trainer {
+        larp_hle::trainer::install();
     }
     // SAFETY: as above.
     unsafe { larp_hle::impulse::install(&hash, image.base()) };

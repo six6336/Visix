@@ -152,6 +152,12 @@ fn settled() -> std::sync::MutexGuard<'static, ()> {
     saves_lock()
 }
 
+/// Runs `f` while no save is being written, those handed in so far written first.
+pub(crate) fn while_settled<R>(f: impl FnOnce() -> R) -> R {
+    let _saves = settled();
+    f()
+}
+
 /// `name` as a file name: letters, digits, `-` and `_` stay, every other
 /// byte becomes `%XX`. The result never contains a dot.
 fn file_name(name: &str) -> String {

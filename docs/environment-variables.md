@@ -126,6 +126,7 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_RAIN_FIX` | `0`, `1` | `1` | Rain that falls from the title's rain clouds (also the `F10` `rain_fix` row). Game build 1.0.2.1 only. |
 | `LARP_DEPTH_OF_FIELD`, `LARP_VIGNETTE`, `LARP_HEAT_HAZE`, `LARP_SCREEN_EDGES`, `LARP_TEXTURE_FILTERING` (off, 2x to 16x), `LARP_PRESENT_QUEUE` (on by default; off presents from the graphics queue) | `0`, `1` | `1`; heat haze `0` | The title's screen effects, each left out with `0` (also the `F10` rows of the same names); read at start. |
 | `LARP_PAUSE_ENTRY` | `0`, `1` | `1` | The Visix Menu entry of the game's pause menu, which opens the `F10` menu. Game build 1.0.2.1 only. |
+| `LARP_TRAINER_MENU` | `0`, `1` | `1` | The trainer of the `F10` menu (its Trainer tab). `0` leaves out the tab and everything of it. Every option starts off; those turned on and the keys bound are kept in `trainer.ini` beside `settings.ini` (a key: `heal = F5` or `Ctrl+Shift+H` under `[keys]`). Game build 1.0.2.1 only. |
 | `LARP_WEATHER_FIX` | `0`, `1` | `1` | Stuck weather locks and season (also the `F10` `weather_fix` row); read at start. Game build 1.0.2.1 only. |
 | `LARP_GEOMETRY_HEAPS` | `0`, `1` | `0` | Streamed geometry's memory in 8 MB heaps of its own, on cards under 10 GB. |
 | `LARP_BUFOBJ_CHANGED_PAGES` | `0`, `1` | `1` | Uploads of the title's buffers leave out the 4 KB pages the card has already. |

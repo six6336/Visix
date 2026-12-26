@@ -1037,7 +1037,8 @@ extern "system" fn hook_update_dynamic() {
             }
 
             // Fix 7: Free-roam orphaned-lock / freeze watchdog.
-            let has_lock = force_type >= 0 || frozen != 0;
+            // (A weather picked in the trainer is a lock the player asked for.)
+            let has_lock = (force_type >= 0 || frozen != 0) && !larp_hle::trainer::holds_weather();
             let in_freeroam =
                 on_mission == 0 && active_presets == 0 && !release_in_flight && !script_trans_active;
             if has_lock && in_freeroam {

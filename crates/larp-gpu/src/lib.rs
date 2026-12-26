@@ -106,6 +106,7 @@ mod halves;
 pub mod hdr;
 pub(crate) mod hudless;
 mod host;
+pub use hudless::set_interface_hidden;
 pub use host::renderer_resetting;
 pub use abab::way as ab_way;
 pub use host::{ask_present_queue, present_queue_status};

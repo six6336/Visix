@@ -37,6 +37,21 @@ use crate::pipeline::host::HostPipeline;
 /// blake3's first 16 hex digits), as `victory-gpu` names the same draw.
 pub(crate) const INTERFACE_COMPOSITE: [&str; 2] = ["0602c2384acbb3b2", "a78d088fa55aa495"];
 
+/// The trainer's Hide HUD: the title's interface is not drawn, neither by its composite nor as a
+/// plane over the frame (the layer's own menu and panel are drawn after it). Darner's.
+static HIDE_INTERFACE: AtomicBool = AtomicBool::new(false);
+
+/// Hides the title's interface (its HUD, map and menus) or shows it again.
+pub fn set_interface_hidden(on: bool) {
+    HIDE_INTERFACE.store(on, Ordering::Relaxed);
+}
+
+/// Whether the title's interface is hidden ([`set_interface_hidden`]).
+#[inline]
+pub(crate) fn interface_hidden() -> bool {
+    HIDE_INTERFACE.load(Ordering::Relaxed)
+}
+
 /// Whether draws are looked at for the colour without the interface:
 /// frame generation is on (`crate::dlssfg`), and the capture has not been
 /// switched off with `LARP_FG_HUDLESS=0` (the escape hatch if the composite

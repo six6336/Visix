@@ -50,6 +50,7 @@ pub mod screenfx;
 pub mod scripthook;
 pub mod mapmouse;
 pub mod settings;
+pub mod trainer;
 pub mod vehicle;
 
 pub use host::HostPolicy;

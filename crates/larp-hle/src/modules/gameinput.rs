@@ -26,6 +26,7 @@ use crate::{HleExport, HleModule};
 
 pub mod mouse;
 mod altkeys;
+pub mod flight;
 mod haptics;
 mod taps;
 mod playstation;
@@ -970,6 +971,16 @@ impl Hub {
         // The pause menu's Visix Menu entry: a confirm on it opens the settings menu.
         #[cfg(windows)]
         pause_entry(&mut pads, &mut keys, blocked);
+        // The trainer's keys (trainer.ini) run its options, and what its cameras steer by is kept
+        // from the title.
+        {
+            let down: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
+            let taken = crate::trainer::key_poll(&down, blocked);
+            if !taken.is_empty() {
+                keys.retain(|k| !taken.contains(&k.virtual_key));
+            }
+            flight::apply(&mut pads, &mut keys);
+        }
         let events = self.state().poll(&self.devices, pads, keys, blocked);
         stats::polled();
         self.deliver(events);

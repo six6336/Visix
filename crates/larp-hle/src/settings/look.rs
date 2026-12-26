@@ -64,6 +64,12 @@ pub(super) enum Item {
     KeyboardDriving,
     /// One of `crate::achievements::ALL`: shown, not chosen.
     Achievement(usize),
+    /// A section of the trainer: Enter opens its page (`super::trainer`).
+    TrainerSection(usize),
+    /// One of `crate::trainer::ACTIONS`.
+    Trainer(usize),
+    /// A class of vehicles, or of weapons: left and right pick one, Enter spawns or gives it.
+    TrainerClass(usize),
 }
 
 struct Section {
@@ -99,6 +105,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             ("look.section.pad", &["+controls", "+prompts", "+ds_triggers", "+trigger_vibration"]),
         ],
     ),
+    (TRAINER, &[]),
     (
         "look.tab.hud",
         &[
@@ -132,6 +139,12 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         ],
     ),
 ];
+
+/// The trainer's tab (`super::trainer`), after the controls.
+const TRAINER: &str = "look.tab.trainer";
+
+/// How many values of one of the trainer's long lists the help shows at once.
+const OPTIONS_SHOWN: usize = 9;
 
 /// The untested options' tabs, by their keys.
 const UNTESTED_TABS: [&str; 4] = ["look.tab.quality", "look.tab.shadows", "look.tab.textures", "look.tab.water"];
@@ -221,6 +234,24 @@ fn tabs(s: &State) -> Vec<Tab> {
         tab.sections[0].title = "look.section.notices";
         tab.sections.push(Section { title: "look.tab.achievements", items: (0..crate::achievements::ALL.len()).map(Item::Achievement).collect() });
     }
+    if !crate::trainer::locked()
+        && let Some(tab) = tabs.iter_mut().find(|t| t.name == TRAINER)
+    {
+        let (title, items) = match super::trainer::page() {
+            None => (TRAINER, (0..crate::trainer::Section::ALL.len()).map(Item::TrainerSection).chain(super::trainer::all_off_row().map(Item::Trainer)).collect()),
+            Some(k) => {
+                let classes = if super::trainer::is_spawn(k) {
+                    0..super::trainer::vehicle_classes()
+                } else if super::trainer::is_weapons(k) {
+                    super::trainer::vehicle_classes()..super::trainer::loadout_row() + 1
+                } else {
+                    0..0
+                };
+                (super::trainer::section_key(k), classes.map(Item::TrainerClass).chain(super::trainer::fold_items(k).into_iter().map(Item::Trainer)).collect())
+            }
+        };
+        tab.sections.push(Section { title, items });
+    }
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
     for (o, opt) in s.opts.iter().enumerate() {
         if opt.def.page == Page::Untested {
@@ -268,6 +299,10 @@ fn values_of(s: &State, item: &Item) -> Option<(usize, usize)> {
         Item::See => Some((menu::SEES.len(), menu::SEES.iter().position(|&v| v == menu::see(s)).unwrap_or(0))),
         Item::Console if !menu::console_fixed() => Some((2, usize::from(menu::series_s(s)))),
         Item::KeyboardDriving => Some((2, usize::from(mouse::keyboard_driving_wanted()))),
+        Item::Trainer(i) if !super::trainer::enter_runs(i) => {
+            let (names, at) = super::trainer::values(i);
+            Some((names.len(), at))
+        }
         _ => None,
     }
 }
@@ -305,7 +340,9 @@ fn set_to(s: &mut State, item: Item, to: usize) {
             }
         }
         Item::KeyboardDriving => menu::set_keyboard_driving(s, to != 0),
-        Item::Restart | Item::Export | Item::Import | Item::Achievement(_) => {}
+        Item::Trainer(i) if super::trainer::is_toggle(i) => s.menu.note = super::trainer::set(&s.path, i, to != 0),
+        Item::Trainer(i) => s.menu.note = Some(super::trainer::pick(&s.path, i, to)),
+        Item::Restart | Item::Export | Item::Import | Item::Achievement(_) | Item::TrainerSection(_) | Item::TrainerClass(_) => {}
     }
 }
 
@@ -334,6 +371,11 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     && s.opts[o].env.is_none()
                 {
                     menu::change(s, o, None);
+                }
+                match *item {
+                    Item::Trainer(i) => super::trainer::reset(&s.path, i),
+                    Item::TrainerSection(k) => super::trainer::fold_items(k).into_iter().for_each(|i| super::trainer::reset(&s.path, i)),
+                    _ => {}
                 }
             }
             s.menu.look.ask_reset = false;
@@ -452,6 +494,39 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             }
             // Not with an arrow: a press goes over every option.
             Some(Item::Preset | Item::Achievement(_)) => {}
+            Some(&Item::TrainerSection(k)) => {
+                if act & CONFIRM != 0 {
+                    super::trainer::set_page(Some(k));
+                    s.menu.look.row[tab] = 0;
+                }
+            }
+            Some(&Item::TrainerClass(c)) => {
+                if act & CONFIRM != 0 {
+                    s.menu.note = Some(super::trainer::spawn_picked(c));
+                } else {
+                    let (names, now) = super::trainer::class_values(c);
+                    let n = names.len().max(1);
+                    let to = if act & RESET != 0 { 0 } else if back { (now + n - 1) % n } else { (now + 1) % n };
+                    super::trainer::pick_vehicle(c, to);
+                }
+            }
+            Some(&Item::Trainer(i)) => {
+                if act & RESET != 0 {
+                    super::trainer::reset(&s.path, i);
+                } else if super::trainer::is_toggle(i) {
+                    s.menu.note = super::trainer::set(&s.path, i, !crate::trainer::is_on(i));
+                } else if super::trainer::is_all_off(i) {
+                    if act & CONFIRM != 0 {
+                        s.menu.note = Some(super::trainer::all_off(&s.path));
+                    }
+                } else if crate::trainer::is_list(i) && act & (LEFT | RIGHT) != 0 {
+                    s.menu.note = Some(super::trainer::step(&s.path, i, back)).filter(|n| *n != super::trainer::label(i));
+                } else if crate::trainer::is_list(i) && !super::trainer::enter_runs(i) {
+                    s.menu.note = Some(super::trainer::step(&s.path, i, false)).filter(|n| *n != super::trainer::label(i));
+                } else if act & CONFIRM != 0 {
+                    s.menu.note = Some(super::trainer::run(i));
+                }
+            }
             Some(Item::Console) if menu::console_fixed() => {
                 s.menu.note = Some(t("look.console.cli").to_owned());
             }
@@ -479,6 +554,13 @@ pub(super) fn act_on(s: &mut State, act: u32) {
             },
             None => {}
         }
+    } else if act & BACK != 0
+        && tabs[tab].name == TRAINER
+        && let Some(k) = super::trainer::page()
+    {
+        // From a section's page to the sections, on the one it was.
+        super::trainer::set_page(None);
+        s.menu.look.row[tab] = k;
     } else if act & BACK != 0 {
         menu::close(s);
     }
@@ -633,6 +715,32 @@ fn view(s: &State) -> View {
                     let (name, state, had) = achievement(i);
                     Line::Row { label: name, value: state.clone(), values: vec![state], control: Control::Choice, dim: !had, pending: false }
                 }
+                Item::TrainerSection(k) => {
+                    let value = super::trainer::fold_value(k);
+                    Line::Row { label: super::trainer::fold_label(k), value: value.clone(), values: vec![value], control: Control::Choice, dim: !crate::trainer::ready(), pending: false }
+                }
+                Item::Trainer(i) => {
+                    let (values, at) = super::trainer::values(i);
+                    Line::Row {
+                        label: super::trainer::label(i),
+                        value: values[at].clone(),
+                        values,
+                        control: if super::trainer::is_toggle(i) { Control::Switch(at == 1) } else { Control::Choice },
+                        dim: !crate::trainer::ready(),
+                        pending: false,
+                    }
+                }
+                Item::TrainerClass(c) => {
+                    let (values, at) = super::trainer::class_values(c);
+                    Line::Row {
+                        label: super::trainer::class_label(c),
+                        value: values.get(at).cloned().unwrap_or_default(),
+                        values,
+                        control: Control::Choice,
+                        dim: !crate::trainer::ready(),
+                        pending: false,
+                    }
+                }
                 Item::Restart => Line::Row {
                     label: t("look.restart.label").to_owned(),
                     value: t("look.restart.value").to_owned(),
@@ -785,6 +893,25 @@ fn view(s: &State) -> View {
             let all = larp_core::i18n::format("achievements.all", &[&n, &crate::achievements::ALL.len(), &score]);
             (name, about.to_owned(), Vec::new(), vec![format!("\t{}G · {state}", a.score), format!("\t{all}"), format!("\t{}", t("achievements.kept"))])
         }
+        Some(&Item::TrainerSection(k)) => {
+            let mut notes = super::trainer::notes();
+            notes.push(format!("\t{}", t("trainer.credit")));
+            (super::trainer::fold_label(k), t("trainer.fold.about").to_owned(), Vec::new(), notes)
+        }
+        Some(&Item::Trainer(i)) => {
+            let (values, at) = super::trainer::values(i);
+            (super::trainer::label(i), super::trainer::about(i), values.into_iter().enumerate().map(|(j, v)| (v, j == at)).collect(), super::trainer::notes())
+        }
+        Some(&Item::TrainerClass(c)) => {
+            let mut notes = super::trainer::notes();
+            if let Some(stage) = super::trainer::spawn_stage_of(c) {
+                notes.insert(0, t(stage).to_owned());
+            }
+            let (about, how) = super::trainer::class_about(c);
+            let (values, at) = super::trainer::class_values(c);
+            notes.insert(0, format!("\t{}", t(how)));
+            (super::trainer::class_label(c), t(about).to_owned(), values.into_iter().enumerate().map(|(j, v)| (v, j == at)).collect(), notes)
+        }
         Some(Item::Restart) => (
             t("look.restart.label").to_owned(),
             t("look.restart.about").to_owned(),
@@ -915,6 +1042,15 @@ fn view(s: &State) -> View {
     if tabs[tab].sections.iter().any(|s| s.title == "look.section.untested") {
         notes.push(format!("\t{}", t("menu.page_about.untested")));
     }
+    // The trainer's long lists (vehicles, weather, the sea) show the part around the pick.
+    let mut options: Vec<(String, bool)> = options;
+    let mut choosing = s.menu.look.choosing;
+    if matches!(list.get(at), Some(Item::Trainer(_) | Item::TrainerClass(_))) && options.len() > OPTIONS_SHOWN {
+        let middle = choosing.or(options.iter().position(|o| o.1)).unwrap_or(0);
+        let first = middle.saturating_sub(OPTIONS_SHOWN / 2).min(options.len() - OPTIONS_SHOWN);
+        options = options.drain(first..first + OPTIONS_SHOWN).collect();
+        choosing = choosing.map(|c| c - first);
+    }
     let foot_note = match &s.menu.note {
         Some(note) => Some(note.clone()),
         None if pending_any => Some(t("look.pending_restart").to_owned()),
@@ -930,7 +1066,7 @@ fn view(s: &State) -> View {
         help_title: upper(&help_title, chinese),
         help_text,
         options,
-        choosing: s.menu.look.choosing,
+        choosing,
         notes,
         foot_note,
         pad: s.menu.look.pad,
@@ -1827,7 +1963,8 @@ mod tests {
             seen: Default::default(),
         };
         let mut out = String::from("# Made by the test the_launcher_has_the_same_options (VISIX_WRITE=1); not edited by hand.\n");
-        for tab in tabs(&s) {
+        // (The trainer works in the game only.)
+        for tab in tabs(&s).into_iter().filter(|t| t.name != TRAINER) {
             out.push_str(&format!("tab\t{}\n", tab.name));
             for section in &tab.sections {
                 out.push_str(&format!("section\t{}\n", section.title));
@@ -1957,6 +2094,50 @@ mod tests {
         assert!(px.iter().any(|p| p[3] == 204));
     }
 
+    /// The trainer's tab: its sections and All switches off, a page per section with every
+    /// option on one of them, and back from a page to the section it was.
+    #[test]
+    fn the_trainer_has_a_page_a_section() {
+        use crate::trainer::{ACTIONS, Section};
+        let mut s = State {
+            path: std::path::PathBuf::from("no-such-folder/settings.ini"),
+            file: super::super::file::File::parse(""),
+            opts: Vec::new(),
+            menu: menu::Menu::default(),
+            manager: None,
+            live: false,
+            applied: false,
+            seen: Default::default(),
+        };
+        let list = |s: &State| tabs(s).iter().find(|t| t.name == TRAINER).map(rows).unwrap();
+        s.menu.look.tab = tabs(&s).iter().position(|t| t.name == TRAINER).unwrap();
+        let sections = list(&s);
+        assert_eq!(sections.len(), Section::ALL.len() + 1);
+        let mut found = 0;
+        for k in 0..Section::ALL.len() {
+            for _ in 0..k {
+                act_on(&mut s, DOWN);
+            }
+            act_on(&mut s, CONFIRM);
+            assert_eq!(super::super::trainer::page(), Some(k));
+            let page = list(&s);
+            assert!(!page.is_empty(), "section {k}");
+            found += page.iter().filter(|i| matches!(i, Item::Trainer(_))).count();
+            for item in &page {
+                if let Item::Trainer(i) = *item {
+                    let (names, at) = super::super::trainer::values(i);
+                    assert!(at < names.len() && names.iter().all(|n| !n.starts_with("trainer.")), "{}: {names:?}", ACTIONS[i].key);
+                    assert!(!super::super::trainer::label(i).starts_with("trainer.") && !super::super::trainer::about(i).starts_with("trainer."), "{}", ACTIONS[i].key);
+                }
+            }
+            act_on(&mut s, BACK);
+            assert_eq!((super::super::trainer::page(), list(&s) == sections), (None, true));
+            assert_eq!(s.menu.look.row[s.menu.look.tab], k, "back on the section it was");
+            s.menu.look.row[s.menu.look.tab] = 0;
+        }
+        assert_eq!(found + 1, (0..ACTIONS.len()).filter(|&i| !crate::trainer::in_group(i)).count());
+    }
+
     /// A picture of the look in `LARP_MENU_SHOT` (a .ppm file), to compare with Darner's.
     /// Every tab as the menu paints it: `<LARP_MENU_SHOT><tab>.ppm`, at `LARP_MENU_ROW`.
     #[test]
@@ -1964,6 +2145,9 @@ mod tests {
     fn look_tabs() {
         let Some(path) = std::env::var_os("LARP_MENU_SHOT") else { return };
         let row = std::env::var("LARP_MENU_ROW").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        // `LARP_LANG` picks the language, `LARP_MENU_TRAINER` one of the trainer's pages.
+        larp_core::i18n::set_language(std::env::var("LARP_LANG").ok().as_deref());
+        super::super::trainer::set_page(std::env::var("LARP_MENU_TRAINER").ok().and_then(|v| v.parse().ok()));
         let opts = larp_game::settings::SETTINGS
             .iter()
             .map(|def| super::super::Opt { def, wanted: None, running: None, queued: None, title: None, env: None })
