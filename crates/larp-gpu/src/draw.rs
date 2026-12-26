@@ -8304,6 +8304,17 @@ impl State {
         crate::hudless::before_target_draw(list, target as This, p, triangle);
     }
 
+    /// Whether this draw is the title's interface composite (`crate::hudless`): one colour
+    /// target, no depth, the composite's shaders, one triangle (`triangle`).
+    fn is_interface_composite(&self, triangle: bool) -> bool {
+        triangle
+            && self.depth == 0
+            && self.targets.len() == 1
+            && crate::pipeline::host_pipeline(self.pipeline as This).is_some_and(|p| {
+                !p.compute && !p.mesh && crate::hudless::INTERFACE_COMPOSITE.iter().all(|hash| p.stages.iter().any(|s| s.shader.hash == *hash))
+            })
+    }
+
     pub(crate) fn draw(
         &mut self,
         list: &HostList,
@@ -8315,7 +8326,7 @@ impl State {
         if vertices == 0 || instances == 0 {
             return;
         }
-        if self.masked_out() {
+        if self.masked_out() || (crate::hudless::interface_hidden() && self.is_interface_composite(vertices == 3 && instances == 1)) {
             return;
         }
         #[cfg(feature = "diagnostics")]

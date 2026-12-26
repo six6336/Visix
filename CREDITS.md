@@ -260,6 +260,25 @@ The notes below are that contribution's own, kept as written.
   (cd43d633); that no frame is made up after a late one is **Vodka**'s, there from recompdev/tequila (all
   GPL-3.0-or-later). Written anew for Visix's pacing modes.
 
+## The trainer (26 December 2026)
+
+- F10 > Trainer (`crates/larp-hle/src/trainer.rs` and `trainer/`, `settings/trainer.rs`): **Darner**'s (GPL-3.0-or-later),
+  by way of **Visix Hustler**, after **worldsmith by worldsmithh** and the worldsmith contributors, WorldSmithTrainerVI,
+  `git.gtahub.st/WorldSmith/WorldSmithTrainerVI` (GPL-3.0-or-later): its options, the script functions each one calls with
+  their arguments, flags and values, and the script-function hashes it names. Its attribution notice, kept as its section
+  7(b) additional term asks:
+
+  > worldsmith (this menu, its features, its loader, its installer scripts, and the addresses, signatures and methods worked out for it) is by **worldsmithh and the worldsmith contributors** (<https://git.gtahub.st/WorldSmith/WorldSmithTrainerVI>). Banner, logo and menu theme art by **Cavs**. Licence: GPL-3.0-or-later. Code and facts it takes from other projects keep their own credits and licences, named in the code and in the README.
+  >
+  > Additional term (GPL-3.0 section 7(b): preservation of author attributions): every copy, fork, port, translation, adaptation or other work that takes code, addresses, signatures, methods or texts from this source must keep this notice and must visibly credit **"worldsmith by worldsmithh"** (and **Cavs** where the art is used) in its documentation and in its about / credits text, including any in-game credits screen.
+
+  No art of it is used. The script-function hashes come, by its own data file, from the **VISE** project's published list
+  for build 1.0.2.1.
+- The trainer's weapon list (`trainer/weapons.rs`): names, ids and classes from the `names.json` catalogue of **Menyoo DX12**
+  by **joeplenty** (`github.com/joeplenty/menyoo-dx12`, MIT, Copyright (c) 2026 joeplenty); no Menyoo code is included.
+- The debug camera noclip and the free camera use (`trainer/devcam.rs`) and Hide HUD (`crates/larp-gpu/src/hudless.rs`):
+  **Darner** (GPL-3.0-or-later).
+
 ## Visix Hustler (26 December 2026)
 
 The package's second program is not made from Visix. It is a variation of **Darner** by TrustNo1 and its contributors
