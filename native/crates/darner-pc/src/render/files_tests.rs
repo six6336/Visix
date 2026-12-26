@@ -23,7 +23,7 @@ fn some_that_nobody_shows_stay_on_a_small_card_too() {
     // While some lie beside the card, those nobody shows go first.
     assert_eq!(may_stay(budget, 6400 * MIB, 900 * MIB, FLOOR), 0);
     // A large card has what it had.
-    assert_eq!(may_stay(16000 * MIB, 6000 * MIB, 0, FLOOR), (16000 - 6000 - 1024) * MIB);
+    assert_eq!(may_stay(16000 * MIB, 6000 * MIB, 0, FLOOR), (16000 - 6000) * MIB - reserve(16000 * MIB));
 }
 
 /// A name the books give a texture.
