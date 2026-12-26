@@ -1,4 +1,5 @@
 /target
+/dist
 **/*.rs.bk
 
 # Local (developer) build config: Zen 4 / AVX-512 with a machine-local PGO

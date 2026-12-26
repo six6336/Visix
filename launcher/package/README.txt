@@ -173,5 +173,5 @@ Licence
   derived from the code of LarpCeption, larp, Vodka, larp-more-better and other projects.
   Visix Hustler is derived from Darner, whose version of this kind is built on Hustler by CoinTosser
   (VisixHustler\NOTICE.md).
-  Full source code: kaynak\visix-kaynak.zip and kaynak\visixhustler-kaynak.zip. Credits: CREDITS.md. Licences: lisanslar\
+  Full source code: kaynak\visix-kaynak.zip (Visix Hustler: its folder hustler). Credits: CREDITS.md. Licences: lisanslar\
   It has no connection with the maker of the game, Microsoft, NVIDIA or AMD.

@@ -49,25 +49,33 @@ The player's guide: [English](launcher/package/README.txt), [Turkish](launcher/p
 
 ## Building
 
-You need Windows, Rust (`rust-toolchain.toml` picks the version), the Visual Studio 2022 C++ Build Tools and the
-Windows SDK. In PowerShell, from the root of the source:
+One command builds both programs and the launcher and puts them in one folder. You need Windows 10 or 11 and:
+
+1. **Rust**: [rustup](https://rustup.rs). It fetches the two versions this source names by itself.
+2. **Visual Studio 2022 C++ build tools**: the [installer](https://aka.ms/vs/17/release/vs_BuildTools.exe), with
+   "Desktop development with C++", which brings the **Windows SDK** too (10.0.26100 was used).
+3. **Git**, about 25 GB of free disk and an internet connection.
 
 ```powershell
-$p = (Join-Path $PWD 'pgo/merged.profdata').Replace('\','/')
-(Get-Content .cargo/config.avx2.toml -Raw).Replace('__PGO_PROFILE__', $p) | Set-Content .cargo/config.toml
-cargo build --release -p larp --locked
-powershell -ExecutionPolicy Bypass -File launcher\build.ps1
+git clone <this repository's address> C:\Visix-source
+cd C:\Visix-source
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-This makes `target\release\larp.exe` (the layer) and `target\launcher\Visix.exe` (the launcher). Paths from your
-computer, your user name included, can end up in `larp.exe`; [launcher/README.md](launcher/README.md) says how to keep
-them out and how the package is put together.
+The result is `dist\Visix\Visix.exe`. The first build takes half an hour or more. `-VisixOnly` leaves Visix Hustler
+out and `-Zip` makes a package to pass on, with the source in it. What is missing on your computer is named at the start.
+
+The script fetches AMD's FSR files and Microsoft's Direct3D 12 runtime from AMD and Microsoft and checks them; the
+launcher fetches NVIDIA's DLSS files with one press. Your own game is not needed to build, only to play: Visix Hustler
+makes its `render.pack` from it on your computer, and that file must not be shared.
 
 ## Where things are
 
 | Folder | |
 |---|---|
-| `apps/larp`, `crates/` | The layer |
+| `apps/larp`, `crates/` | Visix: the layer |
+| [`hustler/`](hustler/README.md) | Visix Hustler: the second program, made from Darner |
+| `build.ps1` | Builds it all |
 | `shaders/replace` | Replacement shaders |
 | `launcher/` | The launcher, its languages, tests and package |
 | `locales/` | The F10 menu's languages |
