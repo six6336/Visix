@@ -19,6 +19,7 @@ mod instance_list;
 mod joblook;
 mod jobpool;
 mod mips;
+mod model_check;
 mod mods;
 #[cfg(windows)]
 mod nvprofile;
