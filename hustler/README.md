@@ -8,7 +8,7 @@ It is a modified version of **Darner** (its `main` at `b71ed859`, 26 December 20
 
 ## Playing
 
-Use the Visix launcher: choose **Visix Hustler** at the top, press the button that prepares `render.pack` once, then play. The settings are in the game, with F1 or F10. The launcher, the package script and the players' guides are in Visix's own source.
+Use the Visix launcher: choose **Visix Hustler** at the top, press the button that prepares `render.pack` once, then play. The settings are in the game, with F1 or F10. The launcher, the players' guides and the `build.ps1` that builds everything are in [the folder above](../README.md).
 
 The rest of this page is Darner's, for those who build the program. Names such as `darner.exe` and `DARNER_*` are unchanged.
 

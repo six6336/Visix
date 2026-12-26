@@ -172,5 +172,5 @@ Lisans
   larp-more-better ve başka projelerin kodundan türetilmiş, değiştirilmiş bir sürümdür.
   Visix Hustler, Darner'dan türetilmiştir; Darner'ın bu sürümü de CoinTosser'ın Hustler'ı üzerine kuruludur
   (VisixHustler\NOTICE.md).
-  Kaynak kodun tamamı: kaynak\visix-kaynak.zip ve kaynak\visixhustler-kaynak.zip. Emeği geçenler: CREDITS.md. Lisanslar: lisanslar\
+  Kaynak kodun tamamı: kaynak\visix-kaynak.zip (Visix Hustler: içindeki hustler klasörü). Emeği geçenler: CREDITS.md. Lisanslar: lisanslar\
   Oyunun yapımcısıyla, Microsoft, NVIDIA ya da AMD ile bir bağı yoktur.
