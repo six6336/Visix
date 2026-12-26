@@ -130,6 +130,8 @@ struct Facts {
     build: &'static str,
     made: Made,
     each: Option<Each>,
+    /// Milliseconds Reflex holds each frame back, if it is on.
+    reflex: Option<f32>,
     pipelines: u64,
     /// Used and given: of the card's memory, of the PC's that the card reads.
     card: Option<[[u64; 2]; 2]>,
@@ -206,6 +208,10 @@ impl Facts {
             if let Some(each) = &self.each {
                 rows.extend([
                     metric("WAITS FOR GPU", format!("{:.1} MS", each.held[On::Card as usize] / 1000.0), theme::TEXT),
+                ]);
+                // (With Reflex on the wait for the card is there, before a frame begins, and none is left for the line above.)
+                rows.extend(self.reflex.map(|ms| metric("REFLEX WAITS", format!("{ms:.1} MS"), theme::TEXT)));
+                rows.extend([
                     metric("DRAWS", format!("{:.0}", each.draws), theme::TEXT),
                     metric("DROPPED", format!("{:.0}", each.late), if each.late >= 1.0 { theme::CORAL } else { theme::MINT }),
                 ]);
@@ -234,7 +240,8 @@ impl Facts {
             }
             if let Some([own, beside]) = self.card {
                 let of = |[used, given]: [u64; 2]| format!("{:.1}/{:.1} GB", gigabytes(used), gigabytes(given));
-                let full = own[1] > 0 && own[0] as f64 > own[1] as f64 * 0.85;
+                // (What only stays for later goes as soon as anything needs the room: with it alone the card is not full.)
+                let full = own[1] > 0 && own[0].saturating_sub(self.kept.later) as f64 > own[1] as f64 * 0.85;
                 rows.push(metric("VRAM", of(own), if full { theme::CORAL } else { theme::TEXT }));
                 rows.push(small("SHARED", of(beside), theme::MUTED));
             }
@@ -289,6 +296,7 @@ impl Facts {
         let k = &self.kept;
         let mut all = vec![
             Piece { short: "FIL", name: "FILES' TEXTURES", amount: k.files, colour: [86, 156, 255] },
+            Piece { short: "KPT", name: "KEPT FOR LATER", amount: k.later, colour: [70, 108, 168] },
             Piece { short: "DRW", name: "DRAWN TEXTURES", amount: k.drawn, colour: [255, 146, 72] },
             Piece { short: "BUF", name: "BUFFERS", amount: k.buffers, colour: [184, 124, 255] },
             Piece { short: "FRE", name: "HEAPS' FREE SPACE", amount: k.free, colour: [112, 132, 162] },
@@ -385,6 +393,7 @@ impl Overlay {
             build: option_env!("DARNER_BUILD_ID").unwrap_or("dev"),
             made: render::figures::made(size),
             each: self.each,
+            reflex: render::reflex::holds(),
             pipelines: counted.pipelines,
             card,
             kept: render::figures::kept(),

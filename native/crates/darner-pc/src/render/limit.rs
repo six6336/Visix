@@ -20,6 +20,8 @@ static BESIDE: AtomicU8 = AtomicU8::new(Beside::Over as u8);
 const FREE: u64 = 512 << 20;
 /// So much of the PC's memory, and of what Windows can promise of it, is left to others.
 const OTHERS: u64 = 2 << 30;
+/// And so much of its memory where something has to go in any case.
+const LITTLE: u64 = 768 << 20;
 
 /// When textures of the files go into ordinary memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +104,38 @@ pub(super) fn ordinary() -> D3D12_HEAP_PROPERTIES {
     }
 }
 
+/// What is left before the game comes near the card's limit, whatever goes beside the card and when: for who asks whether there is room for more.
+pub(super) fn left_near(of: [u64; 2]) -> i64 {
+    left_when(Beside::Near, of)
+}
+
+/// How often what was too much for the card found no place in the PC's memory, and the least there was of it then (MiB).
+static NOT_THERE: AtomicU64 = AtomicU64::new(0);
+static LEAST: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Whether so many bytes may go beside the card. Asked for by the player: only while others keep enough ([`ordinary_has`]). By itself, when the game has
+/// more than Windows gives it: with less left too, for what does not go because we say so goes because Windows does, into the same memory.
+pub(super) fn may_go(bytes: u64) -> bool {
+    if Beside::now() != Beside::Over {
+        return ordinary_has(bytes);
+    }
+    let Some([memory, promised]) = super::promise::there() else { return false };
+    let may = memory >= bytes + LITTLE && promised >= bytes + OTHERS;
+    if !may {
+        NOT_THERE.fetch_add(1, Relaxed);
+        LEAST.fetch_min(memory.min(promised) >> 20, Relaxed);
+    }
+    may
+}
+
+/// For the log: whether the PC's memory was too full for it.
+pub(super) fn refused() -> String {
+    match NOT_THERE.load(Relaxed) {
+        0 => String::new(),
+        n => format!(" ({n} times the PC had no memory left for one, {} MiB at the least)", LEAST.load(Relaxed)),
+    }
+}
+
 /// Whether the PC has so many bytes of its memory for the card, with enough left for everybody else.
 pub(super) fn ordinary_has(bytes: u64) -> bool {
     // SAFETY: a plain question with a structure that says how large it is.
@@ -133,5 +167,7 @@ mod tests {
         assert_eq!(left_when(Beside::Over, [6600 * MIB, 7122 * MIB]), 522 * MIB as i64);
         assert_eq!(left_when(Beside::Over, [8200 * MIB, 7122 * MIB]), -(1078 * MIB as i64));
         assert!(left_when(Beside::Near, [6600 * MIB, 7122 * MIB]) < 0);
+        // (The budgets for textures and models grow while there is room before the card is near its limit, not until it is over it.)
+        assert!(left_near([6600 * MIB, 7122 * MIB]) < 0 && left_near([6000 * MIB, 7122 * MIB]) > 0);
     }
 }

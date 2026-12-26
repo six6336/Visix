@@ -365,6 +365,33 @@ const CUBE_ARRAYS: &[(u64, usize)] = include!("by_hash/cube_arrays.rs");
 /// (`lower`, `point_rounds`). Why: with the entries.
 const ROUNDED_POINT_SAMPLES: &[u64] = include!("by_hash/rounded_point_samples.rs");
 
+/// A loop that leaves out what is past a fixed count, made to take it all.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Uncounted {
+    /// The compare `count > n`, by offset: always true, what it was being remembered.
+    pub count: usize,
+    /// Compares behind it, by offset, and what they are where `count` was false.
+    pub past: &'static [(usize, bool)],
+}
+
+/// (From r3d, by way of Victory Fidelity's pull request 10.)
+/// 2620618869072a85, CS_RTConstantCostShadowsTileClassificationNormalCones: which lights of a
+/// 16 x 16-pixel tile are traced, and with how many rays. It has room for the weights of 16 lights
+/// with a shadow (the halves of v23-v30) and leaves out the others (0x255c). Nothing then writes
+/// their entries of the shadow mask's table, which stay at the clear's 0xffff_ffff; the lighting
+/// (VS_TiledLighting's pixel shaders, 48e74d16cbfa45e3 at 0x1c54) takes that for a block of the
+/// atlas, outside the texture, and reads 0: dark boxes where a night road has many headlights.
+/// The lights past the sixteenth are now traced as the dimmest are, one ray in eight pixels: under
+/// 0.75 (0x2714), 0.25 (0x2720) and 0.5 (0x2734) of the tile's light, over the two thresholds for
+/// none (0x2754, 0x275c), without the mark of a light that matters (0x2764).
+const UNCOUNTED: &[(u64, Uncounted)] = &[(
+    0x2620_6188_6907_2a85,
+    Uncounted {
+        count: 0x255c,
+        past: &[(0x2714, true), (0x2720, true), (0x2734, true), (0x2754, false), (0x275c, false), (0x2764, false)],
+    },
+)];
+
 /// The lowering details switched on for one program. The default switches nothing on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) struct Lowering {
@@ -394,6 +421,8 @@ pub(super) struct Lowering {
     pub rounded_points: bool,
     /// Table view containing a scalar unsigned UAV: user-data index and table dword.
     pub uint_buffer: Option<(u8, u32)>,
+    /// [`UNCOUNTED`].
+    pub uncounted: Option<Uncounted>,
 }
 
 /// The lowering details of the program in `c`.
@@ -418,6 +447,7 @@ fn lowering_of(h: u64) -> Lowering {
         // The shadow and raster classifiers access packed tile flags through R32_UINT.
         uint_buffer: matches!(h, 0x9991e29feaa26e3e | 0x67353810417f6c19 | 0x4e9b58cc637d9272)
             .then_some((4, 480)),
+        uncounted: UNCOUNTED.iter().find(|e| e.0 == h).map(|e| e.1),
     }
 }
 
@@ -438,6 +468,7 @@ thread_local! {
             cube_array_sample: None,
             rounded_points: false,
             uint_buffer: None,
+            uncounted: None,
         }) };
 }
 
@@ -705,7 +736,7 @@ fn rules_digest_with_scoped(
     if l != Lowering::default() {
         let Lowering {
             alike, halves, batch, counted, chosen_samplers, own_barriers, ordered_views, exchanged_adds,
-            bounded_scalar_reads, cube_array_sample, rounded_points, uint_buffer, own_part,
+            bounded_scalar_reads, cube_array_sample, rounded_points, uint_buffer, own_part, uncounted,
         } = l;
         push_tag!(4);
         for on in [alike, halves, batch, counted, chosen_samplers] {
@@ -738,6 +769,15 @@ fn rules_digest_with_scoped(
         }
         if own_part {
             f.u64(15);
+        }
+        if let Some(Uncounted { count, past }) = uncounted {
+            f.u64(48);
+            f.usize(count);
+            f.u32(past.len() as u32);
+            for &(at, is) in past {
+                f.usize(at);
+                f.bool(is);
+            }
         }
         any = true;
     }

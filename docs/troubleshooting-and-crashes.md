@@ -3,7 +3,12 @@
 Use this guide to diagnose any startup error, exit code, or mid-game crash using the play log and `crashes.log`.
 
 Both are in the Darner folder: `%LOCALAPPDATA%\darner`, unless you picked another one in **F1 > Tools > Darner folder**.
-- Play logs: `logs\darner-play-<date>-<time>-<pid>.log` (the ten newest are kept). This page calls the newest one `play.log`.
+- Play logs: `logs\darner-play-<date>-<time>-<pid>.log` (the 24 newest are kept). This page calls the newest one `play.log`.
+- Native's own log is beside it, `...-native.log`. If Native could not write there, it is `native\logs\native.log` in the game folder. If
+  `play.log` says that Native left no log, something else ended it before it began, a security program for example, or lets it write nowhere.
+- If `play.log` says that Windows holds a folder "for untrusted", the game folder carries Windows' label "Low", and `native\darner.exe` took it over:
+  such a program can write nowhere, on no drive. Close the game and run the `icacls` command that stands in the same line, in the Terminal or in the
+  command prompt. If the label comes back after a restart of the PC, some program sets it.
 - Crash log: `data\7952987A\crashes.log`. The title's settings are beside it in `settings.ini`.
 
 ---
@@ -107,6 +112,11 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **Exact Cause:** Truncated or zero-filled `.rpf` files (often `pack\story000_restofworld\story000_restofworld.rpf` or `levels.rpf` from an interrupted copy/extraction that still shows the expected file size).
 - **Fix:** Re-verify file integrity and re-copy any corrupted `.rpf` files from your original backup.
 
+### `+0x2473e88` — Stops at Every Start at 3840x2160 DLAA With Quality Options on Ultra
+- **Registers:** `rax` = the bytes needed at one time, `rcx` = the bytes there are (`0x80000000` = 2 GiB)
+- **Exact Cause:** The picture's render targets need more room at one time than the game was given: 2406 MiB at 3840x2160 with every quality option at its most. Up to v2026.12.24.04 that was 2 GiB.
+- **Fix:** A lower DLSS mode (`quality` instead of `native`), or lower quality options.
+
 ### `+0x4dcbc9d` — Crashes About 15 Seconds After Launch (`Frame: 82`)
 - **Registers:** `rax = 0x17fb0`, `rbx = 0x50`, `rsi = r8 = 0x6c0`
 - **Exact Cause:** The game could not set up your default playback device (it uses Windows spatial audio, `ISpatialAudioClient`, on it) and went on without an audio output. In that mode its audio mix takes the audio stream lock and returns without giving it back (a bug in the game that a console never reaches). The audio thread then waits on that lock forever, nothing empties the effect command buffers the game fills every tick, and the game breaks when one is full.
@@ -141,9 +151,8 @@ Match the **`+0x...`** offset after `dll` to the table below:
 - **Windows Defender Flagging `darner.exe`:**
   - False positive: `darner.exe` is an unsigned Rust compatibility layer that maps and patches an Xbox PE executable in memory, which triggers generic heuristic detections. Full GPL-3.0 source is in this repository if you prefer to audit and run `cargo build --release -p darner` yourself.
 - **GTX 10-Series (Pascal, e.g., GTX 1080 Ti) / Older GPUs Without DXR or Mesh Shaders:**
-  - The game heavily uses DirectX 12 Ultimate features (Shader Model 6.6, hardware ray tracing / DXR, tiled resources). Cards without them (GTX 10-series, GTX 16-series, RX 5000 / RDNA 1, Vega, many integrated GPUs) are not supported by Darner's GPU layer.
-  - A card without mesh shaders (SM 6.6) or `SV_Barycentrics` stops at the start: `play.log` shows `host device: unsupported GPU: it does not support ...`, and darner exits with code 78. Reinstalling the game or clearing its texture cache cannot add these D3D12 features.
-  - On a card with no DXR at all (tier 0.0, e.g. GTX 1650) darner also stops with code 78 (`host device: unsupported GPU: it reports no DirectX ray tracing`). `DARNER_ALLOW_NO_RT=1` starts the title anyway, without host ray tracing; it is expected to stall or crash once 3D gameplay begins. A tier 1.0 card (e.g. GTX 1660) runs with a `host device: DXR tier 1.0` warning: host ray tracing stays off, so indirectly lit places are dark. Under Wine/Proton the tier comes from vkd3d-proton: make sure `VKD3D_CONFIG` has no `nodxr`.
+  - The game heavily uses DirectX 12 Ultimate features (Shader Model 6.6, hardware ray tracing / DXR, tiled resources). Cards without mesh shaders (GTX 10-series, RX 5000 / RDNA 1, Vega, many integrated GPUs) are not supported. A card that has them but no ray tracing 1.1 (GTX 16-series) runs the game with ray tracing off.
+  - On a card that lacks what the game needs the start ends with a window that says what is missing. Reinstalling the game or clearing its texture cache cannot add these D3D12 features. Under Wine/Proton what a card has comes from vkd3d-proton: make sure `VKD3D_CONFIG` has no `nodxr`.
 - **Linux / Proton (`vkd3d-proton`):**
   - **Setup:** see [linux-proton.md](linux-proton.md) (Steam, Proton Experimental, `darner.exe` in the game folder). Releases ship `darner.exe` alone, with no Linux zip or `linux/` scripts.
   - **Proton 11.0-3 on NVIDIA** stops with a box and exit code 79: use Proton Experimental.
@@ -188,7 +197,7 @@ If your issue isn't solved above, bundle your logs. The zip masks common Windows
    - Your **GPU model + VRAM**, **driver version**, **CPU**, and **RAM** (the log's first lines already have them, see below)
    - Which console you run as (**F1 > Picture > Console**: Series X or Series S)
 
-**What the zip holds:** every `*.log` and `*.txt` in the Darner folder's `logs\` (and in a `logs\` beside or above `darner.exe`, if there is one), `controls.ini`, each title's `crashes.log` and `settings.ini`, and the text files beside the compiled pipelines (`static-samplers.txt`, `quad-pipelines.txt`, `drawn-pipelines.txt`, under `cache/pipelines/` in the zip). Compiled pipelines, saves and Aftermath dumps are not included.
+**What the zip holds:** every `*.log` and `*.txt` in the Darner folder's `logs\` (and in a `logs\` beside or above `darner.exe`, if there is one), `controls.ini`, `truekeys.ini`, each title's `crashes.log`, `settings.ini` and `trainer.ini` (the trainer's switches and keys), and the text files beside the compiled pipelines (`static-samplers.txt`, `quad-pipelines.txt`, `drawn-pipelines.txt`, under `cache/pipelines/` in the zip). Compiled pipelines, saves and Aftermath dumps are not included.
 
 ### What the first lines of `play.log` say
 

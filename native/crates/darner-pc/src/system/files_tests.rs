@@ -171,6 +171,7 @@ fn a_file_with_a_table_beyond_its_end_is_not_opened() {
 /// Many files at once, by several threads: each one's place gets its file, and who waits is told once.
 #[test]
 fn many_files_are_opened_at_once() {
+    use windows_sys::Win32::System::Threading::CreateEventW;
     let folder = Folder::new("many");
     for i in 0..6 {
         std::fs::write(folder.0.join(format!("{i}.x")), vec![i as u8; 100 + i]).unwrap();
@@ -232,6 +233,41 @@ fn the_games_own_files_can_be_read() {
     assert!(files > 100 && blocks[8] > 1000 && blocks[1] > 100 && blocks[7] > 10);
 }
 
+/// Blocks of the game's files that lie one behind the other are the same whether many are asked for at once or each by itself.
+#[test]
+#[ignore = "needs the game's folder (HUSTLER_TEST_GAME)"]
+fn the_games_own_files_are_the_same_read_together() {
+    const LINE: usize = 64;
+    threads();
+    let mut folders = vec![PathBuf::from(std::env::var("HUSTLER_TEST_GAME").unwrap())];
+    let (mut lines, mut blocks, before) = (0, 0, reads::together());
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap()) {
+            if entry.file_type().unwrap().is_dir() {
+                folders.push(entry.path());
+                continue;
+            }
+            let file = open_at(&entry.path());
+            let table = file.table();
+            let count = table.len().saturating_sub(1);
+            for first in (0..count.saturating_sub(LINE)).step_by((count / 4).max(LINE)) {
+                let line: Vec<Block> = (first..first + LINE).map(|i| Block::between(table[i], table[i + 1])).collect();
+                let read = |out: &mut [Vec<u8>], at_once: bool| {
+                    let all = line.iter().zip(out).flat_map(|(block, out)| file.reads(block.first, out.as_mut_ptr() as usize, block.bytes).unwrap());
+                    if at_once { reads::now(all.collect()) } else { all.collect::<Vec<_>>().into_iter().all(|one| reads::now(vec![one])) }
+                };
+                let mut out = [(); 2].map(|()| line.iter().map(|block| vec![1; block.bytes as usize]).collect::<Vec<_>>());
+                assert!(read(&mut out[0], false) && read(&mut out[1], true), "{} from block {first} on", file.file.name);
+                assert!(out[0] == out[1], "{} from block {first} on", file.file.name);
+                (lines, blocks) = (lines + 1, blocks + LINE);
+            }
+        }
+    }
+    let together = reads::together() - before;
+    println!("{lines} lines of {LINE} blocks, {together} of {blocks} blocks read together with the one before");
+    assert!(lines > 50 && together > 0);
+}
+
 /// What a mod's own `NtReadFile` found: how many reads, and how many of them had not ended when Windows answered.
 static SEEN: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
 static WINDOWS_OWN: AtomicU64 = AtomicU64::new(0);
@@ -260,15 +296,16 @@ unsafe extern "system" fn mods_own(
     }
 }
 
+/// Every read has ended when Windows answers: the reading thread has waited itself, none of Windows' own did. A mod can change what was read then.
 #[test]
-fn a_mod_that_changes_what_is_read_sees_every_read_end() {
+fn a_read_ends_before_windows_answers() {
     use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
     let folder = Folder::new("mods-reads");
     let all = bytes(ODD as usize * 64, 77);
     let path = folder.0.join("a.bin");
     std::fs::write(&path, &all).unwrap();
     let there: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let file = File::open_for(&there, "g:\\a.bin", true).unwrap();
+    let file = File::open(&there, "g:\\a.bin").unwrap();
     let slot = crate::mods::file_reads::slot().expect("kernelbase.dll reads by NtReadFile");
     let put = |to: usize| {
         let mut was = 0;
@@ -304,5 +341,6 @@ fn a_mod_that_changes_what_is_read_sees_every_read_end() {
     // Behind the end there is nothing, and a read over the end says so.
     assert_eq!(file.some(all.len() as u64, &mut [0; 8]).unwrap(), 0);
     assert_eq!(file.read(all.len() as u64 - 4, &mut [0; 8]).unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
-    assert!((1..=8).contains(&file.at_once.as_ref().unwrap().lock().unwrap().len()));
+    // As many handles as there were reads at once, and all of them are free again.
+    assert!((1..=8).contains(&file.free.lock().unwrap().len()));
 }

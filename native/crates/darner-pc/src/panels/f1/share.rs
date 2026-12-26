@@ -102,10 +102,10 @@ fn entry(section: &'static str, key: &str, value: impl Into<String>) -> Entry {
     Entry { section, key: key.to_owned(), value: value.into() }
 }
 
-/// Start options of the menu that are an action or what shows right now, not
-/// a value the file keeps (the preset's two options are exported themselves).
+/// Start options of the menu that are what shows right now, not a value the
+/// file keeps.
 fn not_kept(key: &str) -> bool {
-    matches!(key, "graphics_preset" | "panel_shown")
+    key == "panel_shown"
 }
 
 /// What the F10 menu has now, as entries, every excluded key left out.
@@ -431,8 +431,8 @@ impl Outcome {
 
 /// Whether a start option's change waits for the next start: not the display
 /// mode (set at once, as Alt+Enter does), not the panels' (read at their next
-/// painting), and not live DualSense controls (`ds_trigger_strength`,
-/// `ds_lightbar`, `haptics_gain`, `ds_speaker` and its volume, or `ds_haptics` while the mixer hook is active).
+/// painting), and not a DualSense's, all of which count at once
+/// (`darner_input::dualsense`; `ds_haptics` while the mixer hook is active).
 fn start_needs_restart(key: &str) -> bool {
     start_needs_restart_with_haptics(key, crate::panels::f1::base::modules::gameinput::dualsense_haptics_live())
 }
@@ -440,9 +440,9 @@ fn start_needs_restart(key: &str) -> bool {
 fn start_needs_restart_with_haptics(key: &str, haptics_live: bool) -> bool {
     !matches!(
         key,
-        "display_mode" | "ds_trigger_strength" | "ds_trigger_strength_left" | "ds_trigger_strength_right" | "ds_lightbar" | "haptics_gain"
-            | "ds_speaker" | "ds_speaker_volume"
+        "display_mode"
     )
+        && !darner_input::dualsense::is(key)
         && !key.starts_with("panel_")
         && !(key == "ds_haptics" && haptics_live)
 }

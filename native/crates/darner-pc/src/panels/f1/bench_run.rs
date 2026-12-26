@@ -86,6 +86,26 @@ pub(super) fn tick(s: &mut State, fresh_keys: &[u8], fresh_actions: u32) -> bool
     false
 }
 
+/// Shows how far the run is: the player stands in the city for minutes, and nothing else tells that something happens.
+pub(crate) fn goes_on(told: &bench::Told) {
+    crate::panels::notice("Benchmark", says(told));
+}
+
+fn says(told: &bench::Told) -> String {
+    // (Crowd and traffic are one step, as on the plan.)
+    let named = |&(key, value): &(&str, &str)| {
+        let def = SETTINGS.iter().find(|def| def.key == key)?;
+        let label = if key == "crowd_density" { tr("bench.step.density") } else { menu::setting_label(def) };
+        Some(format!("{label}: {}", super::display_choice(def.target, value)))
+    };
+    let what = match told.tries.first().and_then(named) {
+        Some(what) => what,
+        None if told.checks => tr("bench.trial.check").to_owned(),
+        None => tr("bench.trial.base").to_owned(),
+    };
+    fmt("bench.run.progress", &[&told.nth, &told.of, &what, &told.left_ms.div_ceil(60_000).max(1)])
+}
+
 /// Whether the player wants the run to end: keys and actions of the menu's that were not held before.
 fn ends_it(keys: &[u8], actions: u32) -> bool {
     const ESC: u8 = 0x1b;
@@ -144,7 +164,8 @@ fn take(s: &mut State) {
     let Some(mut job) = Job::parse(&text) else { return };
     let found = bench::results();
     if let Some(cut) = found.as_deref().and_then(bench::cut) {
-        return say(s, told(&cut));
+        let theirs = matches!(cut, bench::Cut::Cancelled);
+        return if theirs { say(s, told(&cut)) } else { nothing_saved(s, &job, told(&cut)) };
     }
     record(&mut job, found.as_deref().unwrap_or_default());
     let name = job.name();
@@ -155,7 +176,7 @@ fn take(s: &mut State) {
             }
             _ => fmt("bench.results.no_result", &[&name]),
         };
-        return say(s, note);
+        return nothing_saved(s, &job, note);
     };
     let summary = fmt("bench.results.fps", &[&format!("{:.1}", m.fps), &format!("{:.0}", m.p99)]);
     let names: [Option<String>; 6] = std::array::from_fn(|i| menu::value(s, &format!("profile_name_{i}")));
@@ -180,6 +201,22 @@ fn take(s: &mut State) {
     say(s, note.clone());
     studio::show_results(s, &rows);
     s.menu.note = Some(note);
+}
+
+/// A run without a result to keep: the page says so. (A notice alone is gone before the world is there, and the page was empty.)
+fn nothing_saved(s: &mut State, job: &Job, note: String) {
+    say(s, note.clone());
+    studio::show_results(s, &rows_without_result(job));
+    s.menu.note = Some(note);
+}
+
+fn rows_without_result(job: &Job) -> String {
+    let measured = job.best_measure().map(|m| format!("{}\t{}\n", tr("bench.results.measured"), numbers(&m)));
+    format!("{}\t{}\n{}", tr("bench.results.goal"), job.name(), measured.unwrap_or_default())
+}
+
+fn numbers(m: &Measure) -> String {
+    fmt("bench.results.numbers", &[&format!("{:.1}", m.fps), &format!("{:.1}", m.p99), &format!("{:.1}", m.worst)])
 }
 
 fn say(s: &mut State, note: String) {
@@ -214,10 +251,9 @@ fn results_text(job: &Job, picks: &[usize], m: &Measure, slot: Option<usize>, sa
     if let Some(n) = slot {
         rows.push(format!("#slot {n}"));
     }
-    let numbers = fmt("bench.results.numbers", &[&format!("{:.1}", m.fps), &format!("{:.1}", m.p99), &format!("{:.1}", m.worst)]);
     rows.push(format!("{}\t{}", tr("bench.results.goal"), job.name()));
     rows.push(format!("{}\t{saved_as}", tr("bench.results.saved_as")));
-    rows.push(format!("{}\t{numbers}", tr("bench.results.measured")));
+    rows.push(format!("{}\t{}", tr("bench.results.measured"), numbers(m)));
     if let Some(b) = job.base() {
         rows.push(format!("{}\t{}", tr("bench.results.baseline"), fmt("bench.results.baseline_value", &[&format!("{:.1}", b.fps)])));
     }
@@ -244,9 +280,29 @@ mod tests {
     }
 
     #[test]
+    fn the_player_reads_what_is_tried_and_how_long_it_takes() {
+        let told = |nth, tries: &[(&'static str, &'static str)], checks, left_ms| says(&bench::Told { nth, of: 33, tries: tries.to_vec(), checks, left_ms });
+        let crowd = [("crowd_density", "65%"), ("traffic_density", "65%")];
+        assert!(told(3, &[("draw_distance", "80%")], false, 61_000).contains("80%"));
+        assert!(told(12, &crowd, false, 60_000).contains(tr("bench.step.density")));
+        assert_eq!(told(1, &[], false, 0), fmt("bench.run.progress", &[&1, &33, &tr("bench.trial.base"), &1]));
+        assert_eq!(told(33, &[], true, 61_000), fmt("bench.run.progress", &[&33, &33, &tr("bench.trial.check"), &2]));
+    }
+
+    #[test]
     fn the_player_hears_why_a_run_ended() {
         let said = told(&bench::Cut::Stopped("go stop1: never started".into()));
         assert!(said.contains("go stop1: never started"), "{said}");
         assert_ne!(told(&bench::Cut::NoWorld), told(&bench::Cut::Cancelled));
+    }
+
+    #[test]
+    fn a_run_without_a_result_has_a_page_too() {
+        let mut job = Job::new(0, false, "", Vec::new(), Vec::new(), Vec::new());
+        let of = |job: &Job| rows_without_result(job).lines().map(|l| l.split_once('\t').unwrap().0.to_owned()).collect::<Vec<_>>();
+        assert_eq!(of(&job), [tr("bench.results.goal")]);
+        job.done.push((Trial::Base, Outcome::Measured(Measure { fps: 34.7, p99: 39.7, worst: 49.5, frames: 0 })));
+        assert_eq!(of(&job), [tr("bench.results.goal"), tr("bench.results.measured")]);
+        assert!(rows_without_result(&job).contains("34.7"));
     }
 }

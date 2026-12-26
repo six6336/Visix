@@ -14,10 +14,11 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::core::Interface;
 
 use super::fsr;
-use super::passes::{Is, turn};
+use super::passes::{Is, plain, turn};
 use super::recorder::Recorder;
 use super::rr;
 use super::sharpen;
+use super::stretch;
 use super::upscaler::{self, Who};
 
 pub(super) type Params = c_void;
@@ -191,8 +192,9 @@ pub(super) fn prepare(device: &ID3D12Device, models: &[std::path::PathBuf]) -> R
     let there = map.get(slot::GET_I32, c"SuperSampling.Available");
     let why = map.get(slot::GET_I32, c"SuperSampling.FeatureInitResult");
     let rays = [c"SuperSamplingDenoising.Available", c"SuperSamplingDenoising.NeedsUpdatedDriver", c"SuperSamplingDenoising.FeatureInitResult"].map(|n| map.get(slot::GET_I32, n));
-    let generates = super::dlssg::able(map);
+    // (Which card it is has a say in what is told of frame generation.)
     super::mfg::card_is(device);
+    let generates = super::dlssg::able(map);
     if generates.is_ok() {
         super::mfg::try_unlock_loaded_providers();
     }
@@ -254,9 +256,11 @@ struct Asked {
     flags: u32,
     most: [u32; 2],
     feature: Option<Feature>,
-    /// The one that takes the noise out of rays too ([`super::rr`]), and how many pictures in a row it made.
+    /// The one that takes the noise out of rays too ([`super::rr`]), since when it has made every picture, and how many that were.
     rays: Option<Feature>,
-    steady: u32,
+    steady: Option<(Instant, u32)>,
+    /// Pictures in a row it could not make.
+    missed: u32,
     /// The camera of the picture right before this one, if that was one with the rays.
     before: Option<rr::View>,
     /// AMD's, if that is who does it ([`super::fsr`]).
@@ -280,6 +284,12 @@ pub(super) fn held<T>(lock: &'static Mutex<T>) -> std::sync::MutexGuard<'static,
 
 /// The card is through with everything recorded so long ago.
 const GONE: Duration = Duration::from_secs(5);
+
+/// Whether the one with the rays has made all pictures for a while, so that the other can give its memory back. (By the clock too: a card that is
+/// full shows few pictures a second, and needs that memory most.)
+fn settled(pictures: u32, lasting: Duration) -> bool {
+    pictures >= 300 || (pictures >= 20 && lasting >= Duration::from_secs(5))
+}
 
 fn leave(feature: Option<Feature>) {
     if let Some(f) = feature {
@@ -680,10 +690,11 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                     Ok(()) => {
                         rr::made();
                         asked.last = Some(true);
+                        asked.missed = 0;
                         asked.before = found.exact.then_some(found.view);
-                        asked.steady += 1;
-                        // (It has done all of them for a while: the other gives its memory back.)
-                        if asked.steady == 300 {
+                        let (since, pictures) = asked.steady.get_or_insert_with(|| (Instant::now(), 0));
+                        *pictures = pictures.saturating_add(1);
+                        if settled(*pictures, since.elapsed()) {
                             leave(asked.feature.take());
                         }
                         return Ok(());
@@ -691,7 +702,22 @@ unsafe fn evaluate(r: &mut Recorder, name: usize, desc: *const u8) -> Result<(),
                     Err(why) => rr::refused(&why),
                 }
             }
-            asked.steady = 0;
+            asked.steady = None;
+            let missed = asked.missed;
+            asked.missed = missed.saturating_add(1);
+            // (No DLSS is made for one picture or two: its memory is more than a full card has.)
+            if rr::on() && asked.feature.is_none() && stretch::wanted(missed) {
+                let format = |f: u32| plain(windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT(f as i32));
+                let from = (&color.resource, format(color.view_format(0, false, 0).unwrap_or(color.format)));
+                let into = (between.as_ref().unwrap_or(&out.resource), format(out.format));
+                match stretch::record(&renderer.device, list, from, render, into, output, jitter) {
+                    Ok(()) => {
+                        asked.last = None;
+                        return Ok(());
+                    }
+                    Err(why) => once(&why),
+                }
+            }
             if asked.feature.is_none() {
                 match feature(ngx, asked.flags, list.as_raw(), most, output, auto_exposure, false) {
                     Ok(f) => asked.feature = Some(f),
@@ -739,6 +765,15 @@ mod tests {
         let gpu = super::super::testgpu::Gpu::get().expect("a card");
         println!("{folder:?}: {:?}", prepare(&gpu.device, &[folder.clone()]));
         println!("{:?}", rr::there());
+    }
+
+    #[test]
+    fn a_slow_card_gets_the_memory_of_the_one_without_rays_back_as_soon() {
+        let seconds = Duration::from_secs;
+        assert!(settled(300, seconds(5)) && settled(300, seconds(2)), "at 60 pictures a second and at 150, as ever");
+        assert!(settled(35, seconds(5)), "at 7 a second it does not take three quarters of a minute");
+        assert!(!settled(35, seconds(4)) && !settled(299, seconds(4)));
+        assert!(!settled(3, seconds(9)), "a few pictures say nothing");
     }
 
     #[test]

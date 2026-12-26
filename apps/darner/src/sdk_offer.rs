@@ -256,9 +256,18 @@ fn get(kind: Kind) -> Result<()> {
     let home = darner_core::folders::home().context("no %LOCALAPPDATA% (or DARNER_HOME) to keep the files in")?;
     let to = kind.folder(&home);
     let _ = std::fs::remove_file(to.join(DECLINED));
-    let bin = fetch(kind, &to)?;
+    let bin = fetch(kind, &to).inspect_err(|_| println!("{}", by_hand(kind, &to)))?;
     say_ready(kind, &bin);
     Ok(())
+}
+
+/// What a player can do whose PC does not reach the server the files come from (some countries' networks do not).
+fn by_hand(kind: Kind, to: &Path) -> String {
+    let (files, folder) = match kind {
+        Kind::Nvidia => (&fetched::NVIDIA_FILES[..], fetched::nvidia_bin(to)),
+        Kind::Amd => (&fetched::AMD_FILES[..], to.to_path_buf()),
+    };
+    tr_format("play.fetch.by_hand", &[&files.join(", "), &folder.display()])
 }
 
 fn say_ready(kind: Kind, bin: &Path) {
@@ -420,9 +429,10 @@ fn offer(kind: Kind, picked: bool, card: Option<&str>) {
             }
         }
         Err(e) => {
-            println!("{e:#}");
+            let text = format!("{e:#}\n{}", by_hand(kind, &to));
+            println!("{text}");
             if ask == AskIn::Box {
-                box_says(&format!("{e:#}"), true);
+                box_says(&text, true);
             }
         }
     }
@@ -441,12 +451,12 @@ fn option(settings: Option<&Path>, var: &str, key: &str) -> Option<String> {
 /// what they prepare from AMD's folder sees a fetch of this start): offers the files of NVIDIA
 /// and AMD that the start would use and that are not found.
 pub(crate) fn at_start(exe: &Path) {
-    let settings = crate::run::settings_file(exe);
+    let settings = crate::title::settings_file(exe);
     let settings = settings.as_deref();
     let upscaler = upscaler_pick(option(settings, "DARNER_UPSCALER", "upscaler").as_deref());
     let generation = generation_on(option(settings, "DARNER_FRAME_GENERATION", "frame_generation").as_deref());
     let generator = generator_pick(option(settings, "DARNER_FRAME_GENERATOR", "frame_generator").as_deref());
-    // F1's pacing row is in the menu's own file (`run::menu_choices` reads it after this).
+    // F1's pacing row is in the menu's own file.
     let backend = std::env::var("DARNER_FG_BACKEND")
         .ok()
         .or_else(|| settings.and_then(|s| darner_hle::settings::menu_value(s, "fg_backend")));
@@ -461,8 +471,7 @@ pub(crate) fn at_start(exe: &Path) {
         let model = darner_gpu::dlss::model_folder().map(PathBuf::from);
         let streamline_found = !plan.streamline || darner_gpu::slfg::find_runtime().is_ok();
         // Ray Reconstruction asked (`DARNER_RR=1` or F1's row): its own model too.
-        let rr = std::env::var_os("DARNER_RR").is_some_and(|v| v == "1")
-            || settings.and_then(|s| darner_hle::settings::menu_value(s, "ray_reconstruction")).is_some_and(|v| v.trim() == "1");
+        let rr = crate::native::is_on(option(settings, "DARNER_RR", "ray_reconstruction").as_deref(), None);
         if nvidia_missing(model.as_deref(), plan.dlssg, streamline_found, rr) {
             offer(Kind::Nvidia, plan.dlss_picked, None);
         }
@@ -494,6 +503,20 @@ mod tests {
         assert_eq!(box_answer(0), None);
         assert_eq!(box_answer(IDNO), Some(false));
         assert_eq!(box_answer(IDYES), Some(true));
+    }
+
+    #[test]
+    fn files_put_by_hand_where_the_text_says_are_found() {
+        darner_core::i18n::initialize(None);
+        let to = std::env::temp_dir().join(format!("darner_by_hand_{}", std::process::id()));
+        for (kind, files, folder) in [(Kind::Nvidia, &fetched::NVIDIA_FILES[..], fetched::nvidia_bin(&to)), (Kind::Amd, &fetched::AMD_FILES[..], to.clone())] {
+            let text = by_hand(kind, &to);
+            assert!(files.iter().all(|f| text.contains(f)) && text.contains(&folder.display().to_string()), "{text}");
+            std::fs::create_dir_all(&folder).unwrap();
+            files.iter().for_each(|f| std::fs::write(folder.join(f), b"").unwrap());
+            assert!(match kind { Kind::Nvidia => fetched::fetched_nvidia(&folder), Kind::Amd => fetched::fetched_amd(&folder) });
+        }
+        let _ = std::fs::remove_dir_all(&to);
     }
 
     #[test]

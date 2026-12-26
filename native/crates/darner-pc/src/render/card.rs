@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::{Interface, PCSTR};
 
-use super::{crash, cvv, driver_profile, sampler_places, streamline};
+use super::{crash, cvv, driver_profile, renewed, sampler_places, streamline};
 use crate::d3d::err;
 
 /// What this renderer cannot do without, as far as a device says it can.
@@ -38,6 +38,45 @@ unsafe fn asked<T: Default>(device: &ID3D12Device, group: D3D12_FEATURE) -> T {
     // SAFETY: the caller's: a structure of the size the query writes.
     let known = unsafe { device.CheckFeatureSupport(group, (&raw mut said).cast(), size_of::<T>() as u32) }.is_ok();
     if known { said } else { T::default() }
+}
+
+/// AMD's cards by their kind: what their driver is spared goes by that ([`radeon`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Radeon {
+    /// The RX 6000 cards, and those inside a processor of that time.
+    Rdna2,
+    /// The RX 7000 cards for sure.
+    Rdna3,
+    /// Every other.
+    Later,
+}
+
+impl Radeon {
+    /// By a card's maker and number. (`darner_pack`'s `is_rdna2` has the same numbers.)
+    fn of(vendor: u32, device: u32) -> Option<Radeon> {
+        (vendor == 0x1002).then_some(match device {
+            0x744c | 0x747e | 0x73f0 | 0x7480 | 0x7483 | 0x7499 | 0x749f => Radeon::Rdna3,
+            0x73a0..=0x73ff | 0x7420..=0x743f | 0x163f | 0x1435 | 0x1681 | 0x164e | 0x13c0 | 0x1506 => Radeon::Rdna2,
+            _ => Radeon::Later,
+        })
+    }
+}
+
+static RADEON: OnceLock<Option<Radeon>> = OnceLock::new();
+
+#[cfg(test)]
+thread_local! {
+    /// What [`radeon`] says on this thread (tests).
+    pub(super) static TEST_RADEON: std::cell::Cell<Option<Radeon>> = const { std::cell::Cell::new(None) };
+}
+
+/// Which of AMD's cards the renderer's is, if it is one. (Nobody's until there is one.)
+pub(super) fn radeon() -> Option<Radeon> {
+    #[cfg(test)]
+    if let Some(kind) = TEST_RADEON.get() {
+        return Some(kind);
+    }
+    RADEON.get().copied().flatten()
 }
 
 impl Can {
@@ -66,15 +105,25 @@ impl Can {
             (self.binding >= D3D12_RESOURCE_BINDING_TIER_3.0, "room for a million views at once (resource binding tier 3)"),
             (self.tiles >= D3D12_TILED_RESOURCES_TIER_2.0, "memory filled in piece by piece (tiled resources tier 2)"),
             (self.mesh >= D3D12_MESH_SHADER_TIER_1.0, "mesh shaders"),
-            (self.rays >= D3D12_RAYTRACING_TIER_1_1.0, "ray tracing out of ordinary programs (DXR 1.1)"),
             (self.barriers, "enhanced barriers"),
-            (self.in_place, "memory the processor writes in place (is Resizable BAR on in the computer's firmware?)"),
         ]
         .into_iter()
         .filter(|(can, _)| !can)
         .map(|(_, what)| what)
         .collect()
     }
+}
+
+/// How much of ray tracing a device has (`D3D12_RAYTRACING_TIER_…`): from 1.1 on ordinary programs trace, from 1.0 on it builds structures.
+pub(super) fn rays_of(device: &ID3D12Device) -> i32 {
+    // SAFETY: a plain query with the structure it is for.
+    unsafe { asked::<D3D12_FEATURE_DATA_D3D12_OPTIONS5>(device, D3D12_FEATURE_D3D12_OPTIONS5) }.RaytracingTier.0
+}
+
+/// The card runs programs that trace rays. (`true` while there is none.)
+pub(super) fn traces() -> bool {
+    static TRACES: OnceLock<bool> = OnceLock::new();
+    get().is_none_or(|c| *TRACES.get_or_init(|| rays_of(&c.device) >= D3D12_RAYTRACING_TIER_1_1.0))
 }
 
 /// The card's device and the queue for graphics, once [`make`] has made them, and the bytes of memory it has.
@@ -329,9 +378,15 @@ pub(super) fn make() -> Result<(), String> {
         let can = Can::of(&device, said.VendorId);
         let lacks = can.lacks();
         if !lacks.is_empty() {
-            let advice = if can.in_place { "" } else { cvv::advice(said.VendorId) };
-            refused.push(format!("{name} does not have {}{advice}", lacks.join(", ")));
+            refused.push(format!("{name} does not have {}", lacks.join(", ")));
             continue;
+        }
+        if !can.in_place {
+            tracing::warn!(
+                "PC renderer: the processor cannot write {name}'s memory in place (is Resizable BAR on in the computer's firmware?): what it writes goes there \
+                 by copies, and small things are read over the bus, which is slower{}",
+                cvv::advice(said.VendorId)
+            );
         }
         hear(&device);
         // (What the game's heaps are made of is opened from here on, before the game has it.)
@@ -350,6 +405,10 @@ pub(super) fn make() -> Result<(), String> {
         };
         let version: Vec<_> = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect();
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {}; {can:x?}", said.DedicatedVideoMemory >> 20, version.join("."));
+        renewed::drawn_with(said.VendorId, crate::panels::on_wine());
+        if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
+            tracing::info!("PC renderer: one of AMD's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);
+        }
         let _ = CARD.set(Card { device, graphics, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
         return Ok(());
     }
@@ -362,10 +421,12 @@ mod tests {
 
     #[test]
     fn a_card_that_is_not_enough_is_told_all_it_lacks() {
-        assert_eq!(Can::default().lacks().len(), 7);
+        assert_eq!(Can::default().lacks().len(), 5);
         let enough = Can { model: 0x66, binding: 3, tiles: 2, mesh: 10, rays: 11, barriers: true, in_place: true };
         assert_eq!(enough.lacks(), Vec::<&str>::new());
-        assert_eq!(Can { rays: 10, in_place: false, ..enough }.lacks().iter().map(|l| &l[..6]).collect::<Vec<_>>(), ["ray tr", "memory"]);
+        assert_eq!(Can { mesh: 0, barriers: false, ..enough }.lacks().iter().map(|l| &l[..6]).collect::<Vec<_>>(), ["mesh s", "enhanc"]);
+        assert!([0, 10].iter().all(|&rays| Can { rays, ..enough }.lacks().is_empty()), "with ray tracing off");
+        assert!(Can { in_place: false, ..enough }.lacks().is_empty(), "what the processor writes goes by copies there");
     }
 
     #[test]
@@ -374,6 +435,15 @@ mod tests {
         assert_eq!(of(&[("large", 16), ("in the processor", 0), ("small", 8), ("large", 16)]), [0, 2]);
         assert_eq!(of(&[("in the processor", 0)]), [0]);
         assert!(of(&[]).is_empty());
+    }
+
+    #[test]
+    fn amds_cards_are_told_apart() {
+        let of = |device| Radeon::of(0x1002, device);
+        assert_eq!([0x73df, 0x73ff, 0x73ef].map(of), [Some(Radeon::Rdna2); 3]);
+        assert_eq!([0x744c, 0x73f0].map(of), [Some(Radeon::Rdna3); 2]);
+        assert_eq!([0x7550, 0x7590, 0x15bf].map(of), [Some(Radeon::Later); 3]);
+        assert_eq!(Radeon::of(0x10de, 0x73df), None);
     }
 
     #[test]

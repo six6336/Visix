@@ -82,17 +82,9 @@ pub(super) fn folder_at(cache: bool, choices: &[(String, String)]) -> usize {
     choices.iter().position(|(v, _)| v.eq_ignore_ascii_case(&picked)).unwrap_or(0)
 }
 
-/// Whether a variable set in Windows fixes the row.
+/// Whether a variable set in Windows fixes the row. (`darner.exe` names both folders to this program always, and marks those that are its own.)
 pub(super) fn folder_fixed(cache: bool) -> bool {
-    use crate::panels::f1::base::core::folders::{CACHE_IN_HOME, MOVE_CACHE_FROM, home, outside, read, value};
-    // (Darner names the cache to this program always: only one that is none of its own was set by somebody else.)
-    let same = |a: &str, b: &str| a.trim_end_matches('\\').eq_ignore_ascii_case(b.trim_end_matches('\\'));
-    let darners = || {
-        let now = folder_in_use(true);
-        let usual = home().is_some_and(|h| same(&h.join(CACHE_IN_HOME).display().to_string(), &now));
-        usual || same(&folder_picked(true), &now) || value(&read(), MOVE_CACHE_FROM).is_some_and(|from| same(from, &now))
-    };
-    outside(folder_var(cache)) && !(cache && darners())
+    crate::panels::f1::base::core::folders::outside(folder_var(cache))
 }
 
 /// The folders this run uses: the Darner folder and the shader cache.
@@ -337,7 +329,7 @@ pub(super) fn reset_all(s: &mut State) {
         }
     }
     for (i, start) in super::extra::STARTS.iter().enumerate() {
-        if matches!(start.key, "graphics_preset" | "panel_shown") || super::extra::fixed(i) {
+        if start.key == "panel_shown" || super::extra::fixed(i) {
             continue;
         }
         let default = if start.key == "panel_scale" { start.values.iter().position(|(v, _)| *v == "100").unwrap_or(0) } else { 0 };
@@ -355,17 +347,27 @@ pub(super) fn reset_all(s: &mut State) {
 }
 
 /// What RESET ALL makes option `key` (its choices' texts `choices`): `None` keeps the
-/// player's value, `Some(None)` is the file's default. The frame-rate cap is kept, and the
+/// player's value, `Some(None)` is the file's default. The frame-rate cap is kept, and so is
+/// `nvapi_cvv`: without it this version cannot start on some PCs. The
 /// upscaler goes off at native size, not to the default's DLSS at performance size and the
 /// title's 30 cap.
 fn reset_pick(key: &str, choices: &[&str]) -> Option<Option<usize>> {
     let named = |text: &str| Some(choices.iter().position(|c| *c == text));
     match key {
-        "frame_rate" => None,
+        "frame_rate" | "nvapi_cvv" => None,
         "upscaler" => named("off"),
         "upscaler_mode" => named("native"),
         _ => Some(None),
     }
+}
+
+#[test]
+fn reset_all_keeps_the_cap_and_what_the_next_start_needs() {
+    assert_eq!(reset_pick("frame_rate", &["30", "60"]), None);
+    assert_eq!(reset_pick("nvapi_cvv", &["off", "on"]), None);
+    assert_eq!(reset_pick("upscaler", &["off", "dlss", "fsr"]), Some(Some(0)));
+    assert_eq!(reset_pick("upscaler_mode", &["quality", "native"]), Some(Some(1)));
+    assert_eq!(reset_pick("resolution", &["1920x1080"]), Some(None));
 }
 
 /// The local time as a file name can hold it: `2026-11-27 23-45-10`.

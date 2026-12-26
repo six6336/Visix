@@ -49,6 +49,23 @@ fn the_pacing_row_shows_what_the_variable_makes_the_program_do() {
 
 /// Nothing chosen is DLSS here, and nothing else.
 #[test]
+fn who_generates_frames_is_in_the_simple_view_once_it_was_chosen() {
+    use super::look::simple;
+    assert!(simple("frame_generator", true) && !simple("frame_generator", false));
+    assert!(simple("frame_generation", false) && !simple("fsr4_int8", true));
+}
+
+#[test]
+fn the_help_names_only_what_makes_pictures_here() {
+    for key in ["upscaler", "frame_generation", "frame_generator"] {
+        let def = SETTINGS.iter().find(|def| def.key == key).unwrap();
+        for text in [menu::setting_about(def), def.about] {
+            assert!(text.contains("DLSS") && !text.contains("MVFG") && !text.contains("DittoSR"), "{key}: {text}");
+        }
+    }
+}
+
+#[test]
 fn the_frame_generator_by_itself_is_named() {
     i18n::initialize(Some("en"));
     let opt = |key| Opt { def: SETTINGS.iter().find(|def| def.key == key).unwrap(), wanted: None, running: None, title: None, env: None, ready: true };
@@ -56,6 +73,52 @@ fn the_frame_generator_by_itself_is_named() {
     assert!(text.contains("dlss") && !text.contains("fsr"), "{text}");
     assert!(opt("upscaler").display_text(None).to_lowercase().contains("fsr"));
     assert_eq!(opt("frame_generation").def.target.layer_default(), Some("off"));
+}
+
+/// (Part of the test below: the menu is open.)
+fn words_of_an_input_method_reach_the_search(panels: &mut crate::panels::Panels) {
+    use crate::panels::Event;
+    let option = |key: &str| state().as_ref().unwrap().opts.iter().position(|o| o.def.key == key).unwrap();
+    let language = option("language");
+    let speak = |tag| {
+        let choice = SETTINGS[language].choices.iter().position(|c| c.text == tag);
+        menu::change(state().as_mut().unwrap(), language, choice);
+        assert_eq!(i18n::language(), tag);
+    };
+    let mut hears = |event| panels.turn(Some(event), std::time::Instant::now());
+    let words = |text: &str| Event::Text(text.into());
+    let box_has = || look::searched(state().as_ref().unwrap());
+    let found = || look::found(state().as_ref().unwrap());
+
+    speak("zh-CN");
+    let name = menu::setting_label(&SETTINGS[option("crowd_density")]).to_owned();
+    assert!(!name.is_ascii(), "{name}");
+    // Nobody asked for words: the window's input method stays away, and what comes all the same goes nowhere.
+    hears(words(&name));
+    assert_eq!((box_has(), takes_text()), (None, false));
+    hears(Event::Key { vk: 0xBF, down: true });
+    hears(Event::Key { vk: 0xBF, down: false });
+    assert_eq!((box_has().as_deref(), takes_text()), (Some(""), true));
+    // Word by word, as they are finished; a wide space is a space.
+    let (first, rest) = name.split_at(name.chars().next().unwrap().len_utf8());
+    hears(words(first));
+    assert!(found().contains(&name), "{:?}", found());
+    hears(words(rest));
+    hears(words("\u{3000}"));
+    assert_eq!(box_has(), Some(format!("{} ", name.to_lowercase())));
+    assert!(found().contains(&name) && found().len() < 6, "{:?}", found());
+    // What was typed before the method was done with it comes as plain letters, and finds the English names.
+    for _ in 0..32 {
+        hears(Event::Key { vk: 0x08, down: true });
+        hears(Event::Key { vk: 0x08, down: false });
+    }
+    assert_eq!(box_has().as_deref(), Some(""));
+    hears(words("Crowd"));
+    assert!(box_has().as_deref() == Some("crowd") && found().contains(&name), "{:?}", found());
+    hears(Event::Key { vk: 0x1B, down: true });
+    hears(Event::Key { vk: 0x1B, down: false });
+    assert!(box_has().is_none() && !takes_text() && menu_open());
+    speak("en");
 }
 
 /// (The menu and its settings are there once in a program, so all of it is one test.)
@@ -87,6 +150,7 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
 
     // A key that goes down and up at once counts once, however long nobody looks.
     let mut panels = crate::panels::Panels::default();
+    words_of_an_input_method_reach_the_search(&mut panels);
     let mut key = |vk, down| panels.turn(Some(crate::panels::Event::Key { vk, down }), std::time::Instant::now());
     let page = || look::page_now(state().as_ref().unwrap());
     let before = page();
@@ -108,6 +172,17 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     let before = extra::current(state().as_ref().unwrap(), row);
     extra::set(state().as_mut().unwrap(), row, 1 - before);
     assert_eq!(extra::current(state().as_ref().unwrap(), row), 1 - before);
+    // Raw reflections do nothing without Ray Reconstruction, so they take it with them; off, they leave it.
+    let [rr, raw] = ["ray_reconstruction", "rr_raw"].map(|key| extra::start(key).unwrap());
+    let both = || [rr, raw].map(|row| extra::current(state().as_ref().unwrap(), row));
+    assert_eq!(both(), [0, 0]);
+    extra::pick(state().as_mut().unwrap(), raw, 1);
+    assert_eq!(both(), [1, 1]);
+    assert!(kept().contains("ray_reconstruction = on") && kept().contains("rr_raw = on"), "{}", kept());
+    extra::pick(state().as_mut().unwrap(), raw, 0);
+    assert_eq!(both(), [1, 0]);
+    extra::pick(state().as_mut().unwrap(), rr, 0);
+    assert_eq!(both(), [0, 0]);
     for (page, row, why) in look::dim_rows(state().as_ref().unwrap()) {
         println!("dim: {page} / {row}: {why}");
     }

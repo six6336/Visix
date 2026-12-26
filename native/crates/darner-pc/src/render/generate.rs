@@ -141,15 +141,19 @@ pub(crate) fn status() -> String {
     {
         return does;
     }
-    told(&stands(), REFUSED.load(Relaxed))
+    told(&stands(), REFUSED.load(Relaxed), super::mfg::is_left_off())
 }
 
-fn told((asked, who, wanted): &(u32, Generator, Result<u32, String>), refused: bool) -> String {
+/// `more`: DLSS would make more to a frame on this card with the unlocker, which is off.
+fn told((asked, who, wanted): &(u32, Generator, Result<u32, String>), refused: bool, more: bool) -> String {
     match wanted {
         _ if *asked == 0 => "Frame generation is off".into(),
         Err(why) => format!("No frame generation: {why}"),
         Ok(0) => "Frame generation rests while a cutscene plays".into(),
         Ok(_) if refused => format!("No frame generation: {who} refuses pictures of this size (the log says how)"),
+        Ok(made) if made < asked && more && *who == Generator::Dlss => {
+            format!("Frame generation: {}x by {who}. For more, turn on the MFG unlocker and restart", made + 1)
+        }
         Ok(made) if made < asked => format!("Frame generation: {}x by {who}, the most it makes here", made + 1),
         Ok(made) => format!("Frame generation: {}x by {who}", made + 1),
     }
@@ -179,6 +183,11 @@ pub(super) fn wanted() -> Result<u32, String> {
     stands().2
 }
 
+/// So many are made to each frame by now, whoever makes them.
+pub(super) fn to_a_frame() -> u32 {
+    if super::streamline::live() { super::streamline::generated() } else { wanted().unwrap_or(0) }
+}
+
 /// ("Force 3x": what is 2x becomes 3x where the card makes so many.)
 fn forced(count: u32) -> u32 {
     if count == 1 && super::mfg::forced() { 2 } else { count }
@@ -198,7 +207,7 @@ fn allowed(count: u32, who: Generator, number: u32, answers: &[Result<u32, Strin
     if count == 0 {
         return Ok(0);
     }
-    let Some(i) = who.place() else { return Err(format!("{who}'s is not in this program yet")) };
+    let Some(i) = who.place() else { return Err(format!("{who}'s is not in Native yet. Choose DLSS or FSR")) };
     match (&answers[i], answers) {
         (Ok(most), _) => Ok(count.min(*most)),
         // (Nobody was named, and neither can.)

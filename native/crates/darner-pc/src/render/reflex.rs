@@ -2,7 +2,8 @@
 //!
 //! The driver holds the engine's thread at the start of a tick of the game until the card can take the frame that tick makes, so what the player
 //! does is read as late as it can be. For that it is called there, and it is told where a frame's simulation, its lists and its present begin and end,
-//! each time with the frame's number. The number is given at the tick and goes along with the frame:
+//! each time with the frame's number. While we make pictures between the engine's, the driver takes each present for a frame and never holds a tick: how long
+//! one waits is our own reckoning then ([`lead`]). The number is given at the tick and goes along with the frame:
 //!
 //! * the tick's thread turns the frame heaps once the frame is built ([`frame_built`]);
 //! * the engine's thread that draws takes it from there as it begins ([`posting`]), and puts it into a queue;
@@ -21,6 +22,7 @@ use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLA
 use windows::core::Interface;
 
 use super::driver_profile::{Driver, NVIDIA};
+use super::lead;
 use super::streamline;
 
 const SET_SLEEP_MODE: u32 = 0xac1c_a9e0;
@@ -78,6 +80,8 @@ struct Api {
 const OFF: u8 = 0;
 const ON: u8 = 1;
 const BOOST: u8 = 2;
+/// With one of them: a tick waits by our own reckoning, and the driver's low latency mode is off.
+const OURS: u8 = 4;
 /// The driver has not been told anything yet.
 const NOTHING: u8 = u8::MAX;
 
@@ -94,6 +98,8 @@ enum Way {
 static BY_STREAMLINE: AtomicBool = AtomicBool::new(false);
 static WANTED: AtomicU8 = AtomicU8::new(ON);
 static GIVEN: AtomicU8 = AtomicU8::new(NOTHING);
+/// We make pictures between the engine's.
+static GENERATES: AtomicBool = AtomicBool::new(false);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// What the setting says: 0 off, 1 on, 2 on with the card at its highest clock; none: on. Any thread, any time: the engine's next thread that comes by
@@ -104,7 +110,17 @@ pub(crate) fn set(value: Option<f64>) {
 
 /// The mode the driver is in, by the same numbers.
 pub(super) fn now() -> u8 {
-    if ACTIVE.load(Relaxed) { GIVEN.load(Relaxed) } else { OFF }
+    if ACTIVE.load(Relaxed) { GIVEN.load(Relaxed) & !OURS } else { OFF }
+}
+
+/// Whether we make pictures between the engine's from here on.
+pub(super) fn generates(ours: bool) {
+    GENERATES.store(ours, Relaxed);
+}
+
+/// Whether ticks wait by our own reckoning.
+pub(super) fn ours() -> bool {
+    ACTIVE.load(Relaxed) && !BY_STREAMLINE.load(Relaxed) && GIVEN.load(Relaxed) & OURS != 0
 }
 
 fn mode(value: Option<f64>) -> u8 {
@@ -126,8 +142,13 @@ fn meant(wanted: u8, needed: bool) -> u8 {
     if needed { wanted.max(ON) } else { wanted }
 }
 
+/// A mode that is on, and who sees to the wait.
+fn waited(mode: u8, generates: bool) -> u8 {
+    if mode != OFF && generates { mode | OURS } else { mode }
+}
+
 fn api() -> Option<Way> {
-    let wanted = meant(WANTED.load(Relaxed), streamline::needs_reflex());
+    let wanted = waited(meant(WANTED.load(Relaxed), streamline::needs_reflex()), GENERATES.load(Relaxed));
     if GIVEN.load(Acquire) != wanted {
         give(wanted);
     }
@@ -144,6 +165,8 @@ fn give(wanted: u8) {
     if GIVEN.load(Relaxed) == wanted {
         return;
     }
+    let given = wanted;
+    let (wanted, ours) = (given & !OURS, given & OURS != 0);
     let on = wanted != OFF;
     let through = streamline::has_reflex();
     let api = match through {
@@ -169,7 +192,8 @@ fn give(wanted: u8) {
             let boost = wanted == BOOST;
             let mut mode = SleepMode {
                 version: version::<SleepMode>(),
-                low_latency: on.into(),
+                // (Its own way to wait would only come on top of ours.)
+                low_latency: (on && !ours).into(),
                 boost: boost.into(),
                 least_us: 0,
                 markers: 1,
@@ -181,7 +205,7 @@ fn give(wanted: u8) {
             if answer != 0 {
                 tracing::warn!("Reflex: the driver refuses the low latency mode: {answer}");
             } else {
-                tracing::info!("Reflex: low latency mode {}", if boost { "on, with boost" } else if on { "on" } else { "off" });
+                tracing::info!("Reflex: low latency mode {}{}", if boost { "on, with boost" } else if on { "on" } else { "off" }, if ours { ", and the wait is ours" } else { "" });
             }
             on && answer == 0
         }
@@ -193,8 +217,9 @@ fn give(wanted: u8) {
         *submitting() = Submitting::new();
     }
     BY_STREAMLINE.store(through, Relaxed);
+    lead::anew();
     ACTIVE.store(active, Relaxed);
-    GIVEN.store(wanted, Release);
+    GIVEN.store(given, Release);
 }
 
 fn load() -> Result<Api, String> {
@@ -285,6 +310,19 @@ fn submitting() -> MutexGuard<'static, Submitting> {
 /// Since the last line: sleeps, their microseconds, the longest; presents with a tick's number, and with one of their own; calls refused.
 static COUNTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
+/// How long a tick was held back lately, in microseconds: each new one counts for a sixteenth.
+static LATELY: AtomicU64 = AtomicU64::new(0);
+
+fn lately(before: u64, slept: u64) -> u64 {
+    (before * 15 + slept) / 16
+}
+
+/// So many milliseconds each frame waits lately before it begins, while the mode is on. That is where the processor waits for the card then: a
+/// frame that has begun finds the card free. (With a limit of frames a second it waits for that too.)
+pub(crate) fn holds() -> Option<f32> {
+    ACTIVE.load(Relaxed).then(|| LATELY.load(Relaxed) as f32 / 1000.0)
+}
+
 fn mark(way: Way, frame: u64, kind: Kind) {
     let answer = match way {
         Way::Streamline => streamline::mark(frame, kind as u32),
@@ -306,6 +344,11 @@ fn tick_begins() {
             let frame = number();
             (streamline::reflex_sleep(frame), frame)
         }
+        Way::Driver(_) if ours() => {
+            let frame = number();
+            lead::waits(frame);
+            (0, frame)
+        }
         // SAFETY: the renderer's device.
         Way::Driver(api) => (unsafe { (api.sleep)(api.device as *mut c_void) }, number()),
     };
@@ -313,8 +356,10 @@ fn tick_begins() {
     COUNTS[0].fetch_add(1, Relaxed);
     COUNTS[1].fetch_add(slept, Relaxed);
     COUNTS[2].fetch_max(slept, Relaxed);
+    LATELY.store(lately(LATELY.load(Relaxed), slept), Relaxed);
     COUNTS[5].fetch_add((answer != 0).into(), Relaxed);
     TICK.store(frame, Relaxed);
+    lead::begins(frame);
     mark(api, frame, Kind::SimulationStart);
 }
 
@@ -329,6 +374,7 @@ fn tick_ends() {
 pub(super) fn frame_built() {
     let frame = TICK.load(Relaxed);
     if frame != 0 && TURNED.swap(frame, Relaxed) != frame {
+        lead::built(frame);
         BUILT.store(frame, Relaxed);
     }
 }
@@ -380,7 +426,7 @@ extern "system" fn ticking(state: usize) -> usize {
     // SAFETY: what the detour left there: the engine's function, with this signature.
     let original: extern "system" fn(usize) -> usize = unsafe { std::mem::transmute(TICKING.load(Acquire)) };
     tick_begins();
-    let done = original(state);
+    let done = super::tick::timed(|| original(state));
     tick_ends();
     done
 }
@@ -393,6 +439,7 @@ extern "system" fn posting(token: u64) -> u64 {
     super::upscaler::frame_begins();
     let built = BUILT.swap(0, Relaxed);
     if token == 0 && ACTIVE.load(Relaxed) {
+        lead::drawn(built);
         submitting().post(built);
     }
     original(token)
@@ -434,6 +481,12 @@ mod tests {
     }
 
     #[test]
+    fn the_wait_is_ours_while_we_make_pictures_and_the_mode_is_on() {
+        assert_eq!([OFF, ON, BOOST].map(|m| waited(m, false)), [OFF, ON, BOOST]);
+        assert_eq!([OFF, ON, BOOST].map(|m| waited(m, true)), [OFF, ON | OURS, BOOST | OURS]);
+    }
+
+    #[test]
     fn structures_say_their_size_and_lie_as_the_driver_has_them() {
         assert_eq!((version::<SleepMode>(), version::<Marker>()), (0x1_002c, 0x1_0058));
         assert_eq!((std::mem::offset_of!(SleepMode, least_us), std::mem::offset_of!(SleepMode, markers)), (8, 12));
@@ -456,6 +509,12 @@ mod tests {
         // Items that never came are dropped, the oldest first.
         (1..=6).for_each(|n| s.post(2000 + n));
         assert_eq!((s.posted.len(), s.begin()), (POSTED, 2003));
+    }
+
+    #[test]
+    fn how_long_a_tick_waits_is_known_after_a_while() {
+        let after = |frames: usize| (0..frames).fold(0, |before, _| lately(before, 37_000));
+        assert!((2_000..3_000).contains(&after(1)) && after(100) > 35_000 && after(1000) <= 37_000);
     }
 
     #[test]

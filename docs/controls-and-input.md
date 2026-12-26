@@ -8,7 +8,7 @@ Turn on **Mouse & keyboard** in **F1 → Controls** or use a KBM launcher. Fresh
 
 ### Native: TrueKeys
 
-Started as Native (the default), the keyboard and mouse are played with **TrueKeys** by FiveNine: each key does the game's own action for what you are doing, prompts show your keys, and the mouse turns the camera directly. The keys and options are in `%LOCALAPPDATA%\darner\truekeys.ini`; a saved change counts within a second, only lines under `[native]` need a new start. A `truekeys.ini` beside the game is taken over the first time. Mouse sensitivity, up and down swapped and the camera in vehicles are also in **F1 → Controls**.
+Started as Native (the default), the keyboard and mouse are played with **TrueKeys** by FiveNine: each key does the game's own action for what you are doing, prompts show your keys, and the mouse turns the camera directly. The keys and options are in `%LOCALAPPDATA%\darner\truekeys.ini`; a saved change counts within a second, only lines under `[native]` need a new start. A file made by a version up to v2026.12.24.04 gets one line at the next start, without which its nitro key did nothing. A `truekeys.ini` beside the game is taken over the first time. Mouse sensitivity, up and down swapped and the camera in vehicles are also in **F1 → Controls**.
 
 **F1 → Controls → Keyboard and mouse controls** set to **Darner** brings back Darner's own controls with the key bindings page, from the next start. What follows is about those, and about Classic.
 
@@ -109,6 +109,8 @@ trigger_strength_down = PAGEDOWN
 
 **Minigames that want a half-pressed trigger** (the safe drill, for one) cannot be passed with a full press: set the trigger the minigame uses to about 50-60% (or bind **Trigger strength up/down** and step it there during the minigame), then put it back to 100% afterwards.
 
+With mouse and keyboard and Darner's own controls, Native does this by itself: at the drill a held mouse button pulls its trigger slowly (about 1.25 s from nothing to full) and lets go of it slowly. Everything else that asks for both triggers, such as exercises and meditating, takes a click as a full press at once.
+
 ### Vibration (`F1 → Controls → Vibration`)
 Every row applies at once and is kept in `controls.ini`; the defaults (100%, all on) leave vibration as before.
 
@@ -122,6 +124,8 @@ Every row applies at once and is kept in `controls.ini`; the defaults (100%, all
   - **Engine damage**: the right trigger shakes under gas with a badly damaged engine.
   - **Crashes**: a pulse on both triggers when the vehicle suddenly loses speed.
   - **Landings**: a pulse on both triggers when the vehicle lands after a jump.
+
+  In Native a passenger (in a taxi, say) feels only crashes and landings. A bicycle, a boat and an aircraft have no gear shifts there, and a speed that sways a little is no new shift.
 
 The game's own rumble cannot be split by situation: it reaches Darner only as motor levels, with nothing saying what caused them. `DARNER_IMPULSE_TRIGGERS=0` still turns the impulse triggers off entirely.
 
@@ -159,14 +163,20 @@ Enhanced `darner.exe` includes **native HID support** over **both USB and Blueto
    - **R2 Vehicle Throttle Notch** & **PS5 Rumble Curve**: authentic PS5 70% R2 car throttle bump and PS5 dual-motor rumble split.
    - **Dynamic Light Bar**: follows the title's live PS5 light bar effects (e.g. flashing red/blue police lights) unless overridden via `DARNER_DS_LIGHTBAR`.
    - **USB Audio Haptics (`PadHaptics`)** (`DARNER_DS_HAPTICS=1`, default auto): streams the title's `PadHaptics` submix to channels 3–4 (the actuators) of the 4-channel USB DualSense audio endpoint when connected over USB. Channels 1–2 are zeroed, so the **DualSense built-in speaker stays silent**.
+   - **In the native version** the haptics play over USB and Bluetooth, and the phone, calls, the GPS and the police radio come from the controller's own speaker, as on a PlayStation 5.
    - **Capacitive Touchpad** (`DARNER_DS_TOUCHPAD`, default `auto`/`on`, USB and Bluetooth): on the world map (build `1.0.2.1`), **1-finger drag** pans the map and **2-finger pinch** zooms smoothly around the center reticle; during gameplay, deliberate **4-direction 1-finger swipes** emit D-pad taps (up/down/left/right) with deadzone and duration filtering to ignore accidental thumb brushes. Set `DARNER_DS_TOUCHPAD=map` for map pan/pinch only, `split` to also split right-half clicks to `Menu` (left half stays `View`), or `0`/`off` to disable capacitive gestures (physical click stays `View`).
-   - **With `SDL3.dll`** (in the release package beside `darner.exe`): Darner's own reader still reads the DualSense and DualShock 4, with their trigger effects, light bar and haptics; SDL leaves them out (`host pads: 054C:... left out (read by Darner's own PlayStation reader)` in `play.log`) and reads the other pads. With `DARNER_DUALSENSE=0` SDL reads them too, without those.
+   - **With `SDL3.dll`** beside `darner.exe` (section 3): Darner's own reader still reads the DualSense and DualShock 4, with their trigger effects, light bar and haptics; SDL leaves them out (`host pads: 054C:... left out (read by Darner's own PlayStation reader)` in `play.log`) and reads the other pads. With `DARNER_DUALSENSE=0` SDL reads them too, without those.
 5. **Optional Customization** (live in **`F1 → Controls → Controller`**, or by setting the variable in PowerShell before launching `darner.exe`; with a FULL.zip install, set it in `Darner\bin\launch.ps1`):
    - **DualSense trigger intensity** (`DARNER_DS_TRIGGER_STRENGTH`): scale adaptive trigger strength live between `Strong` (default), `Medium`, `Weak`, or `Off`
    - **DualSense light bar** (`DARNER_DS_LIGHTBAR`): switch live between `Dynamic (game)`, `Off`, `Blue`, `Red`, `Amber`, `Magenta`, `White` (or set any `#RRGGBB` hex color in env)
-   - **DualSense USB haptics & gain** (`DARNER_DS_HAPTICS`, `DARNER_HAPTICS_GAIN_DB`): toggle USB actuator haptics and adjust gain (`0` to `+14 dB`, default `+8 dB`) live in `F1 → Controls → Controller`
-   - **Controller speaker** (`DARNER_DS_SPEAKER`, `DARNER_DS_SPEAKER_VOLUME`, native program only): phone calls, the GPS and the police radio from the DualSense's own speaker over USB or Bluetooth, `both` (default, there and on the main output), `pad` (there alone) or `0`; volume `10` to `100`. With headphones in the controller, two wired DualSense controllers, or the keyboard and mouse or another pad in use, they stay on the main output.
-   - `$env:DARNER_DS_TRIGGER_RUMBLE = 'wall'` (use rigid wall instead of 28–80 Hz vibration for scalar trigger rumble fallback)
+   - **DualSense haptics** (`DARNER_DS_HAPTICS`): on, off or automatic. Classic has a gain (`DARNER_HAPTICS_GAIN_DB`, `0` to `+14 dB`, default `+8 dB`); the native version has **Haptics boost**, off as on a PlayStation 5.
+   - **Native version only**, all of it live in **`F1 → Controls`** (the finer rows in Expert):
+     - **Controller speaker** (`DARNER_DS_SPEAKER`, `DARNER_DS_SPEAKER_VOLUME`): the controller alone (default), the controller and the main output, or the main output alone; the phone and the police radio can each be left out. With headphones in the controller, two wired DualSense controllers, or the keyboard and mouse or another pad in use, they stay on the main output. **Mute button** moves them there and back.
+     - **Trigger strength** `0` to `20` (`10` as on a PlayStation 5), one for each trigger on foot and at the wheel, and **Steady trigger resistance**.
+     - **Light bar**: also green and purple, a color for each of the two people played, police lights on or off; **wanted stars** on the five player lights.
+     - **Touchpad**: map, swipes, both or neither; its speed; the map's direction; what each swipe presses, and what it holds while the finger stays.
+     - **Controller connection** (`DARNER_DS_LINK`): the cable first, always Bluetooth, or the cable alone.
+   - `$env:DARNER_DS_TRIGGER_RUMBLE = 'wall'` (Classic: use rigid wall instead of 28–80 Hz vibration for scalar trigger rumble fallback)
    - `$env:DARNER_PROMPTS = 'xbox'` (if you prefer Xbox ABXY icons on a PlayStation pad)
 6. **Create and the touchpad**: on PlayStation pads the **touchpad click is Select** (the console's View). **Create** (DualShock 4: Share) no longer acts as Select; it is a modifier for hotkeys. `$env:DARNER_PS_CREATE_SELECT = '1'` brings back Create as Select.
    - **Create + Options** (or touchpad + Options) opens and closes the F1 menu, as does **Create + L1 + R1**. On an Xbox pad the same combinations are **View + Menu** and **View + LB + RB**. View or Menu pressed alone reaches the game about a tenth of a second late, so starting a combination never opens the map or the pause menu behind F1.
@@ -187,9 +197,9 @@ Without extra files, `darner.exe` reads pads through **XInput**, which only sees
 
 Without SDL3, Darner's own generic reader picks up many such pads, but with no rumble and only the buttons it knows. With `SDL3.dll` the same pad gets rumble and, where SDL knows them, its extra back buttons: a player's 8BitDo Ultimate 2C got both over Bluetooth, and over its 2.4 GHz dongle when started in D-input mode (hold B while powering on). Pads in X-input mode have rumble without SDL3 but no extra buttons, since XInput has no place for them.
 
-The release package has `SDL3.dll` beside `darner.exe`. PlayStation pads (DualSense, DualShock 4) stay with Darner's own reader, triggers and light bar included (see section 2).
+PlayStation pads (DualSense, DualShock 4) stay with Darner's own reader, triggers and light bar included (see section 2).
 
-`darner.exe` can read those through **SDL3**'s gamepad API. It loads `SDL3.dll` at startup if the file is there; the package does not ship it.
+`darner.exe` can read those through **SDL3**'s gamepad API. It loads `SDL3.dll` at startup if the file is there; releases are `darner.exe` alone, so you add it yourself.
 
 1. Download the official Windows build from the [SDL releases](https://github.com/libsdl-org/SDL/releases): `SDL3-<version>-win32-x64.zip` (darner is built against SDL 3.4's headers; take a 3.4.x or newer release).
 2. Extract **`SDL3.dll`** only into the same folder as `darner.exe`. To keep it somewhere else, set `$env:DARNER_SDL_PATH` to that folder in PowerShell before launching (or in `Darner\bin\launch.ps1` for FULL.zip installs).

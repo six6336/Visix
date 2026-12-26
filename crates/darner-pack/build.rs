@@ -1,4 +1,5 @@
 //! Compiles our own HLSL (`shaders/replace` of Darner) for the programs we wrote ourselves, so that a player's PC needs no compiler.
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
@@ -34,6 +35,8 @@ struct Job<'a> {
     /// Its views at registers.
     tabled: bool,
     raw: bool,
+    /// Its rays all miss (`no_rays.hlsli`), for a card that refuses a program that traces.
+    no_rays: bool,
 }
 
 fn main() {
@@ -51,8 +54,11 @@ fn main() {
         .collect();
     sources.sort();
     // Each as it is, and those with a `.tabled` file with their views at registers too.
-    let mut jobs: Vec<Job> = sources.iter().map(|(name, from)| Job { name: name.clone(), from, tabled: false, raw: false }).collect();
-    jobs.extend(sources.iter().filter(|(name, _)| root.join(format!("{name}.tabled")).is_file()).map(|(name, from)| Job { name: format!("{name}.tabled"), from, tabled: true, raw: false }));
+    let mut jobs: Vec<Job> = sources.iter().map(|(name, from)| Job { name: name.clone(), from, tabled: false, raw: false, no_rays: false }).collect();
+    jobs.extend(sources.iter().filter(|(name, _)| root.join(format!("{name}.tabled")).is_file()).map(|(name, from)| Job { name: format!("{name}.tabled"), from, tabled: true, raw: false, no_rays: false }));
+    // And those that trace once more without.
+    let traces = |name: &str| root.join(format!("{name}.views")).is_file();
+    jobs.extend(sources.iter().filter(|(name, _)| traces(name)).map(|(name, from)| Job { name: format!("{name}.no-rays"), from, tabled: false, raw: false, no_rays: true }));
     let raw: Vec<Job> = jobs.iter().filter(|j| j.name.starts_with(RAW.0)).map(|j| Job { name: format!("{}.raw", j.name), raw: true, ..*j }).collect();
     assert!(!raw.is_empty(), "{} is not there for its raw form", RAW.0);
     jobs.extend(raw);
@@ -60,7 +66,7 @@ fn main() {
     std::thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
-                while let Some(Job { name, from, tabled, raw }) = jobs.get(next.fetch_add(1, Relaxed)) {
+                while let Some(Job { name, from, tabled, raw, no_rays }) = jobs.get(next.fetch_add(1, Relaxed)) {
                     let profile = match name.split('.').nth(1).expect("two parts") {
                         "compute" => "cs_6_6",
                         "pixel" => "ps_6_6",
@@ -78,6 +84,7 @@ fn main() {
                     } else {
                         kept
                     };
+                    let kept = if *no_rays { "#include \"no_rays.hlsli\"\n".to_owned() + &kept } else { kept };
                     let source = out.join(format!("{name}.hlsl"));
                     std::fs::write(&source, kept).expect("a source without its counts");
                     let run = Command::new(&dxc)
@@ -100,26 +107,41 @@ fn main() {
     });
     let failed = failed.into_inner().unwrap();
     assert!(failed.is_empty(), "our programs:\n{}", failed.join("\n"));
-    let mut list = String::from("pub(crate) static OURS: &[Ours] = &[\n");
+    // All their code as one deflated file, and where each has its own in it. Forms of one program lie side by side.
+    let mut all: Vec<u8> = Vec::new();
+    let mut put = |name: String| {
+        let code = std::fs::read(out.join(format!("{name}.dxil"))).expect("a compiled program");
+        all.extend(&code);
+        format!("&all[{}..{}]", all.len() - code.len(), all.len())
+    };
+    let mut list = String::from("fn ours(all: &'static [u8]) -> Vec<Ours> {\n    vec![\n");
     for (name, _) in &sources {
         let (hash, stage) = name.split_once('.').expect("two parts");
         // (The form with its views at registers, where the program has one.)
         let tabled = match root.join(format!("{name}.tabled")).is_file() {
-            true => format!("Some(include_bytes!({:?}))", out.join(format!("{name}.tabled.dxil"))),
+            true => format!("Some({})", put(format!("{name}.tabled"))),
             false => "None".to_owned(),
         };
         let text = |kind: &str| {
             let at = root.join(format!("{name}.{kind}"));
             if at.is_file() { format!("Some(include_str!({at:?}))") } else { "None".to_owned() }
         };
-        let raw = |form: &str| match name == RAW.0 && out.join(format!("{name}{form}.dxil")).is_file() {
-            true => format!("Some(include_bytes!({:?}))", out.join(format!("{name}{form}.dxil"))),
+        let mut raw = |form: &str| match name == RAW.0 && jobs.iter().any(|j| j.name == format!("{name}{form}")) {
+            true => format!("Some({})", put(format!("{name}{form}"))),
             false => "None".to_owned(),
         };
         let raw = format!("[{}, {}]", raw(".raw"), raw(".tabled.raw"));
-        let code = out.join(format!("{name}.dxil"));
-        list += &format!("Ours {{ hash: 0x{hash}, stage: {stage:?}, code: include_bytes!({code:?}), views: {}, interface: {}, tabled: {tabled}, raw: {raw}, registers: {} }},\n", text("views"), text("interface"), text("tabled"));
+        let no_rays = match traces(name) {
+            true => format!("Some({})", put(format!("{name}.no-rays"))),
+            false => "None".to_owned(),
+        };
+        let code = put(name.clone());
+        list += &format!("        Ours {{ hash: 0x{hash}, stage: {stage:?}, code: {code}, views: {}, interface: {}, tabled: {tabled}, raw: {raw}, no_rays: {no_rays}, registers: {} }},\n", text("views"), text("interface"), text("tabled"));
     }
-    list += "];\n";
+    list += "    ]\n}\n";
+    let mut deflated = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    deflated.write_all(&all).expect("deflating to memory");
+    std::fs::write(out.join("ours.z"), deflated.finish().expect("deflating to memory")).expect("our programs");
+    list += &format!("/// All of their code, inflated: `ours.z`.\nconst SIZE: usize = {};\n", all.len());
     std::fs::write(out.join("ours.rs"), list).expect("the list of our programs");
 }

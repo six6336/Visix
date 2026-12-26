@@ -22,6 +22,9 @@ pub const POWER_SETTING: u32 = 0x1057_EB71;
 pub const POWER_PREFER_MAX: u32 = 1;
 /// Our profile's name.
 pub const PROFILE: &str = "Darner (shader heap)";
+/// The name the native program gave its profile up to v2026.12.24.04. A PC that has it keeps it (the
+/// player's own choices for the game may be in it) until [`remove`]. It may hold another program too.
+const PROFILE_BEFORE: &str = "Hustler";
 /// The sizes offered, MiB.
 pub const SIZES_MB: [u32; 2] = [1024, 2048];
 
@@ -215,6 +218,7 @@ struct Api {
     create_profile: unsafe extern "C" fn(Session, *mut Profile, *mut Handle) -> i32,
     delete_profile: unsafe extern "C" fn(Session, Handle) -> i32,
     create_application: unsafe extern "C" fn(Session, Handle, *mut Application) -> i32,
+    delete_application: unsafe extern "C" fn(Session, Handle, *const u16) -> i32,
     find_application: unsafe extern "C" fn(Session, *const u16, *mut Handle, *mut Application) -> i32,
     set_setting: unsafe extern "C" fn(Session, Handle, *mut Setting) -> i32,
     get_setting: unsafe extern "C" fn(Session, Handle, u32, *mut Setting) -> i32,
@@ -264,6 +268,7 @@ impl Api {
                 create_profile: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, *mut Profile, *mut Handle) -> i32>(get(0xCC17_6068, "NvAPI_DRS_CreateProfile")?),
                 delete_profile: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle) -> i32>(get(0x1709_3206, "NvAPI_DRS_DeleteProfile")?),
                 create_application: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, *mut Application) -> i32>(get(0x4347_A9DE, "NvAPI_DRS_CreateApplication")?),
+                delete_application: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, *const u16) -> i32>(get(0x2C69_4BC6, "NvAPI_DRS_DeleteApplication")?),
                 find_application: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, *const u16, *mut Handle, *mut Application) -> i32>(get(0xEEE5_66B2, "NvAPI_DRS_FindApplicationByName")?),
                 set_setting: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, *mut Setting) -> i32>(get(0x577D_D202, "NvAPI_DRS_SetSetting")?),
                 get_setting: std::mem::transmute::<*mut c_void, unsafe extern "C" fn(Session, Handle, u32, *mut Setting) -> i32>(get(0x73BF_8338, "NvAPI_DRS_GetSetting")?),
@@ -344,13 +349,17 @@ impl Drs {
     }
 
     fn profile_name(&self, handle: Handle) -> Result<String> {
+        Ok(from_unicode(&self.profile_info(handle)?.name))
+    }
+
+    fn profile_info(&self, handle: Handle) -> Result<Box<Profile>> {
         let mut info = zeroed::<Profile>();
         info.version = version::<Profile>(1);
         let status = unsafe { (self.api.get_profile_info)(self.session, handle, &mut *info) };
         if status != OK {
             bail!("NvAPI_DRS_GetProfileInfo failed ({status})");
         }
-        Ok(from_unicode(&info.name))
+        Ok(info)
     }
 
     fn heap(&self, profile: Handle) -> Result<Option<u32>> {
@@ -423,6 +432,14 @@ impl Drs {
         Ok(())
     }
 
+    fn delete_application(&self, profile: Handle, exe: &str) -> Result<()> {
+        let status = unsafe { (self.api.delete_application)(self.session, profile, unicode(exe).as_ptr()) };
+        if status != OK {
+            return Err(write_failed(&format!("NvAPI_DRS_DeleteApplication({exe})"), status));
+        }
+        Ok(())
+    }
+
     fn save(&self) -> Result<()> {
         match unsafe { (self.api.save_settings)(self.session) } {
             OK => Ok(()),
@@ -460,33 +477,6 @@ pub fn status(extra: &[String]) -> Result<()> {
         drs.report_heap(&exe, None)?;
     }
     Ok(())
-}
-
-/// Effective heap in MiB (unset means driver default), and whether a basename write targets it.
-/// An unavailable driver or failed lookup is unknown, not the 512 MiB default.
-/// So is a start under Wine (Proton): its NvAPI is a stand-in without the Windows driver's
-/// profiles, the heap it reports as unset is not the driver's 512 MiB, and the Linux driver
-/// has no such setting to raise. Unknown, nothing offers or warns about the heap.
-pub fn startup_heap(exe: Result<String>) -> Option<(Option<u32>, bool)> {
-    heap_unless_wine(crate::bare_start::running_under_wine(), || {
-        let drs = Drs::open().ok()?;
-        match exe.and_then(|key| drs.report_heap(&key, Some("nvidia         effective application"))) {
-            Ok(read) => Some(read),
-            Err(error) => {
-                eprintln!("nvidia         effective shader heap unknown: {error}");
-                None
-            }
-        }
-    })
-}
-
-/// `read` unless under Wine, where the heap is unknown and not read at all.
-fn heap_unless_wine(wine: bool, read: impl FnOnce() -> Option<(Option<u32>, bool)>) -> Option<(Option<u32>, bool)> {
-    if wine {
-        eprintln!("nvidia         shader heap not read under Wine (a Windows driver profile setting)");
-        return None;
-    }
-    read()
 }
 
 pub fn install(mb: u32, exes: &[String]) -> Result<()> {
@@ -549,17 +539,59 @@ fn path_profile_to_set<H: PartialEq>(
 
 pub fn remove() -> Result<()> {
     let drs = Drs::open()?;
-    match drs.find_profile(PROFILE)? {
-        Some(handle) => {
-            drs.delete_profile(handle)?;
-            drs.save()?;
-            println!(
-                "removed the profile \"{PROFILE}\"; the driver's own settings apply again"
-            );
-        }
-        None => println!("there is no profile \"{PROFILE}\": nothing to remove"),
+    let mut removed = Vec::new();
+    if let Some(handle) = drs.find_profile(PROFILE)? {
+        drs.delete_profile(handle)?;
+        removed.push(format!("the profile \"{PROFILE}\""));
     }
+    if let Some(handle) = drs.find_profile(PROFILE_BEFORE)? {
+        // (The names the entries have, which need not be the ones asked for.)
+        let mut ours: Vec<String> = Vec::new();
+        for exe in exe_names(Some(&own_name()), &["darner-native.exe".to_owned()]) {
+            if let Some(app) = drs.application(&exe)?
+                && app.profile == handle
+                && !ours.contains(&app.name)
+            {
+                ours.push(app.name);
+            }
+        }
+        match goes(drs.profile_info(handle)?.num_apps as usize, ours.len()) {
+            Goes::Nothing => (),
+            Goes::Profile => {
+                drs.delete_profile(handle)?;
+                removed.push(format!("the profile \"{PROFILE_BEFORE}\" of earlier versions"));
+            }
+            Goes::OurEntries => {
+                for exe in &ours {
+                    drs.delete_application(handle, exe)?;
+                    removed.push(format!("{exe} from the profile \"{PROFILE_BEFORE}\""));
+                }
+            }
+        }
+    }
+    if removed.is_empty() {
+        println!("there is no profile \"{PROFILE}\": nothing to remove");
+        return Ok(());
+    }
+    drs.save()?;
+    println!("removed {}; the driver's own settings apply again", removed.join(" and "));
     Ok(())
+}
+
+/// What [`remove`] takes of a profile that others may have made: `apps` programs are in it, `ours` of them this one.
+#[derive(Debug, PartialEq)]
+enum Goes {
+    Nothing,
+    Profile,
+    OurEntries,
+}
+
+fn goes(apps: usize, ours: usize) -> Goes {
+    match ours {
+        0 => Goes::Nothing,
+        n if n >= apps => Goes::Profile,
+        _ => Goes::OurEntries,
+    }
 }
 
 #[cfg(test)]
@@ -567,13 +599,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn under_wine_the_heap_is_unknown_and_not_read() {
-        // Proton's NvAPI answers "not set" for the heap: under Wine that is no 512 MiB heap.
-        let mut asked = false;
-        assert_eq!(heap_unless_wine(true, || { asked = true; Some((None, true)) }), None);
-        assert!(!asked);
-        assert_eq!(heap_unless_wine(false, || Some((None, true))), Some((None, true)));
-        assert_eq!(heap_unless_wine(false, || Some((Some(2048), false))), Some((Some(2048), false)));
+    fn a_profile_with_another_program_in_it_stays() {
+        assert_eq!([goes(1, 1), goes(2, 2), goes(2, 1), goes(1, 0), goes(0, 0)], [Goes::Profile, Goes::Profile, Goes::OurEntries, Goes::Nothing, Goes::Nothing]);
     }
 
     #[test]

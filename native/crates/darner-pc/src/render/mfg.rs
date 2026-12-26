@@ -105,7 +105,7 @@ pub(super) fn card_is(device: &windows::Win32::Graphics::Direct3D12::ID3D12Devic
     ARCH.store(kind.to_u8(), Ordering::Release);
 }
 
-fn arch() -> Arch {
+pub(super) fn arch() -> Arch {
     Arch::from_u8(ARCH.load(Ordering::Acquire)).unwrap_or(Arch::Other)
 }
 
@@ -611,6 +611,11 @@ pub(super) fn most(native: u32) -> u32 {
 
 fn most_with(native: u32, patched: Option<u32>) -> u32 {
     patched.map_or(native, |most| native.max(most)).clamp(1, super::generate::MOST)
+}
+
+/// The card is one it is for, and this start did not ask for it.
+pub(super) fn is_left_off() -> bool {
+    arch() == Arch::Ada && !enabled()
 }
 
 /// What became of it, for the menu's row.

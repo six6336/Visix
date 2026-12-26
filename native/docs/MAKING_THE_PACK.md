@@ -22,7 +22,7 @@ Little endian. `HUSTLER2`, number of programs (u32), nought (u32). For each prog
 * **Hash**: the first 8 bytes, read big endian, of the BLAKE3 of the whole console container as the engine passes it (`created::hash`). Darner's
   `created-shaders.bin` and the names in `shaders/replace` use the same one. So a container out of `shaders.rpf` must be the same bytes, header
   and all, as the one the engine hands over.
-* **Form**: 0 the program as it is, 2 one half of a joined pair (below): its code alone, without binding data; what it binds stands with form 0. 1, 16, 32, 48, 64 and 128 are in the ready file too (144 programs); the
+* **Form**: 0 the program as it is, 2 one half of a joined pair (below): its code alone, without binding data; what it binds stands with form 0. 3 a plain form of a program that some drivers refuse as it is (below), also its code alone. 1, 16, 32, 48, 64 and 128 are in the ready file too (144 programs); the
   reader skips them, so they need not be made.
 * **Code**: a DXIL container, shader model 6.6, with its digest set.
 
@@ -82,6 +82,8 @@ What `bindings.rs` of `crates/darner-pack` bridges:
 3. **Counters at `u252`**: only for Darner's log. The lines that count are left out when our HLSL is compiled for the pack.
 4. **Memory by address (`t254`, `u253`)**: not served here. Only the translations of ray programs ask for it, and for all 52 of those there is one of
    ours, which binds what its code declares and nothing else.
+   For a card that traces no rays (`nvidia-32-without-rays`) each of ours that traces, 64 of them, is compiled once more with `no_rays.hlsli` in front:
+   every ray misses, no structure is bound, and the rest of what the program does stays.
 5. **Which signature elements share a row**: the validator wants those of one register in the order of the elements, and one interpolation mode for all.
    95 and 6 programs of Darner's converter had it otherwise.
 
@@ -107,7 +109,7 @@ Our HLSL has no content of the game in it, so its compiled form may be handed ou
 ## How it is made
 
 `crates/darner-pack`, called by the first start (`apps/darner/src/native/programs.rs`) or by itself:
-`make-pack <the game's folder> <render.pack> [--check] [--against <a pack>]`. With `--raw` it makes `render.raw.pack` alone: the raw forms of five programs
+`make-pack <the game's folder> <render.pack> [--check] [--against <a pack>] [--before <a pack>]`. With `--raw` it makes `render.raw.pack` alone: the raw forms of five programs
 for Ray Reconstruction (PC_RENDER.md), in a file of the same kind and under the same hashes.
 
 1. Every container out of the game's files (`darner-archive`).
@@ -119,7 +121,59 @@ for Ray Reconstruction (PC_RENDER.md), in a file of the same kind and under the 
 
 What is made stays in the step's folder with a row for each program and a digest, so a stopped start goes on behind the last whole program.
 The converter makes different programs for NVIDIA, AMD and others and for the most lanes of a wave, so a pack is for one kind of card
-(`nvidia-32`), and is made again when another is put in.
+(`nvidia-32`, `amd-64-rdna2`, `amd-64-later`), and is made again when another is put in.
+
+## AMD's cards (`amd-64-rdna2`, `amd-64-later`)
+
+With the packs named `amd-64` RX 6000 cards were lost within the first minutes, at addresses that belong to the heaps for views and hold nothing. AMD's compiler may
+work out the address of a view from the number of a lane that does not run, and does so before the number is bounded. Since there are two words
+for AMD's cards (`emit::set_radeon`, all of it Vodka's, see `NOTICE.md`), which has every pack for one made again:
+
+* a pixel program reads a place that is the same for all its lanes of the first one, and bounds it after that (`views_of_the_first_lane`). It is the
+  last thing done to a program, because the clean-up before it takes such reads away as needless;
+* no lane asks its quad whether it goes on past a kill: on RX 6000 cards killed lanes leave there, on later ones all go on, and what the killed ones
+  write is thrown away;
+* what the threads of a group hand each other through a view behind a barrier is coherent for the whole card;
+* `3e28ebd6128bd351` says of its places that they differ between lanes, on RX 6000 cards.
+
+Which of the two kinds a card is goes by its number (`darner_pack::is_rdna2`). NVIDIA's programs are the same as before, byte for byte.
+
+## Constants at rows the driver does not know (NVIDIA, version 4)
+
+NVIDIA's driver returns stale values for some constants that a pixel program of a mesh-shader pipeline reads from a root constant buffer at a row the
+code names (`darner-shader`, `emit/shader.rs`, `USER_ZERO`): clothes in the colours of others, or changing them several times a second. The words
+of `b0` have been read at the row plus a nought the renderer hands in since long; from version 4 on `b128..` are too, in the pixel programs that may
+stand behind a mesh program. Those are found as the joined pairs are: by the values they take.
+
+Measured on the list of 104,000 pipelines: the rule finds the pixel program of every one of its 35,580 mesh pipelines that has one. With the change in every
+program that draws, 77,753 pipelines would have been the driver's to make again; so it is 19,520.
+
+**A wait in a loop (version 4 too).** A group of 64 is one wave on the console and two of 32 here; the halves tell each other what they need through
+group memory, with a wait of the whole group. Such a wait must not stand in a loop that lanes leave one after the other: those that left wait at the
+next one behind the loop, and each half reads what the other put down for something else. `1f1fbd86759b3da2`, which looks for the tiles projected
+decals lie in, had it in the loops that take one vertex buffer a round: where two meshes met in a tile, the tile lost its decals (squares of 8 x 8
+pixels without blood or stains). `own_turns` in the converter finds these loops, and each half asks its own lanes; no other program of the game has
+one. Nothing of it applies to Classic, which runs that program by hand.
+
+**Reads outside a group's memory (version 4 too).** The console leaves a part of a program out when no lane has work there. Here the lanes without
+work walk through it with the others, for they have to come to the waits behind it, and at a read of group memory their address is whatever their
+register last held. What they read is thrown away, but where they read it is outside the group's memory, and what a card does then is not laid down
+anywhere. The converter's own list (`by_hash/idle_lds_reads.rs`) sends such lanes to the first word instead; `IDLE_READS` in `darner-pack` has the 26
+programs that were missing there. One of them, the hair's shadows with "Ray-traced local shadows" raised, is where a card stopped for good. That this
+read was the cause has not been shown.
+
+**What a new version costs.** `make` takes the pack of the version before (`--before`), and only what has changed is converted; NVIDIA's cards alone have
+version 4, so no other player's pack is made again.
+
+## Programs a driver refuses (NVIDIA, version 4)
+
+Some older drivers refuse the 32 forms of the pass that gathers the light of lamps (`REFUSED` in `darner-pack`), on RTX 30 and 40 cards alone: 0x8007000E, which is Windows' word for
+no memory, after a fifth of a second. In 69 starts with such a card and driver whose logs were looked at, 65 had exactly these 32 refused; in the others they were not asked for, as
+far as can be told. RTX 50 cards with the same drivers take them, and so do newer drivers. The same drivers take the programs from Darner's classic way, whose converter does not
+run the clean-up that the pack's programs get (`emit::set_lean`). Which of its steps it is was not found out: no such card was at hand.
+
+So the pack has these programs twice: as they are, and as form 3 without that clean-up (`emit::without_lean`), with the same bindings. The renderer takes the second when the driver
+refuses the first (PC_RENDER.md, "When the driver's compiler crashes").
 
 ## What was measured (2026-12-23, for `nvidia-32`)
 

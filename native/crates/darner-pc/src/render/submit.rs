@@ -301,6 +301,9 @@ impl Submission {
         let began = Instant::now();
         // (If that fails the device is gone, and the next call says it.)
         let _ = self.mapper.before(queue);
+        if which == 0 {
+            super::lead::sent(g.signalled + 1);
+        }
         // SAFETY: closed lists of the queue's kind, which nobody records into before the card is through with them.
         unsafe { queue.ExecuteCommandLists(&g.group) };
         labels::went("called", which, began.elapsed().as_micros() as u64, g.group.len() as u64);
@@ -328,13 +331,33 @@ impl Submission {
     /// The engine's processor wrote a word that a queue may wait for.
     pub(crate) fn told(&self, address: u64, value: u64) {
         labels::went("told", 0, address, value);
-        self.signals.told(address, value);
+        self.signals.told(address, value, &self.mapper);
+    }
+
+    /// For a game that stands still: to how many of its signals each queue has come, and whether the card is there. (Nobody is waited for: whoever
+    /// stands still may have a lock of ours.)
+    pub(crate) fn how_far(&self) -> String {
+        let queue = |card: &Card| {
+            // SAFETY: a plain query.
+            let done = unsafe { card.done.GetCompletedValue() };
+            match card.going.try_lock() {
+                Ok(g) => format!("{done} of {}", g.signalled),
+                Err(_) => format!("{done}, and somebody is just handing it work"),
+            }
+        };
+        let far: Vec<String> = self.cards.iter().map(queue).collect();
+        // SAFETY: a plain query.
+        let there = unsafe { self.device.GetDeviceRemovedReason() }.map_or_else(|why| format!("is gone: {why}"), |()| "is there".into());
+        format!("the card {there}, and its queues have come to signal {}", far.join("; "))
     }
 
     /// Does what waited for the card, as far as it has come. How far that is.
     pub(crate) fn land(&self) -> [u64; QUEUES] {
         // SAFETY: plain queries. (A device that is gone says all ones: nothing of it matters any more.)
-        let done = std::array::from_fn(|which| unsafe { self.cards[which].done.GetCompletedValue() });
+        let done: [u64; QUEUES] = std::array::from_fn(|which| unsafe { self.cards[which].done.GetCompletedValue() });
+        if done.contains(&u64::MAX) {
+            super::crash::stops();
+        }
         // (Behind that: a batch that is through finds the words it wrote in memory before its own is.)
         self.signals.look();
         for (card, &done) in self.cards.iter().zip(&done) {
@@ -358,6 +381,9 @@ impl Submission {
                         // SAFETY: memory of the title's, which its card's queue was told to write.
                         unsafe { AtomicU32::from_ptr(address as *mut u32) }.store(value, Release);
                     }
+                }
+                if card.kind == 0 {
+                    super::lead::done(l.n);
                 }
                 labels::went("through", card.kind, l.word.address(), l.value);
                 l.word.reached(l.value);
@@ -687,9 +713,13 @@ impl Signals {
         }
     }
 
-    fn told(&self, address: u64, value: u64) {
+    /// (What the processor wrote before it says the word may still be on its way to the card: `mapper` has the word follow it.)
+    fn told(&self, address: u64, value: u64, mapper: &Mapper) {
         self.told.fetch_add(1, Relaxed);
         let Some((fence, _)) = self.fence(address, Some(value)) else { return };
+        if mapper.says(&fence, value) {
+            return;
+        }
         // SAFETY: as above.
         let _ = unsafe { fence.Signal(value) };
     }

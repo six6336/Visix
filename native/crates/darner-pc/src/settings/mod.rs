@@ -296,12 +296,13 @@ fn loss(path: &Path) -> PathBuf {
     path.with_file_name("lost-with.txt")
 }
 
-/// The card's device is gone, and this option, which is on, may be why: the next start turns it off. (The program ends now.)
+/// The card's device is gone, and this option, which is on or raised, may be why: the next start turns it off, or has it at its default where it has no
+/// "off". (The program ends now.)
 pub(crate) fn off_after_loss(key: &str) {
     // (Whoever has the settings now may never give them back.)
     let Some(path) = STATE.try_lock().ok().and_then(|s| s.as_ref().map(|s| loss(&s.path))) else { return };
     match std::fs::write(&path, key) {
-        Ok(()) => tracing::warn!("settings: the card was lost with {key} on: the next start turns it off"),
+        Ok(()) => tracing::warn!("settings: the card was lost with {key} on or raised: the next start is without it"),
         Err(e) => tracing::warn!("settings: the card was lost with {key} on, which the next start does not know: {e}"),
     }
 }
@@ -337,11 +338,19 @@ fn without_what_lost_the_card(path: &Path, opts: &mut [Opt]) -> Option<(&'static
         tracing::warn!("settings: {} stays: {e}", loss(path).display());
     }
     let o = opts.iter_mut().find(|o| o.def.key == key.trim() && o.value() != Some(0.0) && o.value().is_some())?;
-    o.pick = choice(o.def, "off")?;
-    let said = format!("{} is off: the graphics card stopped with it on in the last run. You can turn it on again here.", o.def.label);
+    let (to, said) = match choice(o.def, "off") {
+        Some(off) => {
+            o.pick = off;
+            ("off", format!("{} is off: the graphics card stopped with it on in the last run. You can turn it on again here.", o.def.label))
+        }
+        None => {
+            o.pick = None;
+            ("default", format!("{} is back at its default: the graphics card stopped with it raised in the last run. You can raise it again here.", o.def.label))
+        }
+    };
     tracing::warn!("settings: {said}");
-    if let Err(e) = keep(path, o.def, "off") {
-        tracing::warn!("settings: {} = off is not kept: {e}", o.def.key);
+    if let Err(e) = keep(path, o.def, to) {
+        tracing::warn!("settings: {} = {to} is not kept: {e}", o.def.key);
     }
     Some((o.def.key, said))
 }
@@ -352,16 +361,17 @@ fn without_what_lost_the_card(path: &Path, opts: &mut [Opt]) -> Option<(&'static
 fn tell(o: &Opt) {
     let value = o.value();
     match o.def.target {
-        // (The engine counts its time by the field; how long a frame really takes is the renderer's.)
-        Target::Field { .. } if o.def.key == "frame_rate" => crate::render::frames::limit(value.map(|v| v.round() as u32)),
         Target::DisplayMode => crate::system::window::covers(value != Some(0.0)),
         Target::HudPlacement => crate::render::laid::set_radar_at_edge(value == Some(1.0)),
         Target::HudScale => crate::render::laid::set_radar_scale(value.unwrap_or(1.0) as f32),
         Target::Exposure => crate::render::laid::set_exposure(value.unwrap_or(0.0) as f32),
+        Target::Warmth => crate::render::laid::set_warmth(value.unwrap_or(0.0) as f32),
         Target::NeuralRendering => crate::render::neural::ask(value == Some(1.0)),
         Target::NeuralRenderingScale => crate::render::neural::ask_part(value.unwrap_or(1.0) as f32),
         Target::FrameGeneration => crate::render::generate::ask(value.unwrap_or(0.0) as u32),
         Target::FrameGenerator => crate::render::generate::ask_generator(value.map(|v| v as u32)),
+        Target::UnderScreen => crate::render::frames::keep_under_screen(value == Some(1.0)),
+        Target::SharperTextures => engine::finer::want(value == Some(1.0)),
         Target::TextureDetail => engine::leave_out_levels(value.unwrap_or(0.0) as u32),
         Target::FirstPerson => engine::first_person::set(value == Some(1.0)),
         Target::FirstPersonFov => engine::view_angle::set(value.map(|v| v as f32).filter(|&v| v > 0.0)),
@@ -702,6 +712,16 @@ unsafe fn applying(s: &mut State, block: Block) -> Option<String> {
     first.then(|| ours.join(", "))
 }
 
+/// The most frames a second in these settings.
+///
+/// # Safety
+/// As for [`applying`].
+unsafe fn rate(block: Block) -> Option<u32> {
+    let def = SETTINGS.iter().find(|def| def.key == "frame_rate")?;
+    // SAFETY: by contract.
+    unsafe { block.has(def.target) }.map(|v| v as u32)
+}
+
 /// The engine can draw its interface into a picture of its own over the other one. It is to have one of 3840x2160 unless the picture is as large
 /// itself: the memory for both is measured for that ([`engine::budget`]).
 ///
@@ -764,7 +784,10 @@ extern "system" fn apply(manager: usize, block: *mut u8, flag: u32) -> u64 {
     let told = state().as_mut().map(|s| {
         let given = s.opts.iter().any(|o| o.def.at_launch() && o.value().is_some());
         // SAFETY: the engine's settings, which it is about to copy.
-        let said = unsafe { applying(s, Block(block)) };
+        let (said, rate) = unsafe { (applying(s, Block(block)), rate(Block(block))) };
+        // (How long a frame takes is the renderer's. The engine counts its time by this field from now on, and not from when the player chose: before
+        // the world is there that can be long ago, and with more frames than the field says its time would run too fast.)
+        crate::render::frames::limit(rate);
         (said, s.output.filter(|_| !given))
     });
     if let Some((Some(said), output)) = told {
@@ -832,6 +855,8 @@ unsafe fn changing(s: &mut State, block: Block) -> String {
 /// The engine asks once a frame whether its settings want something done. What the player changed meanwhile goes to it then, the way its own menus
 /// would change it: a copy of what is current with the new values in it, given to its function for that. It makes them current when it is time.
 extern "system" fn asked(manager: usize) -> u64 {
+    engine::finer::frame();
+    crate::system::frame();
     if CHECK_DRAW.swap(false, AcqRel) {
         let at = WORLD_LOD.load(Acquire);
         if at != 0 {
@@ -1053,7 +1078,7 @@ mod tests {
         // The names from before.
         let mut all = opts("lod_scale = 2\ndraw_scale = 50%\n");
         assert_eq!((opt(&mut all, "object_detail_distance").value(), opt(&mut all, "draw_distance").value()), (Some(2.0), Some(0.5)));
-        assert!(!anothers_key("who"));
+        assert!(!anothers_key("who") && anothers_key("language"));
     }
 
     #[test]
@@ -1123,6 +1148,7 @@ mod tests {
             assert!(said.contains("frame_rate = 60 (it had 30)") && said.contains("the picture is 1920x1080"), "{said}");
             let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-5, "{a} {b}");
             near(b.get(rate.0, rate.1), 60.0);
+            assert_eq!(super::rate(b), Some(60));
             near(b.get(lod.0, lod.1), 0.5);
             near(b.get(grass.0, grass.1), 0.25);
             near(b.get(small.0, small.1), 1.25);
@@ -1181,6 +1207,9 @@ mod tests {
         };
         pick(&mut s, "frame_rate", "default");
         assert_eq!((turn(&mut s).as_str(), get("frame_rate")), ("frame_rate = 30", 30.0));
+        // (Nothing chosen is a limit too: the engine's own.)
+        // SAFETY: as above.
+        assert_eq!(unsafe { rate(block) }, Some(30));
         // How far things are drawn is three fields, except what the player has set by itself.
         pick(&mut s, "draw_distance", "50%");
         pick(&mut s, "small_cull_threshold", "4");
@@ -1248,6 +1277,19 @@ mod tests {
         keep(&path, SETTINGS.iter().find(|d| d.key == "neural_rendering").unwrap(), "on").unwrap();
         assert_eq!(start(), (None, Some(1.0)));
         assert!(std::fs::read_to_string(&path).unwrap().contains("vignette = on"));
+        // One without an "off" goes back to its default; at its default it stays, and nothing is said.
+        std::fs::write(&path, "rt_local_shadows = ultra\nvignette = on\n").unwrap();
+        let start = || {
+            std::fs::write(loss(&path), "rt_local_shadows").unwrap();
+            let mut opts = options(&path, &file::File::parse(&std::fs::read_to_string(&path).unwrap()));
+            let off = without_what_lost_the_card(&path, &mut opts);
+            (off, opts.iter().find(|o| o.def.key == "rt_local_shadows").unwrap().value())
+        };
+        let (off, value) = start();
+        assert!(off.is_some_and(|(key, said)| key == "rt_local_shadows" && said.contains("back at its default")) && value.is_none());
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("rt_local_shadows = default") && text.contains("vignette = on"), "{text}");
+        assert_eq!(start(), (None, None));
         std::fs::remove_dir_all(&at).unwrap();
     }
 

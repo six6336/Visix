@@ -210,6 +210,48 @@ fn presents_go_round_with_few_lists_and_let_go_of_what_they_showed() {
     assert!(said.is_empty(), "{}", said.join(" | "));
 }
 
+/// An overlay, say, that keeps the window's buffers when they go: other ones are to be seen all the same.
+#[test]
+fn a_window_whose_old_buffers_somebody_holds_shows_new_ones() {
+    // (The same one each time it is asked for, as the game's is.)
+    fn the_window(size: [u32; 2]) -> Option<usize> {
+        static ONE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        *ONE.get_or_init(|| hidden(size))
+    }
+    let Some(gpu) = Gpu::get() else { return };
+    let textures = Arc::new(Textures::new(&gpu.device).unwrap());
+    let screen = Screen::new(&gpu.device, gpu.queue.clone(), textures.clone(), Box::new(Never), the_window, |_| Vec::new()).unwrap();
+    let scene = 0x100usize;
+    let _held = texture(&gpu, &textures, scene, [64, 32], 28, |x, y| 0xff00_0000 | x | y << 8);
+    // SAFETY: a picture of the test's, there for the calls.
+    let show = || (0..5).for_each(|_| unsafe { screen.show(1, &plane(&scene, 0)) });
+    let anew = || {
+        let mut s = lock(&screen.0);
+        s.settle().unwrap();
+        s.let_go();
+    };
+    let state = || {
+        let s = lock(&screen.0);
+        (s.chain.as_ref().map(|c| (c._lies.is_some(), c.size, c.presents.get())), s.whys.clone())
+    };
+    show();
+    assert_eq!(state(), (Some((false, [64, 32], 5)), Default::default()));
+    let somebody = lock(&screen.0).chain.as_ref().unwrap().swap.clone();
+    anew();
+    show();
+    assert_eq!(state(), (Some((true, [64, 32], 5)), Default::default()), "they lie on it");
+    // Once more, and when the others are gone it has its own again.
+    anew();
+    show();
+    assert_eq!(state(), (Some((true, [64, 32], 5)), Default::default()));
+    drop(somebody);
+    anew();
+    show();
+    assert_eq!(state(), (Some((false, [64, 32], 5)), Default::default()));
+    let said = gpu.complaints();
+    assert!(said.is_empty(), "{}", said.join(" | "));
+}
+
 /// The present's draw into a target of the test's own, which is read back.
 fn drawn(gpu: &Gpu, pass: &mut Pass, size: [u32; 2], format: DXGI_FORMAT, white: f32, under: &Tex, bright: bool, over: Option<&Tex>) -> Shot {
     drawn_on(gpu, pass, Canvas::of(size, None), format, white, under, bright, over)
@@ -258,7 +300,7 @@ fn drawn_on(gpu: &Gpu, pass: &mut Pass, canvas: Canvas, format: DXGI_FORMAT, whi
     }
 }
 
-const PLAIN: Wanted = Wanted { exposure: 0.0, lift: 0.0, scale: 1.0, at_edge: false, radar: true };
+const PLAIN: Wanted = Wanted { exposure: 0.0, warmth: 0.0, lift: 0.0, scale: 1.0, at_edge: false, radar: true };
 
 /// The radar's corner gets smaller, larger or goes to the edge; the rest of the interface stays where it is.
 #[test]
@@ -379,6 +421,41 @@ fn the_picture_is_brighter_under_the_interface() {
     twice.wanted = || PLAIN;
     let want = drawn(&gpu, &mut twice, SIZE, ten_bits, 200.0, &over, false, None);
     assert!(near(ten(at(&shot, 3, 0)), ten(at(&want, 3, 0)), 1), "{:?} for {:?}", ten(at(&shot, 3, 0)), ten(at(&want, 3, 0)));
+    let said = gpu.complaints();
+    assert!(said.is_empty(), "{}", said.join(" | "));
+}
+
+/// A cooler picture loses its yellow, a warmer one gets some; grey stays as bright, on either kind of screen, and what lies over it as it is.
+#[test]
+fn the_picture_is_cooler_or_warmer_under_the_interface() {
+    let Some(gpu) = Gpu::get() else { return };
+    const SIZE: [u32; 2] = [16, 4];
+    let textures = Textures::new(&gpu.device).unwrap();
+    let under = texture(&gpu, &textures, 0x100, SIZE, 28, |x: u32, _: u32| 0xff00_0000 | (x * 12) * 0x01_0101);
+    let over = texture(&gpu, &textures, 0x200, SIZE, 28, |_, y| if y == 0 { 0xff30_60c0 } else { 0 });
+    let mut pass = Pass::new(&gpu.device).unwrap();
+    for (wanted, warmth) in [((|| Wanted { warmth: -1.0, ..PLAIN }) as fn() -> Wanted, -1.0), (|| Wanted { warmth: 0.5, ..PLAIN }, 0.5)] {
+        pass.wanted = wanted;
+        let shot = drawn(&gpu, &mut pass, SIZE, DXGI_FORMAT_R8G8B8A8_UNORM, 0.0, &under, false, Some(&over));
+        let tint = Wanted { warmth, ..PLAIN }.tint(false).map(f64::from);
+        let weighed = tint[0] * 0.2126 + tint[1] * 0.7152 + tint[2] * 0.0722;
+        assert!((weighed - 1.0).abs() < 1e-5 && (tint[2] > tint[0]) == (warmth < 0.0), "{tint:?}");
+        for x in 0..16 {
+            let light = (f64::from(x * 12) / 255.0).powf(2.2);
+            let want = tint.map(|t| ((light * t).min(1.0).powf(1.0 / 2.2) * 255.0).round() as i32);
+            assert!(near(eight(at(&shot, x, 2)), want, 1), "{x}: {:x} for {want:?}", at(&shot, x, 2));
+            assert_eq!(at(&shot, x, 0), 0xff30_60c0, "the interface");
+        }
+    }
+    // In HDR: white of 100 nits has less red and more blue than before.
+    let white = texture(&gpu, &textures, 0x300, SIZE, 28, |_, _| 0xffff_ffff);
+    let ten_bits = DXGI_FORMAT_R10G10B10A2_UNORM;
+    let mut shown = |wanted: fn() -> Wanted| {
+        pass.wanted = wanted;
+        ten(at(&drawn(&gpu, &mut pass, SIZE, ten_bits, 100.0, &white, false, None), 3, 1))
+    };
+    let [plain, cool] = [shown(|| PLAIN), shown(|| Wanted { warmth: -1.0, ..PLAIN })];
+    assert!(cool[0] < plain[0] - 10 && cool[2] > plain[2] + 10, "{plain:?} {cool:?}");
     let said = gpu.complaints();
     assert!(said.is_empty(), "{}", said.join(" | "));
 }
@@ -710,6 +787,14 @@ fn streamline_makes_pictures_and_leaves_the_window_to_ours() {
     generate::ask(1);
     let larger = goes(&large, 20, true);
     println!("menu {menu}, off {off}, larger {larger}; {:?}", streamline::line());
+    // A window of another shape: black above and below the picture, then beside it, then none.
+    let mut barred = [[1280, 800], [1600, 720], [1280, 720]].map(|inside| {
+        lock(&screen.0).inside = Some(inside);
+        let on = goes(&scene, 80, true);
+        println!("in a window of {inside:?}: {on} of 80; {:?}; {}", streamline::line(), streamline::status());
+        on
+    });
+    barred.sort_unstable();
     let state = || {
         let s = lock(&screen.0);
         (s.chain.as_ref().map(|c| (c.through, c.buffers)), s.generated.made(), s.whys.clone())
@@ -721,8 +806,39 @@ fn streamline_makes_pictures_and_leaves_the_window_to_ours() {
     println!("through {through:?}, after it {after}, ours {own:?}, our own way: {:?}", generate::wanted());
     let said = gpu.complaints();
     assert_eq!((through.0, menu, off, after), (Some((true, streamline::BUFFERS)), 0, 0, 0));
-    assert!(world >= 60 && larger >= 15, "{world} {larger}");
+    assert!(world >= 60 && larger >= 15 && barred[0] >= 70, "{world} {larger} {barred:?}");
     assert_eq!(own.0, Some((false, BUFFERS)));
     assert!(own.1 > 0 || generate::wanted().is_err(), "ours makes them");
     assert!(own.2.is_empty() && said.is_empty(), "{:?} {}", own.2, said.join(" | "));
+}
+
+/// Whoever shows pictures ends the game when the card's device is gone, and only then. (In a process of its own, which ends by it, and on Windows' own
+/// software card.)
+#[test]
+fn the_game_ends_when_the_device_is_gone() {
+    use windows::Win32::Graphics::Direct3D::D3D_FEATURE_LEVEL_12_0;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory2, DXGI_CREATE_FACTORY_FLAGS, IDXGIAdapter, IDXGIFactory4};
+    const CHILD: &str = "DARNER_TEST_GONE";
+    if std::env::var_os(CHILD).is_none() {
+        let name = std::thread::current().name().unwrap().to_owned();
+        let ended = std::process::Command::new(std::env::current_exe().unwrap()).args([&name, "--exact", "--nocapture"]).env(CHILD, "1").output().unwrap();
+        let said = String::from_utf8_lossy(&ended.stdout);
+        assert!(said.contains("there: goes on") && !said.contains("gone: goes on"), "{said}");
+        assert_eq!(ended.status.code(), Some(0x887A_0005_u32 as i32), "{said}");
+        return;
+    }
+    let mut device: Option<ID3D12Device> = None;
+    // SAFETY: plain creations.
+    unsafe {
+        let factory: IDXGIFactory4 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).unwrap();
+        let soft: IDXGIAdapter = factory.EnumWarpAdapter().unwrap();
+        D3D12CreateDevice(&soft, D3D_FEATURE_LEVEL_12_0, &mut device).unwrap();
+    }
+    let device = device.unwrap();
+    ends_if_gone(&device, "a test's failure");
+    println!("there: goes on");
+    // SAFETY: a device of this process alone, which has no other use for it.
+    unsafe { device.cast::<ID3D12Device5>().unwrap().RemoveDevice() };
+    ends_if_gone(&device, "a test's failure");
+    println!("gone: goes on");
 }

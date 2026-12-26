@@ -11,6 +11,7 @@ mod beside;
 pub mod budget;
 pub mod crowds;
 pub mod cutscene_bars;
+pub mod finer;
 pub mod effects;
 pub mod first_person;
 mod instance_list;
@@ -98,6 +99,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         small_fixes::install(base);
     }
     cutscene_bars::install(base);
+    // SAFETY: by contract.
+    unsafe { finer::install(base) };
     // (Ends of the game players met, kept from happening.)
     record_guard::install(crate::title::BUILD, base);
     record_room::install(crate::title::BUILD, base);

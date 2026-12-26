@@ -16,9 +16,10 @@ fn facts() -> Facts {
         build: "v2026.12.23.01",
         made: Made { output: [2560, 1440], upscaler: Some(("DLSS", [1704, 960])), hdr: true, reflex: 1, rays: true, reconstruction: State::Off },
         each: Some(Each { draws: 5312.0, late: 0.0, held }),
+        reflex: Some(37.4),
         pipelines: 8421,
         card: Some([[gb(8.6), gb(11.0)], [gb(0.7), gb(15.6)]]),
-        kept: Kept { files: gb(4.1), free: gb(0.3), drawn: gb(1.7), buffers: gb(1.9) },
+        kept: Kept { files: gb(4.1), later: 0, free: gb(0.3), drawn: gb(1.7), buffers: gb(1.9) },
         memory: Some(Memory { game: gb(9.4), committed: gb(14.2), free: gb(12.6), all: gb(31.2), left: gb(30.1) }),
         warm: Some(("64 °C".into(), temps::Heat::Normal)),
         specs: ["CPU RYZEN 7 7800X3D 8-CORE", "CPU 4.85 GHZ  16 THREADS", "RAM 31 GB  6000 MT/S  2 STICKS", "GPU GEFORCE RTX 5070  12 GB"].map(str::to_owned).to_vec(),
@@ -89,6 +90,7 @@ fn only_what_is_known_has_a_line() {
         ("CONSOLE", "SERIES X"),
         ("DRAWS", "5312"),
         ("WAITS FOR GPU", "5.2 MS"),
+        ("REFLEX WAITS", "37.4 MS"),
         ("VRAM", "8.6/11.0 GB"),
         ("SHADERS", "12 QUEUED"),
     ] {
@@ -103,6 +105,25 @@ fn only_what_is_known_has_a_line() {
     assert_eq!(values(&none.rows)[..3], [("FPS", "-"), ("FRAME", "-"), ("LONGEST", "-")]);
     assert!(none.below.is_empty() && !values(&none.rows).iter().any(|v| ["VRAM", "DRAWS", "CPU PC"].contains(&v.0)));
     assert!(none.rows.windows(2).all(|two| two != [Row::Divider, Row::Divider]));
+}
+
+/// Textures that only stay while there is room fill a large card. That is no lack of memory, and the panel says what it is.
+#[test]
+fn a_card_filled_with_what_stays_for_later_is_not_called_full() {
+    let gb = |n: f64| (n * f64::from(1 << 30)) as u64;
+    let row = |later: f64| {
+        let mut f = facts();
+        f.card = Some([[gb(10.4), gb(11.0)], [0, gb(8.0)]]);
+        f.kept.later = gb(later);
+        let said = f.stats(&Look::default());
+        let colour = said.rows.iter().find_map(|r| match r {
+            Row::Metric { label: "VRAM", colour, .. } => Some(*colour),
+            _ => None,
+        });
+        (colour.unwrap(), values(&said.below).iter().any(|v| *v == ("KEPT FOR LATER", "2.00 GB")))
+    };
+    assert_eq!(row(2.0), (theme::TEXT, true));
+    assert_eq!(row(0.0), (theme::CORAL, false));
 }
 
 #[test]

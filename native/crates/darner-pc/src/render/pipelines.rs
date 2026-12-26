@@ -21,6 +21,7 @@
 //! * **Blending into whole numbers** ([`blend`]).
 //!
 //! What the driver's compiler made of a pipeline is kept on disk ([`super::compiled`]) and given back to it the next time.
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -36,6 +37,7 @@ use windows_sys::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 
 use super::bindings::Bindings;
 use super::broken::Broken;
+use super::card::{self, Radeon};
 use super::compiled::{self, Compiled, NAMELESS, Name};
 use super::desc::{Graphics, Input, Pipeline, Stage, TOPOLOGY_QUADS, TOPOLOGY_RECTANGLES};
 use super::finished::Finished;
@@ -103,6 +105,8 @@ pub struct Made {
     name: Name,
     /// The last turn ([`Pipelines::turn`]) in which a draw wanted it. 0: none did.
     last: AtomicU32,
+    /// Since when a thread makes it, by [`clock`]. 0: none does.
+    since: AtomicU64,
 }
 
 /// A pipeline state, and whether some list had it set before ([`Made::set`]).
@@ -118,6 +122,24 @@ const NOT_ASKED: u8 = 0;
 const AHEAD: u8 = 1;
 const NOW: u8 = 2;
 const BEGUN: u8 = 3;
+/// What the driver is at for longer than this no draw waits for any more: every frame would, for as long as draws wait.
+const STUCK: Duration = Duration::from_secs(30);
+/// What the driver refuses after more than this is not tried again. (It takes a few seconds at most; one that took minutes took all of the PC's memory.)
+const TOO_LONG: Duration = Duration::from_secs(60);
+
+fn too_long() -> Duration {
+    #[cfg(test)]
+    if tests::AT_ONCE.get() {
+        return Duration::ZERO;
+    }
+    TOO_LONG
+}
+
+/// Milliseconds, and never few.
+fn clock() -> u64 {
+    static BEGAN: OnceLock<Instant> = OnceLock::new();
+    BEGAN.get_or_init(Instant::now).elapsed().as_millis() as u64 + 3_600_000
+}
 
 /// So many states stay at the most, but for those wanted lately. (In the game the driver has 0.3 MB for each. A long trip through all of the map's
 /// kinds of places draws with some 4,500, one place with 1,500.)
@@ -166,7 +188,13 @@ impl Made {
 
     fn there(&self) -> Option<&State> {
         // SAFETY: a box of [`Self::finish`]'s, or null. Who takes it away lets nobody have it who may still use it ([`Pipelines::turn`]).
-        unsafe { self.state.load(Ordering::SeqCst).as_ref() }
+        let now = || unsafe { self.state.load(Ordering::SeqCst).as_ref() };
+        // ([`Self::take`] may have it for a moment only, and put it back because a draw wanted it. What finds none then would be left out, or
+        // be drawn with the pipeline before. So it looks again when that is over.)
+        now().or_else(|| {
+            let _whole = lock(&self.done);
+            now()
+        })
     }
 
     /// Sets the pipeline state in `list`. False: there is none (yet).
@@ -218,6 +246,7 @@ impl Made {
     /// For whoever began to make it.
     fn finish(&self, result: Result<ID3D12PipelineState, String>) {
         let mut done = lock(&self.done);
+        self.since.store(0, Ordering::Release);
         match result {
             Ok(state) => {
                 let state = State { state, used: OnceLock::new(), born: Instant::now(), sets: AtomicU32::new(0) };
@@ -231,7 +260,18 @@ impl Made {
 
     /// For one thread alone: whether it is to make it now. (It stands in two queues when it was asked for ahead of its time first.)
     fn begin(&self) -> bool {
-        self.asked.fetch_update(Ordering::AcqRel, Ordering::Acquire, |a| matches!(a, AHEAD | NOW).then_some(BEGUN)).is_ok()
+        let begins = self.asked.fetch_update(Ordering::AcqRel, Ordering::Acquire, |a| matches!(a, AHEAD | NOW).then_some(BEGUN)).is_ok();
+        if begins {
+            self.since.store(clock(), Ordering::Release);
+        }
+        begins
+    }
+
+    /// The driver has been at it for so long that it may never be done with it. Then what it is.
+    pub(super) fn stuck(&self) -> Option<String> {
+        let since = self.since.load(Ordering::Acquire);
+        let stuck = since != 0 && clock().saturating_sub(since) > STUCK.as_millis() as u64;
+        stuck.then(|| self.recipe.as_ref().map(|r| r.programs.to_string()).unwrap_or_default())
     }
 
     /// A draw will use the state, if there is one: from here on it stays for [`STAYS`] turns. (A draw writes here first and looks for the state
@@ -252,6 +292,7 @@ impl Made {
         if state.is_null() {
             return None;
         }
+        meanwhile(2);
         if self.last.load(Ordering::SeqCst) > until {
             self.state.store(state, Ordering::SeqCst);
             return None;
@@ -283,6 +324,7 @@ impl Made {
             recipe,
             name,
             last: AtomicU32::new(0),
+            since: AtomicU64::new(0),
         }
     }
 }
@@ -431,6 +473,13 @@ impl Pipelines {
         self
     }
 
+    /// For play: one the driver is never done with does not take all of the PC's memory ([`super::filling`]). `ends` ends the game; it hears whether
+    /// the next start will leave that one out. Behind [`Self::without`].
+    pub(super) fn guarded(self, ends: fn(bool)) -> Self {
+        super::filling::guard(Arc::downgrade(&self.shared), |shared| shared.broken.get(), ends);
+        self
+    }
+
     /// The list of [`Self::without`].
     pub(super) fn broken(&self) -> Option<&Broken> {
         self.shared.broken.get()
@@ -494,8 +543,7 @@ impl Pipelines {
         let s = &*self.shared;
         let compiled = s.compiled.as_ref().ok_or("there is no place to keep pipelines")?;
         let recipe = s.recipe(of, quad)?.1;
-        let (first, pixel) = recipe.programs.code(&s.pack).map_err(|why| format!("{}: {why}", recipe.programs))?;
-        let name = recipe.name_with(&first, pixel.as_deref());
+        let (_, _, name, _) = recipe.code(&s.pack, s.broken.get()).map_err(|why| format!("{}: {why}", recipe.programs))?;
         Ok((recipe.missing(name, compiled, s.finished.get(), s.broken.get()), name))
     }
 
@@ -674,7 +722,7 @@ impl Shared {
             Pixel::Of(p) => stages.push((p.stage, &p.bindings)),
             Pixel::MaskAlone => stages.push((Stage::Quad, &QUAD_MASK_BINDINGS)),
         }
-        let rootsig::Signature { bytes, plan } = rootsig::build(&stages, inputs).map_err(|e| format!("{programs}: {e}"))?;
+        let rootsig::Signature { bytes, plan } = rootsig::build(&stages, inputs).map_err(|e| self.wrong(&programs, e))?;
         let name = compiled::name(compiled::name(NAMELESS, &key(of, quad)), &bytes);
         let (signature, plan) = self.signature(bytes, plan)?;
         let rectangles = if of.graphics.as_ref().is_some_and(|g| g.topology == TOPOLOGY_RECTANGLES) { Rectangles::GeometryStage } else { Rectangles::No };
@@ -683,6 +731,11 @@ impl Shared {
             tracing::warn!("PC renderer: {programs}: a sampler that is not in the list; such pipelines are compiled anew in every run");
         }
         Ok((plan, Recipe { signature, programs, rectangles, graphics: of.graphics.as_ref().map(|g| self.state_of(g, quad)), name, lasting }))
+    }
+
+    fn wrong(&self, programs: &Programs, why: impl std::fmt::Display) -> String {
+        programs.look(&self.pack);
+        format!("{programs}: {why}")
     }
 
     /// The one object of a root signature, and of a plan over it.
@@ -868,6 +921,15 @@ struct Programs {
     pixel: Pixel,
 }
 
+/// The pass that notes where breakable glass is see-through, before it is drawn. On AMD's RX 6000 and 9000 cards it brings the driver down or stops the
+/// card for good; on RX 7000 cards it runs. Car windows may look darker without. (From VODKA, GPL-3.0-or-later: VGLALALA.)
+const GLASS: u64 = 0xcad3_ecfd_cdcf_2a7d;
+
+/// Whether the renderer's card goes without the pixel program `hash`.
+fn left_out(hash: u64, card: Option<Radeon>) -> bool {
+    hash == GLASS && matches!(card, Some(Radeon::Rdna2 | Radeon::Later))
+}
+
 /// By name, for a message.
 impl std::fmt::Display for Programs {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -895,6 +957,18 @@ impl Programs {
             None => Pixel::None,
         };
         Ok(Self { first: shader(stage, hash)?, pixel })
+    }
+
+    /// Has the pack look whether these are what was written in it, for something is wrong with them.
+    fn look(&self, pack: &Pack) {
+        pack.look_at(&self.first.code);
+        if self.first.stage == Stage::Mesh {
+            joined::of(pack, self.first.hash).iter().for_each(|code| pack.look_at(code));
+        }
+        if let Pixel::Of(p) = &self.pixel {
+            pack.look_at(&p.code);
+            pack.joined(p.hash, p.stage).iter().for_each(|code| pack.look_at(code));
+        }
     }
 
     /// The code of the first program and of the pixel program, in the forms that fit each other. An error says what does not.
@@ -962,9 +1036,13 @@ struct Recipe {
 impl Recipe {
     /// The pipeline, and whether the driver had made it before and only had to be given that back.
     fn make(&self, device: &ID3D12Device2, pack: &Pack, compiled: Option<&Compiled>, broken: Option<&Broken>) -> Result<(ID3D12PipelineState, bool), String> {
+        let own = Cell::new(false);
         let make = || {
-            let (first, pixel) = self.programs.code(pack)?;
-            let name = self.name_with(&first, pixel.as_deref());
+            if self.is_left_out() {
+                return Err("AMD's driver does not come back from it on this card, so it is left out".into());
+            }
+            let (first, pixel, name, is) = self.code(pack, broken)?;
+            own.set(is);
             if self.lasting && broken.is_some_and(|b| b.has(name)) {
                 return Err(format!("this driver's compiler crashes on it, so it is left out ({name:032x})"));
             }
@@ -975,15 +1053,57 @@ impl Recipe {
                 }
                 compiled.refused();
             }
-            self.compile(device, &first, pixel.as_deref(), compiled, name).map(|state| (state, false))
+            let made = self.compile(device, &first, pixel.as_deref(), compiled, broken, name);
+            if made.is_err() && !is {
+                self.refused(device, pack, broken, name);
+            }
+            made.map(|state| (state, false))
         };
-        make().map_err(|why: String| format!("{}: {why}", self.programs))
+        // (One that has just gone on the list may have another form of the program behind it.)
+        make().or_else(|why| if !own.get() && self.is_own(pack, broken) { make() } else { Err(why) }).map_err(|why: String| self.wrong(pack, &why))
+    }
+
+    /// The driver refused pipeline `name`. Where the pack has its program in a plain form too, that is taken from now on: with this card, driver and
+    /// build of Direct3D, for the list is of those.
+    fn refused(&self, device: &ID3D12Device2, pack: &Pack, broken: Option<&Broken>, name: Name) {
+        let of = &self.programs.first;
+        // SAFETY: a plain query. (A device that is gone refuses everything.)
+        if let Some(broken) = broken.filter(|_| pack.plain(of.hash, of.stage).is_some() && unsafe { device.GetDeviceRemovedReason() }.is_ok()) {
+            tracing::warn!("PC renderer: the driver refuses {}, so its plain form is made ({name:032x})", self.programs);
+            broken.add(name, &self.programs.to_string());
+        }
+    }
+
+    /// What it is made of, and the name it is kept under. In the place of one this driver cannot compile it is another form of the program (then
+    /// `true`): of one of ours ([`super::renewed`]) the pack's own, else the plain one, if the pack has it.
+    fn code(&self, pack: &Pack, broken: Option<&Broken>) -> Result<(Code, Option<Taken>, Name, bool), String> {
+        let (first, pixel) = self.programs.code(pack)?;
+        let name = self.name_with(&first, pixel.as_deref());
+        if self.lasting && broken.is_some_and(|b| b.has(name)) {
+            let of = &self.programs.first;
+            if let Some(own) = pack.own(of.hash, of.stage, &first).or_else(|| pack.plain(of.hash, of.stage)) {
+                let name = self.name_with(&own, pixel.as_deref());
+                return Ok((own, pixel, name, true));
+            }
+        }
+        Ok((first, pixel, name, false))
+    }
+
+    /// See [`left_out`].
+    fn is_left_out(&self) -> bool {
+        matches!(&self.programs.pixel, Pixel::Of(p) if left_out(p.hash, card::radeon()))
+    }
+
+    /// Whether it would be that other form now.
+    fn is_own(&self, pack: &Pack, broken: Option<&Broken>) -> bool {
+        self.code(pack, broken).is_ok_and(|(.., own)| own)
     }
 
     /// `finished`: none where nobody knows what Windows has; then what is kept is all there is.
     fn missing(&self, name: Name, compiled: &Compiled, finished: Option<&Finished>, broken: Option<&Broken>) -> Missing {
         match (compiled.has(name), finished.is_none_or(|f| f.has(name))) {
             _ if !self.lasting => Missing::Nothing,
+            _ if self.is_left_out() => Missing::Never,
             _ if broken.is_some_and(|b| b.has(name)) => Missing::Never,
             (true, true) => Missing::Nothing,
             (true, false) => Missing::Rest,
@@ -994,9 +1114,10 @@ impl Recipe {
     /// Has the driver do what is missing. `Ok(false)`: nothing was, or it never will be made.
     fn keep(&self, s: &Shared, compiled: &Compiled, begins: &mut dyn FnMut(Name, &dyn std::fmt::Display)) -> Result<bool, String> {
         let (device, finished) = (&s.device, s.finished.get());
+        let own = Cell::new(false);
         let mut keep = || {
-            let (first, pixel) = self.programs.code(&s.pack)?;
-            let name = self.name_with(&first, pixel.as_deref());
+            let (first, pixel, name, is) = self.code(&s.pack, s.broken.get())?;
+            own.set(is);
             let missing = self.missing(name, compiled, finished, s.broken.get());
             if matches!(missing, Missing::Nothing | Missing::Never) {
                 return Ok(false);
@@ -1005,16 +1126,33 @@ impl Recipe {
             // (One that waits to be written cannot be read yet: it has only just been compiled.)
             let half = if missing == Missing::Rest { compiled.get(name) } else { None };
             if half.is_none_or(|half| self.make_of(device, &first, pixel.as_deref(), Some(&half)).is_err()) {
-                self.compile(device, &first, pixel.as_deref(), compiled, name)?;
+                let made = self.compile(device, &first, pixel.as_deref(), compiled, s.broken.get(), name);
+                if made.is_err() && !is {
+                    self.refused(device, &s.pack, s.broken.get(), name);
+                }
+                made?;
             }
             finished.inspect(|f| f.add(name));
             Ok(true)
         };
-        keep().map_err(|why: String| format!("{}: {why}", self.programs))
+        keep().or_else(|why| if !own.get() && self.is_own(&s.pack, s.broken.get()) { keep() } else { Err(why) }).map_err(|why: String| self.wrong(&s.pack, &why))
     }
 
-    fn compile(&self, device: &ID3D12Device2, first: &[u8], pixel: Option<&[u8]>, compiled: &Compiled, name: Name) -> Result<ID3D12PipelineState, String> {
-        let state = self.make_of(device, first, pixel, None)?;
+    fn wrong(&self, pack: &Pack, why: &str) -> String {
+        self.programs.look(pack);
+        format!("{}: {why}", self.programs)
+    }
+
+    fn compile(&self, device: &ID3D12Device2, first: &[u8], pixel: Option<&[u8]>, compiled: &Compiled, broken: Option<&Broken>, name: Name) -> Result<ID3D12PipelineState, String> {
+        let began = Instant::now();
+        let _now = broken.map(|broken| broken.compiling(name, &self.programs));
+        let state = self.make_of(device, first, pixel, None).inspect_err(|why| {
+            // SAFETY: a plain query. (A device that is gone refuses everything.)
+            if let Some(broken) = broken.filter(|_| began.elapsed() > too_long() && unsafe { device.GetDeviceRemovedReason() }.is_ok()) {
+                tracing::warn!("PC renderer: the driver gave up on this pipeline after {:.0} s, so it is not tried again: {name:032x} {}: {why}", began.elapsed().as_secs_f64(), self.programs);
+                broken.add(name, &self.programs.to_string());
+            }
+        })?;
         if let Some(blob) = blob(&state) {
             compiled.put(name, blob);
         }
@@ -1269,6 +1407,13 @@ pub(crate) mod tests {
         let mut a = D3D12_RT_FORMAT_ARRAY { NumRenderTargets: formats.len() as u32, ..Default::default() };
         a.RTFormats[..formats.len()].copy_from_slice(formats);
         a
+    }
+
+    #[test]
+    fn some_of_amds_cards_go_without_the_pass_for_glass() {
+        let of = |card| left_out(GLASS, card);
+        assert_eq!([Some(Radeon::Rdna2), Some(Radeon::Later), Some(Radeon::Rdna3), None].map(of), [true, true, false, false]);
+        assert!(!left_out(GLASS + 1, Some(Radeon::Rdna2)));
     }
 
     #[test]
@@ -1545,6 +1690,11 @@ pub(crate) mod tests {
         let long = Duration::from_secs(20);
         let all: Vec<_> = (0..6).map(|n| pipelines.prepare(&with_mask(n), false)).collect();
         assert!(all.iter().all(|m| m.wait(long).is_some()));
+        // (The last is done a moment before it is among those that are there.)
+        let began = Instant::now();
+        while lock(&pipelines.shared.there).len() < all.len() && began.elapsed() < long {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let there = || all.iter().map(|m| u32::from(m.state().is_some())).collect::<Vec<_>>();
         let going = || lock(&pipelines.shared.going).iter().map(|g| g.1.len()).sum::<usize>();
         // SAFETY: nothing here has a state in a list.
@@ -1581,8 +1731,10 @@ pub(crate) mod tests {
     }
 
     thread_local! {
+        /// For this thread no time is short enough for the driver to give up ([`TOO_LONG`]).
+        pub(super) static AT_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         /// What this thread does once at each place of [`meanwhile`].
-        pub(super) static MEANWHILE: std::cell::RefCell<[Option<Box<dyn FnOnce()>>; 2]> = const { std::cell::RefCell::new([None, None]) };
+        pub(super) static MEANWHILE: std::cell::RefCell<[Option<Box<dyn FnOnce()>>; 3]> = const { std::cell::RefCell::new([None, None, None]) };
     }
 
     #[test]
@@ -1606,10 +1758,24 @@ pub(crate) mod tests {
                 *lock(&had) = made.state().unwrap().as_raw() as usize;
             }
         };
-        MEANWHILE.set([Some(Box::new(draw)), None]);
+        MEANWHILE.set([Some(Box::new(draw)), None, None]);
         turns(1);
         assert!(MEANWHILE.with_borrow(|m| m[0].is_none()), "nobody looked for idle ones");
         assert_eq!((made.state().map_or(0, |s| s.as_raw() as usize), going(), pipelines.stats().gone), (*lock(&had), 0, 0));
+        turns(STAYS - 1);
+        assert!(made.state().is_some() && going() == 0);
+        // A draw comes while it is out only to see whether it can go: it has it all the same, whether it asks or only looks.
+        let (drew, how) = std::sync::mpsc::channel();
+        let draw = {
+            let (pipelines, made) = (pipelines.clone(), made.clone());
+            move || {
+                std::thread::spawn(move || drew.send((pipelines.want(&made), made.state().is_some())).unwrap());
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        MEANWHILE.set([None, None, Some(Box::new(draw))]);
+        turns(1);
+        assert_eq!((how.recv().unwrap(), going(), pipelines.stats().gone), ((true, true), 0, 0));
         turns(STAYS - 1);
         assert!(made.state().is_some() && going() == 0);
         // A draw comes when nobody can keep it any more: it asks for it, and does not miss that it has to be made again.
@@ -1626,7 +1792,7 @@ pub(crate) mod tests {
                 std::thread::sleep(Duration::from_millis(100));
             }
         };
-        MEANWHILE.set([None, Some(Box::new(draw))]);
+        MEANWHILE.set([None, Some(Box::new(draw)), None]);
         turns(1);
         assert_eq!(how.recv().unwrap(), (false, true));
         let s = pipelines.stats();
@@ -1803,6 +1969,118 @@ pub(crate) mod tests {
         drop(idle);
         assert_eq!(never.failed(), Some("given up: the renderer ends"));
         assert!(never.wait(Duration::from_secs(20)).is_none());
+    }
+
+    #[test]
+    fn what_the_driver_gave_up_on_after_long_is_not_tried_again() {
+        use super::super::compiled::{Compiled, card};
+        let (Some(device), Some(pack)) = (device(), small_pack("long")) else { return };
+        let at = std::env::temp_dir().join(format!("darner_pc_gave_up_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        let head = card(&device).expect("the card");
+        let open = || {
+            let kept = Compiled::open(&at, card(&device).expect("the card")).expect("the files");
+            Pipelines::with(&device, pack.clone(), 0, Some(kept)).unwrap().without(Some(Broken::open(&at, &head)))
+        };
+        let refused = described(V_FORGOTTEN, None, depth_alone());
+        let pipelines = open();
+        // Refused at once it is asked for again: that may have been anything.
+        assert!(pipelines.keep(&refused, false).unwrap_err().contains("refuses it"));
+        let (what, name) = pipelines.missing(&refused, false).unwrap();
+        assert!(what == Missing::Whole && !pipelines.broken().unwrap().has(name));
+        AT_ONCE.set(true);
+        assert!(pipelines.keep(&refused, false).unwrap_err().contains("refuses it"));
+        AT_ONCE.set(false);
+        assert!(pipelines.missing(&refused, false).unwrap().0 == Missing::Never && !pipelines.keep(&refused, false).unwrap());
+        drop(pipelines);
+        assert!(open().missing(&refused, false).unwrap().0 == Missing::Never, "nor by the next start");
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    #[test]
+    fn where_the_driver_cannot_compile_one_of_ours_the_packs_own_runs() {
+        use super::super::compiled::{Compiled, card};
+        use super::super::bindings::tests::COMPUTE;
+        const RENEWED: u64 = 0x0e90_505e_ff27_4aa4;
+        let Some(device) = device() else { return };
+        let ours = include_bytes!("../../shaders/programs/0e90505eff274aa4.dxil");
+        // (The same in all but its mark: it declares the same.)
+        let mut own = ours.to_vec();
+        own[4] ^= 1;
+        let pack = Arc::new(pack("own", &[(RENEWED, 3, 0, Data::of(COMPUTE).written(), own.clone())]));
+        let at = std::env::temp_dir().join(format!("darner_pc_own_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        let head = card(&device).expect("the card");
+        let kept = Compiled::open(&at, card(&device).expect("the card")).expect("the files");
+        let pipelines = Pipelines::with(&device, pack.clone(), 0, Some(kept)).unwrap().without(Some(Broken::open(&at, &head)));
+        let of = Pipeline { compute: Some(RENEWED), mesh: None, vertex: None, pixel: None, graphics: None };
+        let recipe = pipelines.shared.recipe(&of, false).unwrap().1;
+        let broken = pipelines.broken().unwrap();
+        let (code, _, name, is) = recipe.code(&pack, Some(broken)).unwrap();
+        assert!(*code == *ours && !is);
+        broken.add(name, "compute 0e90505eff274aa4");
+        let (code, _, other, is) = recipe.code(&pack, Some(broken)).unwrap();
+        assert!(*code == *own && other != name && is && recipe.is_own(&pack, Some(broken)));
+        assert_eq!(pipelines.missing(&of, false).unwrap(), (Missing::Whole, other), "it is one to be made");
+        // That one on the list, too: there is nothing behind it.
+        broken.add(other, "compute 0e90505eff274aa4");
+        assert!(pipelines.missing(&of, false).unwrap().0 == Missing::Never);
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    #[test]
+    fn where_the_driver_refuses_a_program_its_plain_form_runs() {
+        use super::super::compiled::{Compiled, card};
+        const NO_CONSTANTS: &str = "float4 main(uint i : SV_VertexID) : SV_Position { return float4(i & 1, i >> 1, 0.5, 1); }";
+        let (Some(device), Some(usual), Some(plain)) = (device(), compiled("vs_6_0", TRIANGLE), compiled("vs_6_0", NO_CONSTANTS)) else { return };
+        // (The usual form reads constants its bindings say nothing of.)
+        let form = |form, bindings, code: &[u8]| (V_FORGOTTEN, 1, form, bindings, code.to_vec());
+        let pack = Arc::new(pack("plain", &[form(0, Data::of(VERTEX).written(), &usual), form(3, Vec::new(), &plain)]));
+        let at = std::env::temp_dir().join(format!("darner_pc_plain_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&at);
+        std::fs::create_dir_all(&at).unwrap();
+        let head = card(&device).expect("the card");
+        let open = |threads| {
+            let kept = Compiled::open(&at, card(&device).expect("the card")).expect("the files");
+            Pipelines::with(&device, pack.clone(), threads, Some(kept)).unwrap().without(Some(Broken::open(&at, &head)))
+        };
+        let of = described(V_FORGOTTEN, None, depth_alone());
+        // In play: the draw gets its pipeline at the first try.
+        let pipelines = open(1);
+        let made = pipelines.get(&of, false);
+        assert!(made.wait(Duration::from_secs(20)).is_some(), "{:?}", made.failed());
+        let recipe = pipelines.shared.recipe(&of, false).unwrap().1;
+        let (code, .., is) = recipe.code(&pack, pipelines.broken()).unwrap();
+        assert!(*code == *plain && is && pipelines.stats().failed == 0);
+        drop((made, pipelines));
+        // Before play, and from the next start on: the usual one is not asked for again.
+        for list in [true, false] {
+            if !list {
+                let _ = std::fs::remove_dir_all(&at);
+                std::fs::create_dir_all(&at).unwrap();
+            }
+            let pipelines = open(0);
+            assert_eq!(recipe.code(&pack, pipelines.broken()).unwrap().3, list);
+            pipelines.keep(&of, false).unwrap();
+            assert!(recipe.is_own(&pack, pipelines.broken()) && pipelines.missing(&of, false).unwrap().0 != Missing::Never);
+        }
+        let _ = std::fs::remove_dir_all(&at);
+    }
+
+    #[test]
+    fn no_draw_waits_for_what_the_driver_is_never_done_with() {
+        let (Some(device), Some(pack)) = (device(), small_pack("stuck")) else { return };
+        let pipelines = Pipelines::new(&device, pack, 0).unwrap();
+        let made = pipelines.get(&described(V_TRIANGLE, None, depth_alone()), false);
+        assert!(made.stuck().is_none(), "nobody is at it");
+        assert!(made.begin() && made.stuck().is_none(), "it has only just begun");
+        let long = STUCK.as_millis() as u64 + 1000;
+        made.since.store(clock() - long, Ordering::Release);
+        assert_eq!(made.stuck().as_deref(), Some("vertex 0000000000000002"));
+        made.finish(Err("at last".into()));
+        assert!(made.stuck().is_none() && made.failed().is_some());
     }
 
     const SIZE: u32 = 4;
@@ -2347,6 +2625,30 @@ pub(crate) mod tests {
         make(&device, &pack, &these, &mut went);
         went.print(began);
         assert!(!these.is_empty());
+    }
+
+    /// The programs the pack has in a plain form too, in both forms on the card: the second has to fit what the first one binds.
+    #[test]
+    #[ignore = "needs a pack with plain forms (`HUSTLER_TEST_PACK`)"]
+    fn the_plain_forms_are_made() {
+        let device = chosen_device(false);
+        let pack = Arc::new(Pack::open(&real()).unwrap());
+        let pipelines = Pipelines::new(&device, pack.clone(), 0).unwrap();
+        let mut wrong = Vec::new();
+        let these: Vec<(u64, Stage)> = pack.programs().filter(|&(hash, stage)| pack.plain(hash, stage).is_some()).collect();
+        for &(hash, stage) in &these {
+            assert!(stage == Stage::Compute);
+            let recipe = pipelines.shared.recipe(&Pipeline { compute: Some(hash), mesh: None, vertex: None, pixel: None, graphics: None }, false).unwrap().1;
+            let (usual, plain) = (pack.program(hash, stage).unwrap().code, pack.plain(hash, stage).unwrap());
+            let took = [&usual, &plain].map(|code| {
+                let began = Instant::now();
+                let made = recipe.make_of(&pipelines.shared.device, code, None, None);
+                wrong.extend(made.err().map(|why| format!("{hash:016x}: {why}")));
+                began.elapsed().as_millis()
+            });
+            println!("{hash:016x}: usual {} bytes, {} ms; plain {} bytes, {} ms", usual.len(), took[0], plain.len(), took[1]);
+        }
+        assert!(!these.is_empty() && wrong.is_empty(), "{wrong:?}");
     }
 
     /// (d) All of the game's pipelines, on the software device. `HUSTLER_PART=2/10`: the second tenth; `HUSTLER_QUAD=1`: with the quad

@@ -60,13 +60,38 @@ fn chosen_by_name_it_is_tried_wherever_it_could_be() {
         named,
         Start { card: Arch::Ada, unlocker: true, ..named },
         Start { card: Arch::AmpereTuring, ..named },
-        Start { warp: true, wine: true, unfinished: true, ..named },
+        Start { warp: true, wine: true, ..named },
     ] {
         assert_eq!(stays_out(&start), None, "{start:?}");
     }
     assert!(stays_out(&Start { nvidia: false, ..named }).is_some());
     assert!(stays_out(&Start { generates: false, ..named }).is_some());
     assert!(stays_out(&Start { upscaled: false, ..named }).is_some());
+    // It ended the last start: not again and again.
+    assert!(stays_out(&Start { unfinished: true, ..named }).is_some_and(|why| why.contains("Pick Streamline here again")));
+}
+
+#[test]
+fn its_first_pictures_come_when_the_world_has_stood_for_a_while() {
+    let begin = Instant::now();
+    let at = |ms: u64| begin + Duration::from_millis(ms);
+    // Frames of 16 ms after a load whose first ones are long.
+    let mut calm = Calm::default();
+    assert!(!calm.waits());
+    assert!([0, 1160, 1380].iter().all(|&ms| !calm.stands(at(ms))) && calm.waits());
+    let came = (1..).map(|n| 1380 + 16 * n).find(|&ms| calm.stands(at(ms))).unwrap();
+    assert!((4160..4400).contains(&came), "{came}");
+    assert!(!calm.waits());
+    // It is there from then on: a menu or a long frame does not send it away.
+    assert!(calm.stands(at(60_000)) && calm.stands(at(61_000)));
+    // A menu between starts it over.
+    let mut calm = Calm::default();
+    assert!((0..100).all(|n| !calm.stands(at(16 * n))));
+    assert!((0..180).all(|n| !calm.stands(at(5000 + 16 * n))));
+    assert!(calm.stands(at(8010)));
+    // Where every frame is long it comes all the same.
+    let mut calm = Calm::default();
+    assert_eq!((0..).map(|n| 300 * n).find(|&ms| calm.stands(at(ms))), Some(15_000));
 }
 
 #[test]
@@ -104,7 +129,14 @@ fn an_end_at_its_first_pictures_or_two_before_them_are_enough() {
     let kept = || Tries::read(&std::fs::read_to_string(folder.join("streamline-tries.txt")).unwrap());
     tries(|t| (t.starts, t.pictures) = (1, 1));
     assert!(kept().too_many());
-    ended_in_good_order();
+    // A start without it, ended well: what its pictures did is still known, whatever else went wrong is not held against it.
+    ended(false);
+    assert_eq!(kept(), Tries { starts: 0, pictures: 1 });
+    assert!(kept().too_many());
+    ended(true);
+    assert_eq!(kept(), Tries::default());
+    tries(|t| t.pictures = 1);
+    picked();
     assert_eq!(kept(), Tries::default());
     *held(&TRIES) = None;
     std::fs::remove_dir_all(&folder).unwrap();
@@ -133,14 +165,39 @@ fn a_frames_tags_name_their_parts_and_clear_what_is_gone() {
     let sizes = [[1280, 720], [1280, 720], [2560, 1440]];
     let of = |all: &[abi::ResourceTag]| all.iter().map(|t| (t.kind, t.extent.width, t.resource.is_null(), t.lifecycle)).collect::<Vec<_>>();
     let until = abi::VALID_UNTIL_PRESENT;
+    let whole = abi::Extent::sized([2560, 1440]);
+    let (none, plain) = (Had::default(), Had { plain: true, ..Had::default() });
+    let mut tags = |now, before| tags(&mut resources, sizes, whole, now, before);
     let two = [(abi::BUFFER_DEPTH, 1280, false, until), (abi::BUFFER_MOTION_VECTORS, 1280, false, until)];
-    assert_eq!(of(&tags(&mut resources, sizes, (false, None), (false, false))), two);
-    assert_eq!(of(&tags(&mut resources, sizes, (true, None), (false, false)))[2], (abi::BUFFER_HUDLESS_COLOR, 2560, false, until));
-    assert_eq!(of(&tags(&mut resources, sizes, (false, None), (true, false)))[2], (abi::BUFFER_HUDLESS_COLOR, 2560, true, until));
+    assert_eq!(of(&tags(none, none)), two);
+    assert_eq!(of(&tags(plain, none))[2], (abi::BUFFER_HUDLESS_COLOR, 2560, false, until));
+    assert_eq!(of(&tags(none, plain))[2], (abi::BUFFER_HUDLESS_COLOR, 2560, true, until));
     let field = abi::BUFFER_BIDIRECTIONAL_DISTORTION_FIELD;
-    assert_eq!(of(&tags(&mut resources, sizes, (false, Some([1280, 720])), (false, false)))[2], (field, 1280, false, until));
-    assert_eq!(of(&tags(&mut resources, sizes, (true, None), (true, true)))[3], (field, 2560, true, until));
+    let turned = Had { field: Some([1280, 720]), ..none };
+    assert_eq!(of(&tags(turned, none))[2], (field, 1280, false, until));
+    assert_eq!(of(&tags(plain, Had { plain: true, ..turned }))[3], (field, 2560, true, until));
     assert_eq!(HOME, D3D12_RESOURCE_STATE_COMMON.0 as u32);
+}
+
+#[test]
+fn black_beside_the_picture_is_named_and_what_comes_after_it() {
+    let mut resources = [16usize, 32, 48, 64].map(|p| abi::Resource::texture(p as *mut c_void, HOME));
+    let sizes = [[1280, 720], [1280, 720], [2560, 1600]];
+    let (part, whole) = (abi::Extent::part([0, 80], [2560, 1440]), abi::Extent::sized([2560, 1600]));
+    assert_eq!((part.left, part.top, part.width, part.height), (0, 80, 2560, 1440));
+    let (none, bars) = (Had::default(), Had { plain: true, field: None, bars: true });
+    let mut of = |shown, now, before| tags(&mut resources, sizes, shown, now, before).iter().skip(2).map(|t| (t.kind, t.extent, t.resource.is_null())).collect::<Vec<_>>();
+    // The picture without the interface lies in its texture as in the window.
+    assert_eq!(of(part, bars, none), [(abi::BUFFER_HUDLESS_COLOR, part, false), (abi::BUFFER_BACKBUFFER, part, true)]);
+    // A window it fills again: all of the buffer, once.
+    assert_eq!(of(whole, none, bars), [(abi::BUFFER_HUDLESS_COLOR, whole, true), (abi::BUFFER_BACKBUFFER, whole, true)]);
+    assert!(of(whole, none, none).is_empty());
+}
+
+#[test]
+fn a_full_card_is_a_warning_and_no_failure() {
+    assert!(fine(abi::RESULT_OK) && fine(abi::RESULT_WARN_OUT_OF_VRAM));
+    assert!(!fine(abi::RESULT_WARN_OUT_OF_VRAM - 1) && !fine(1));
 }
 
 #[test]
