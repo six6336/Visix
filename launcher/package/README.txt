@@ -16,7 +16,7 @@ Setup
 Visix and Visix Hustler
   The package has two separate programs. Choose one at the top of the launcher; it remembers. PLAY starts
   the one chosen. Visix translates the console's commands. Visix Hustler (experimental) runs the game with
-  a PC renderer of its own and translates none; it was faster on the computer it was tested on.
+  a PC renderer of its own and translates none. On the 8 GB test card it could run out of card memory and slow down; start with Visix.
   - Visix Hustler has to be prepared once: press "Prepare render.pack". The file is made on your computer
     from your own game; then it is compiled for your graphics card. It wants at least 12 GB free and can
     take long. "Stop" breaks it off; it goes on from there later. When it is done the button says PLAY.
@@ -115,7 +115,7 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person who sent you the package for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-2.2.zip
+    In PowerShell:  Get-FileHash .\Visix-1.0.0.zip
 
 If something goes wrong
   Press "Make a problem report" in the launcher and send the ...-logs-....zip file in the logs

@@ -16,7 +16,8 @@ Kurulum
 Visix ve Visix Hustler
   Pakette iki ayrı program var. Launcher'ın üstünden seçersin; seçimin hatırlanır. OYNA seçili olanı açar.
   Visix, konsol komutlarını çevirerek çalışır. Visix Hustler (deneysel) oyunu çevirmeden, kendi PC
-  çizicisiyle çalıştırır; denendiği bilgisayarda daha hızlıydı.
+  çizicisiyle çalıştırır. 8 GB kartlı test bilgisayarında ekran kartı belleğini taşırıp yavaşlayabildi;
+  önce Visix ile başla.
   - Visix Hustler ilk seferde hazırlık ister: "render.pack hazırla"ya bas. Dosya senin oyunundan, senin
     bilgisayarında üretilir; ardından ekran kartı için derleme yapılır. En az 12 GB boş yer ister ve uzun
     sürebilir. "Durdur" ile kesebilirsin, sonra kaldığı yerden devam eder. Bitince düğme OYNA olur.
@@ -113,7 +114,7 @@ Yavaşsa sırayla dene
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatma. Zip'in SHA256 değerini paketi gönderen kişiden iste ve karşılaştır:
-    PowerShell'de:  Get-FileHash .\Visix-2.2.zip
+    PowerShell'de:  Get-FileHash .\Visix-1.0.0.zip
 
 Sorun olursa
   Launcher'da "Sorun dosyası hazırla"ya bas ve logs klasöründeki ...-logs-....zip dosyasını
