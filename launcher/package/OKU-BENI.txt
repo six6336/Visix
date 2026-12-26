@@ -51,7 +51,9 @@ Ayarlar (Visix)
 
 Oyun içinde (Visix)
   F10         Ayarlar
-  Kolla: duraklatma menüsünde (Menu / Options ya da Esc) "Visix Menüsü" aynı ayarları açar; F10 gerekmez.
+              İlk açılışta klasik menü gelir; en üstteki "Menü stili" satırı yeni görünüme geçirir.
+  Duraklatma menüsündeki (Menu / Options ya da Esc) "Visix Menüsü" aynı ayarları her zaman yeni
+  görünümde açar; kolda F10 gerekmez.
   F9          Performans göstergesi
   F7          Birinci şahıs
   Alt+Enter   Tam ekran
@@ -59,7 +61,7 @@ Oyun içinde (Visix)
   Xbox hesabına gitmez. Bildirimi aynı yerden sessize alınır ya da kapatılır.
 
 Trainer (Visix, isteğe bağlı)
-  F10 > Trainer sekmesi: oyuncu, silahlar, araçlar, polis, hava ve saat, ışınlanma, para. Hiçbir
+  F10 > Trainer sekmesi (iki menü stilinde de): oyuncu, silahlar, araçlar, polis, hava ve saat, ışınlanma, para. Hiçbir
   seçenek kendiliğinden açılmaz. Açılanların bir kısmı (ölümsüzlük gibi) sonraki açılışta da açık gelir;
   "Bütün anahtarları kapat" bölümlerin sonundadır.
   Kayıtları, görevleri ve başarımları etkileyebilir. İlk kullanımdan önce, günde bir kez, kayıtlar
@@ -79,20 +81,23 @@ PlayStation kolları (Visix)
   kolun hoparlöründen ses gelmez. DS4Windows ve Steam kapalı olmalı. Bu pakette denenmedi.
 
 Tuşlar (klavye ve fare)
-  Yürürken ve dövüşürken RDR2, araçta ve havada GTA 5 düzeni:
-  Shift koş         Space zıpla/tırman    Ctrl çömel         E etkileşim, araca bin
-  F yumruk/tekme    R doldur, blok        Q siper            Tab silah çarkı
-  C arkaya bak      Caps Lock odaklanma   V, M harita        P, Esc duraklat
-  Alt bilgi         B çanta               Fare tekeri tuşu ve yukarı ok: telefon
-  Araçta   Space el freni   G korna   H far   X eğil   Q radyo   F in   Shift/Ctrl öne/arkaya yat
+  Varsayılan düzen "Darner": Visix Hustler'ın düzeni.
+  Shift koş         Space zıpla/tırman    Ctrl çömel         F araca bin/in
+  E etkileşim       R doldur, yumruk      Q siper            Tab silah çarkı
+  C arkaya bak      Caps Lock odaklanma   V harita           Esc duraklat
+  G bomba at        X omuz değiştir       Fare tekeri: önceki/sonraki silah
+  Yan fare tuşları: 4 odaklanma, 5 siper  Tekere basma: arkaya bak
+  Yukarı ok (1) telefon   Aşağı ok (2) bilgi, basılı: hızlı menü   Sol/sağ ok (3, 4)
+  Alt basılı: fare sağ çubuk olur (kilit açma gibi küçük oyunlar)
+  Araçta   W/S gaz, fren   Space el freni   N korna   H far   F in   Shift/Ctrl öne/arkaya yat
            Telefonu Ctrl kapatır; Backspace her zaman geri gider
-  Uçakta   W/S gaz   A/D dümen   Num 8/5 burun aşağı/yukarı   Num 4/6 yatış   G tekerlek
-           Sol fare, Space ateş   F in   (NumLock açık olmalı)
-  Alt basılı: oyunun hızlı menüsü. İçinde Esc, Q, R ve fare tekeri seçer; yürürken de araçta da.
+  Uçakta   W/S gaz   A/D yatış   Q/E dümen   Shift/Ctrl burun aşağı/yukarı   G tekerlek
+           Sol fare ateş   F in
   Alt+Tab, Alt+F4 ve Alt+Enter her zamanki gibi çalışır. Shift'e beş kez basınca Windows
   Yapışkan Tuşlar'ı sorarsa o kısayolu Windows'tan kapatın.
-  Oyun yalnız kol düğmelerini bilir; aynı düğmedeki iki iş ayrılamaz (F ve R gibi).
-  F10 > Kontroller'den (klasik menüde) başka düzen seçilir ya da tek tek değiştirilir.
+  Oyun çoğu iş için yalnız kol düğmelerini bilir; aynı düğmedeki iki iş ayrılamaz (R gibi).
+  F10 > Kontroller'den (klasik menüde) başka düzen seçilir (Visix, Modern PC, Classic PC) ya da
+  tuşlar tek tek değiştirilir.
 
 Kare üretimi
   RTX 50      2x, 3x, 4x

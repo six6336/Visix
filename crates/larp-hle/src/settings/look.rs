@@ -237,19 +237,15 @@ fn tabs(s: &State) -> Vec<Tab> {
     if !crate::trainer::locked()
         && let Some(tab) = tabs.iter_mut().find(|t| t.name == TRAINER)
     {
-        let (title, items) = match super::trainer::page() {
-            None => (TRAINER, (0..crate::trainer::Section::ALL.len()).map(Item::TrainerSection).chain(super::trainer::all_off_row().map(Item::Trainer)).collect()),
-            Some(k) => {
-                let classes = if super::trainer::is_spawn(k) {
-                    0..super::trainer::vehicle_classes()
-                } else if super::trainer::is_weapons(k) {
-                    super::trainer::vehicle_classes()..super::trainer::loadout_row() + 1
-                } else {
-                    0..0
-                };
-                (super::trainer::section_key(k), classes.map(Item::TrainerClass).chain(super::trainer::fold_items(k).into_iter().map(Item::Trainer)).collect())
-            }
-        };
+        let title = super::trainer::page().map_or(TRAINER, super::trainer::section_key);
+        let items = super::trainer::entries()
+            .into_iter()
+            .map(|e| match e {
+                super::trainer::Entry::Section(k) => Item::TrainerSection(k),
+                super::trainer::Entry::Class(c) => Item::TrainerClass(c),
+                super::trainer::Entry::Option(i) => Item::Trainer(i),
+            })
+            .collect();
         tab.sections.push(Section { title, items });
     }
     let mut untested: Vec<Vec<Item>> = vec![Vec::new(); UNTESTED_TABS.len()];
@@ -2099,6 +2095,8 @@ mod tests {
     #[test]
     fn the_trainer_has_a_page_a_section() {
         use crate::trainer::{ACTIONS, Section};
+        let _one = super::super::trainer::page_lock();
+        super::super::trainer::set_page(None);
         let mut s = State {
             path: std::path::PathBuf::from("no-such-folder/settings.ini"),
             file: super::super::file::File::parse(""),

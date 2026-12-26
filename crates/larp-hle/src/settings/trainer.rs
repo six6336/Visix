@@ -24,6 +24,39 @@ pub(super) fn set_page(k: Option<usize>) {
     PAGE.store(k.map_or(u32::MAX, |k| k as u32), Ordering::Relaxed);
 }
 
+/// Held by a test that turns the pages, which are one for the whole program.
+#[cfg(test)]
+pub(super) fn page_lock() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A row of the trainer's tab, in either style of the menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Entry {
+    /// A section (a `Section::ALL` index): Enter opens its page.
+    Section(usize),
+    /// A class of vehicles or weapons.
+    Class(usize),
+    /// One of `ACTIONS`.
+    Option(usize),
+}
+
+/// The rows of the page open: the sections and All switches off, or a section's.
+pub(super) fn entries() -> Vec<Entry> {
+    let Some(k) = page() else {
+        return (0..Section::ALL.len()).map(Entry::Section).chain(all_off_row().map(Entry::Option)).collect();
+    };
+    let classes = if is_spawn(k) {
+        0..vehicle_classes()
+    } else if is_weapons(k) {
+        vehicle_classes()..loadout_row() + 1
+    } else {
+        0..0
+    };
+    classes.map(Entry::Class).chain(fold_items(k).into_iter().map(Entry::Option)).collect()
+}
+
 /// Spawn's page: a row per class of vehicle.
 pub(super) fn is_spawn(k: usize) -> bool {
     Section::ALL.get(k) == Some(&Section::Spawn)
