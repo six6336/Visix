@@ -115,7 +115,7 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person who sent you the package for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-2.1.zip
+    In PowerShell:  Get-FileHash .\Visix-2.2.zip
 
 If something goes wrong
   Press "Make a problem report" in the launcher and send the ...-logs-....zip file in the logs
