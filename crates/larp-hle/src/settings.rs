@@ -187,7 +187,7 @@ static RAIN_FIX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(
 /// Whether the rain fix's hook stands on this build (`apps/larp` `rain`).
 static RAIN_HOOK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The `weather_fix` option, read once before the title runs.
-static WEATHER_FIX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static WEATHER_FIX: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 /// The `full_reflections` option, read once before the title runs.
 static FULL_REFLECTIONS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -401,7 +401,7 @@ fn ours(target: Target, value: Option<f64>) {
         }
         Target::Upscaler => larp_gpu::dlss::ask_upscaler(value.map(|v| v as u32)),
         Target::UpscalerScale => larp_gpu::dlss::ask_scale(value.unwrap_or(0.5)),
-        Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.0)),
+        Target::Sharpening => larp_gpu::sharpen::ask(value.unwrap_or(0.2)),
         Target::Stabilise => larp_gpu::stabilise::ask(larp_gpu::stabilise::Mode::of_value(value)),
         Target::Exposure => larp_gpu::planes::ask_exposure(value.unwrap_or(0.0)),
         Target::HudPlacement => larp_gpu::hud_layout::ask_placement(value.unwrap_or(0.0)),
@@ -411,7 +411,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::NvapiCvv => larp_gpu::nvapi::ask(value.is_some_and(|v| v >= 0.5)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v != 0.0 { 2 } else { 1 }), Ordering::Relaxed),
-        Target::WeatherFix => WEATHER_FIX.store(value == Some(1.0), Ordering::Relaxed),
+        Target::WeatherFix => WEATHER_FIX.store(value != Some(0.0), Ordering::Relaxed),
         Target::FullReflections => FULL_REFLECTIONS.store(value == Some(1.0), Ordering::Relaxed),
         Target::HairTileShadows => HAIR_TILE_SHADOWS.store(value == Some(1.0), Ordering::Relaxed),
         Target::TextureFiltering => larp_gpu::aniso::ask(value.map(|v| v as u32)),
@@ -429,7 +429,8 @@ fn ours(target: Target, value: Option<f64>) {
                     ScreenEffect::Vignette => Effect::Vignette,
                     ScreenEffect::HeatHaze | ScreenEffect::Edges => Effect::HeatHaze,
                 },
-                value != Some(0.0),
+                // (Heat haze is left out by default, the others are kept.)
+                if effect == ScreenEffect::HeatHaze { value == Some(1.0) } else { value != Some(0.0) },
             );
         }
         Target::RayReconstruction => larp_gpu::rr::ask(value.map(|v| v != 0.0)),

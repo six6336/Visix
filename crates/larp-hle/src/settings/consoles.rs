@@ -465,7 +465,7 @@ mod tests {
         let mode = find(&s, "upscaler_mode");
         let haze = find(&s, "heat_haze");
         assert_eq!(active(&s), Preset::Custom, "performance is no console's");
-        menu::set_pick(&mut s, haze, Some(0));
+        menu::set_pick(&mut s, haze, Some(1));
         let own = own_text(&s);
         for p in [Preset::Pro, Preset::SeriesS, Preset::SeriesX, Preset::Pro] {
             choose(&mut s, p);

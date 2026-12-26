@@ -942,7 +942,9 @@ namespace Visix
             r["frame_rate"] = small ? "default" : "60";
             r["texture_detail"] = small ? "1 level down" : "default";
             r["texture_filtering"] = "16x";
-            foreach (string k in new[] { "full_reflections", "ray_reconstruction", "reflection_clarity", "reflex", "reflex2", "present_queue", "nvapi_cvv" }) r[k] = "default";
+            foreach (string k in new[] { "full_reflections", "ray_reconstruction", "reflection_clarity", "reflex", "reflex2", "present_queue", "nvapi_cvv",
+                // (Sharpening 0.2, no heat haze, the rain and the weather fix.)
+                "upscaler_sharpening", "heat_haze", "rain_fix", "weather_fix" }) r[k] = "default";
             r["stream_budget"] = r["card_budget"] = "";
             return r;
         }
@@ -1423,6 +1425,9 @@ namespace Visix
             p.EnvironmentVariables["DARNER_CACHE_DIR"] = Cache;
             p.EnvironmentVariables["DARNER_GAME_DIR"] = gameDir;
             p.EnvironmentVariables["DARNER_UPDATE_CHECK"] = "0";
+            // The weather fix has no row in its menu. With every weather in turn asked for it would be in the way.
+            if (!p.EnvironmentVariables.ContainsKey("DARNER_WEATHER_FIX") && Ini.Get(SettingsIni, "weather") != "varied")
+                p.EnvironmentVariables["DARNER_WEATHER_FIX"] = "1";
             foreach (string[] v in new[] { new[] { "DARNER_DLSS_PATH", "dlss" }, new[] { "DARNER_STREAMLINE_DIR", "streamline" }, new[] { "DARNER_FSR_PATH", "fsr" } })
                 if (Directory.Exists(Path.Combine(Paths.Bin, v[1]))) p.EnvironmentVariables[v[0]] = Path.Combine(Paths.Bin, v[1]);
         }
@@ -1473,6 +1478,13 @@ namespace Visix
             if (Unset("upscaler")) Set("upscaler", rtx > 0 ? "dlss" : "fsr");
             Set("frame_generation", frames);
             if (Unset("frame_generator")) Set("frame_generator", Generator(rtx));
+            // As Visix has them by default (its sharpening is 0.2 by itself). Once: the player's own afterwards.
+            if (Ini.Get(Paths.LauncherIni, "hustler_defaults") == null)
+            {
+                if (Unset("heat_haze")) Set("heat_haze", "off");
+                if (Unset("weather")) Set("weather", "rain");
+                Ini.Set(Paths.LauncherIni, "visix", "hustler_defaults", "set");
+            }
         }
 
         public static string Generator(int rtx) { return rtx >= 40 ? "dlss" : "fsr"; }

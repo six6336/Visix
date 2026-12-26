@@ -12,14 +12,14 @@ picture	gamma	setting.gamma.label	setting.gamma.about	game	now		0=0|1=1|2=2|3=3|
 picture	exposure	setting.exposure.label	setting.exposure.about	*0.0	now	LARP_EXPOSURE	-2.0=-2.0|-1.5=-1.5|-1.0=-1.0|-0.75=-0.75|-0.5=-0.5|-0.25=-0.25|0.0=0.0|+0.25=+0.25|+0.5=+0.5|+0.75=+0.75|+1.0=+1.0|+1.5=+1.5|+2.0=+2.0
 picture	depth_of_field	setting.depth_of_field.label	setting.depth_of_field.about	*on	start	LARP_DEPTH_OF_FIELD	off=menu.choice.off|on=menu.choice.on
 picture	vignette	setting.vignette.label	setting.vignette.about	*on	start	LARP_VIGNETTE	off=menu.choice.off|on=menu.choice.on
-picture	heat_haze	setting.heat_haze.label	setting.heat_haze.about	*on	start	LARP_HEAT_HAZE	off=menu.choice.off|on=menu.choice.on
+picture	heat_haze	setting.heat_haze.label	setting.heat_haze.about	*off	start	LARP_HEAT_HAZE	off=menu.choice.off|on=menu.choice.on
 picture	screen_edges	setting.screen_edges.label	setting.screen_edges.about	*on	now	LARP_SCREEN_EDGES	off=menu.choice.off|still=menu.choice.still|on=menu.choice.on
 picture	texture_filtering	setting.texture_filtering.label	setting.texture_filtering.about	*off	start	LARP_TEXTURE_FILTERING	off=menu.choice.off|2x=2x|4x=4x|8x=8x|16x=16x
 picture	hair_tile_shadows	setting.hair_tile_shadows.label	setting.hair_tile_shadows.about	*off	start	LARP_HAIR_TILE_SHADOWS	off=menu.choice.off|on=menu.choice.on
 picture	present_queue	setting.present_queue.label	setting.present_queue.about	*on	start	LARP_PRESENT_QUEUE	off=menu.choice.off|on=menu.choice.on
 section	look.section.weather
-picture	rain_fix	setting.rain_fix.label	setting.rain_fix.about	*off	now	LARP_RAIN_FIX	off=menu.choice.off|on=menu.choice.on
-picture	weather_fix	setting.weather_fix.label	setting.weather_fix.about	*off	start	LARP_WEATHER_FIX	off=menu.choice.off|on=menu.choice.on
+picture	rain_fix	setting.rain_fix.label	setting.rain_fix.about	*on	now	LARP_RAIN_FIX	off=menu.choice.off|on=menu.choice.on
+picture	weather_fix	setting.weather_fix.label	setting.weather_fix.about	*on	start	LARP_WEATHER_FIX	off=menu.choice.off|on=menu.choice.on
 section	look.section.language
 picture	language	setting.language.label	setting.language.about	*auto	now	LARP_LANGUAGE	en=en|de=de|fr=fr|pl=pl|tr=tr|zh-CN=zh-CN|zh-TW=zh-TW|es=es|pt-BR=pt-BR|ru=ru
 section	look.section.output
@@ -74,7 +74,7 @@ picture	upscaler	setting.upscaler.label	setting.upscaler.about	*card	reset	LARP_
 picture	scaling_mode	setting.scaling_mode.label	setting.scaling_mode.about	game	reset		1/1=1/1|1/2=1/2|2/3=2/3|3/4=3/4|4/5=4/5|5/6=5/6|7/8=7/8|9/10=9/10|11/12=11/12|14/15=14/15|29/30=29/30
 picture	upscaler_mode	setting.upscaler_mode.label	setting.upscaler_mode.about	*performance	reset	LARP_UPSCALER_SCALE	native=menu.choice.native|ultra quality=menu.choice.ultra_quality|quality=menu.choice.quality|balanced=menu.choice.balanced|performance=menu.choice.performance|ultra performance=menu.choice.ultra_performance
 picture	upscaler_stabilise	setting.upscaler_stabilise.label	setting.upscaler_stabilise.about	*on	now	LARP_DLSS_STABILISE	off=menu.choice.off|notch=notch|temporal=temporal|on=menu.choice.on|strong=strong
-picture	upscaler_sharpening	setting.upscaler_sharpening.label	setting.upscaler_sharpening.about	*off	now	LARP_SHARPENING	off=menu.choice.off|0.1=0.1|0.2=0.2|0.3=0.3|0.4=0.4|0.5=0.5|0.6=0.6|0.7=0.7|0.8=0.8|0.9=0.9|1=1
+picture	upscaler_sharpening	setting.upscaler_sharpening.label	setting.upscaler_sharpening.about	*0.2	now	LARP_SHARPENING	off=menu.choice.off|0.1=0.1|0.2=0.2|0.3=0.3|0.4=0.4|0.5=0.5|0.6=0.6|0.7=0.7|0.8=0.8|0.9=0.9|1=1
 section	look.section.detail
 picture	taa	setting.taa.label	setting.taa.about	game	reset		0=0|1=1|2=2
 picture	texture_detail	setting.texture_detail.label	setting.texture_detail.about	*full	now	LARP_TEXTURE_DETAIL	full=menu.choice.full|1 level down=menu.choice.1_level_down|2 levels down=menu.choice.2_levels_down

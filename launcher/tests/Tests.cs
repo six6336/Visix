@@ -195,7 +195,7 @@ namespace Visix
                 else foreach (string p in new[] { "series-s", "series-x", "ps5-pro" })
                     if (Consoles.Wants(p, r) != "default" && r.Kind != "label" && !by[r.Key].Values.Exists(delegate(Choice c) { return c.Value == Consoles.Wants(p, r); })) lost += p + ":" + r.Key + " ";
             Is(lost, "", "a preset sets options there are to values they have");
-            now["heat_haze"] = "off";
+            now["heat_haze"] = "on";
             Is(Consoles.Active(by, console, value, none), "custom", "the player's own");
             string own = Consoles.OwnText(by, console, value);
             Action<string, string> set = delegate(string p, string aside) {
@@ -303,11 +303,17 @@ namespace Visix
             Is(Ini.Get(Native.MenuIni, "language") + Ini.Get(Native.MenuIni, "console") + Ini.Get(Native.MenuIni, "controls") + Ini.Get(Native.MenuIni, "prompts"), "trseries-smnkkeys", "native: the menu's file");
             Is(Ini.Get(Native.SettingsIni, "resolution") + Ini.Get(Native.SettingsIni, "upscaler_mode") + Ini.Get(Native.SettingsIni, "upscaler") + Ini.Get(Native.SettingsIni, "frame_generation") + Ini.Get(Native.SettingsIni, "frame_generator"),
                 "1920x1080nativedlssoffdlss", "native: the settings' file");
+            Is(Ini.Get(Native.SettingsIni, "heat_haze") + Ini.Get(Native.SettingsIni, "weather"), "offrain", "native: heat haze off and rain, the first time");
+            Ini.Set(Native.SettingsIni, "picture", "heat_haze", "default"); Ini.Set(Native.SettingsIni, "picture", "weather", "varied");
+            Is(Native.Command(game, log).EnvironmentVariables.ContainsKey("DARNER_WEATHER_FIX"), false, "native: no weather fix beside every weather in turn");
+            Ini.Set(Native.SettingsIni, "picture", "weather", "default");
+            Is(Native.Command(game, log).EnvironmentVariables["DARNER_WEATHER_FIX"], "1", "native: the weather fix");
             Ini.Set(Native.SettingsIni, "picture", "upscaler", "fsr"); Ini.Set(Native.SettingsIni, "picture", "frame_generator", "mvfg"); Ini.Set(Native.SettingsIni, "picture", "gamma", "15");
             string before = File.Exists(Paths.SettingsIni) ? File.ReadAllText(Paths.SettingsIni) : "", menu = File.ReadAllText(Paths.MenuIni);
             Native.Keep("series-x", "ps", "2560x1440", "quality", "2x", "de", 50);
             Is(Ini.Get(Native.SettingsIni, "upscaler") + Ini.Get(Native.SettingsIni, "frame_generator") + Ini.Get(Native.SettingsIni, "gamma") + Ini.Get(Native.MenuIni, "language"), "fsrmvfg15tr", "native: what was chosen in its menu stays");
             Is(Engine.MenuControls(null, Native.MenuIni) + Ini.Get(Native.MenuIni, "console"), "psseries-x", "native: read back");
+            Is(Ini.Get(Native.SettingsIni, "heat_haze") + Ini.Get(Native.SettingsIni, "weather"), "defaultdefault", "native: only once");
             Is((File.Exists(Paths.SettingsIni) ? File.ReadAllText(Paths.SettingsIni) : "") == before && File.ReadAllText(Paths.MenuIni) == menu, true, "native: nothing of it in Visix's files");
             Is(Native.Generator(50) + Native.Generator(30) + Native.Generator(0), "dlssfsrfsr", "native: generators");
             string visix = Saves.Folder;

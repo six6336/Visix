@@ -8,8 +8,8 @@
 //! The title sharpens neither: its FidelityFX dispatch asks for none (the
 //! FSR object's sharpness, 0 from its constructor), and its own sharpening
 //! pass runs only below upscaler mode 2, so never with TAA2 (6) or
-//! FidelityFX (7). Off
-//! by default, as on the console.
+//! FidelityFX (7). The
+//! `upscaler_sharpening` option asks for 0.2 by default.
 //!
 //! # The pass ([`record`])
 //!

@@ -96,7 +96,7 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_KEPT_RAM_MB` | megabytes, `0` off | `1024` | Kept textures dropped from the card go to the PC's memory, up to this much and while 2 GB of it stay free (`LARP_KEPT_RAM_FREE_MB`), and come back by a copy on the card in place of a read from the drive. |
 | `LARP_WINDOW_FENCE` | `0`, `1` | `1` | A barrier between the distant windows' culling dispatch and their indirect draws (white or flashing windows at night). |
 | `LARP_LIGHTING_A1_SYNC` | `0`, `1` | `1` | The lighting's Part C waits (100 ms at most) until Part A1 is recorded. |
-| `LARP_SHARPENING` | `off`, or `<0..1>` | `off` (`0`) | Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. |
+| `LARP_SHARPENING` | `off`, or `<0..1>` | `0.2` | Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. |
 | `LARP_FRAME_GENERATION` | `off`, `2x`..`6x` (or `0`..`6`) | `off` | Pictures generated between the title's frames: the numbers map `0` off, `1`/`2` → 2x, `3` → 3x, `4` → 4x, `5` → 5x, `6` → 6x. Needs DLSS, FSR or DittoSR upscaling (and see `LARP_FRAME_GENERATOR` for what generates them). |
 | `LARP_REFLEX` | `off`, `on`, `boost` | `on` | NVIDIA Reflex low-latency mode: the driver starts each frame's game tick as late as the card can take the frame; `boost` also holds the card at its highest clock. (Distinct from `LARP_REFLEX_SLEEP` below.) |
 | `LARP_TEXTURE_DETAIL` | `full`, `1 level down`, `2 levels down` (or `0`, `1`, `2`) | `full` (`0`) | Streamed textures one or two levels coarser than the title asks for, at every distance — for a card whose memory fills. |
@@ -123,9 +123,9 @@ The bundled `series-s.cmd` / `series-x.cmd` launchers clear inherited `LARP_*` v
 | `LARP_STICK_DRAG_RANGE` | `50`-`5000` | `400` | Mouse counts from center to a full stick for the puzzle drag keys (`stick_drag_range`; keys `left_stick_drag` / `right_stick_drag`). |
 | `LARP_FLIGHT_MOUSE` | `1` to enable | off | In an aircraft's pilot seat, with flight keys bound (`flight_*`), the mouse flies pitch / roll instead of turning the camera (`flight_mouse`). Needs build 1.0.2.1. |
 | `LARP_MAP_MOUSE` | `0` to disable, `wheel` for the wheel only | on (mouse & keyboard) | Mouse on the world map: click = waypoint, drag = pan, wheel = zoom, right click = back. `wheel`: the mouse stays captured on the map (no cursor; moving it does nothing there), the map is moved with the keys, each wheel notch zooms as a trigger press does, and the buttons keep their usual pad buttons (LMB / RMB are the triggers, which zoom too). |
-| `LARP_RAIN_FIX` | `0`, `1` | `0` | Rain that falls from the title's rain clouds (also the `F10` `rain_fix` row). Game build 1.0.2.1 only. |
-| `LARP_DEPTH_OF_FIELD`, `LARP_VIGNETTE`, `LARP_HEAT_HAZE`, `LARP_SCREEN_EDGES`, `LARP_TEXTURE_FILTERING` (off, 2x to 16x), `LARP_PRESENT_QUEUE` (on by default; off presents from the graphics queue) | `0`, `1` | `1` | The title's screen effects, each left out with `0` (also the `F10` rows of the same names); read at start. |
-| `LARP_WEATHER_FIX` | `0`, `1` | `0` | Stuck weather locks and season (also the `F10` `weather_fix` row); read at start. Game build 1.0.2.1 only. |
+| `LARP_RAIN_FIX` | `0`, `1` | `1` | Rain that falls from the title's rain clouds (also the `F10` `rain_fix` row). Game build 1.0.2.1 only. |
+| `LARP_DEPTH_OF_FIELD`, `LARP_VIGNETTE`, `LARP_HEAT_HAZE`, `LARP_SCREEN_EDGES`, `LARP_TEXTURE_FILTERING` (off, 2x to 16x), `LARP_PRESENT_QUEUE` (on by default; off presents from the graphics queue) | `0`, `1` | `1`; heat haze `0` | The title's screen effects, each left out with `0` (also the `F10` rows of the same names); read at start. |
+| `LARP_WEATHER_FIX` | `0`, `1` | `1` | Stuck weather locks and season (also the `F10` `weather_fix` row); read at start. Game build 1.0.2.1 only. |
 | `LARP_GEOMETRY_HEAPS` | `0`, `1` | `0` | Streamed geometry's memory in 8 MB heaps of its own, on cards under 10 GB. |
 | `LARP_BUFOBJ_CHANGED_PAGES` | `0`, `1` | `1` | Uploads of the title's buffers leave out the 4 KB pages the card has already. |
 | `LARP_IDLE_UNMAP_FAST` | `0`, `1` | `1` | Idle geometry and ray-tracing memory goes back after 0.5 s instead of 2 s while the card is full. |
