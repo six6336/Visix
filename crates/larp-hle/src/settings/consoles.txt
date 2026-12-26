@@ -13,7 +13,7 @@
 #   label   not of any preset: only says whose default a value is.
 # "-": no value of that console's. "=": as Series X (or the layer's default). "?": not known until
 # the game has run once in that mode; the layer then keeps it in defaults_<console>.ini.
-# PS5 Pro: the preset file its player sent (LMB 0.8.1), what has a counterpart here.
+# PS5 Pro: feroz's preset (its file for LMB 0.8.1), what has a counterpart here.
 resolution	size	1920x1080	3840x2160	3840x2160
 display_mode	menu	-	-	borderless
 background_fps	menu	-	-	60

@@ -260,6 +260,12 @@ The notes below are that contribution's own, kept as written.
   (cd43d633); that no frame is made up after a late one is **Vodka**'s, there from recompdev/tequila (all
   GPL-3.0-or-later). Written anew for Visix's pacing modes.
 
+## The PS5 Pro preset
+
+The "PS5 Pro (by feroz)" graphics preset, in the launcher and in the F10 menu, has the values of the
+PS5 Pro preset made by **feroz**. Its settings file was for LMB 0.8.1; every value that has a
+counterpart in Visix was taken over.
+
 ## The trainer (26 December 2026)
 
 - F10 > Trainer (`crates/larp-hle/src/trainer.rs` and `trainer/`, `settings/trainer.rs`): **Darner**'s (GPL-3.0-or-later),

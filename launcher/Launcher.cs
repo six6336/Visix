@@ -1004,7 +1004,7 @@ namespace Visix
             {
                 case "series-s": return "Xbox Series S";
                 case "series-x": return "Xbox Series X";
-                case "ps5-pro": return "PS5 Pro";
+                case "ps5-pro": return "PS5 Pro (by feroz)";
             }
             return Say.Menu("look.preset.custom");
         }

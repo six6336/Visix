@@ -44,7 +44,8 @@ Settings (Visix)
   not know at its default; the reset button at the bottom left resets the open tab. Each value
   says whose default it is: "High (Series X default, PS5 Pro)".
   "Graphics preset" sets every graphics option as on Series S, Series X or PS5 Pro. The resolution is
-  free; changing another option makes it Custom. Your own settings are kept and come back with Custom.
+  free; changing another option makes it Custom. The PS5 Pro preset was made by feroz.
+  Your own settings are kept and come back with Custom.
   "Visix recommended" chooses settings for your card; nothing changes until you press Save.
   What you change with F10 is shown in the launcher when the game closes.
 

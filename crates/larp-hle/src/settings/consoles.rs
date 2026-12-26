@@ -218,7 +218,7 @@ impl Preset {
         match self {
             Preset::SeriesS => "Xbox Series S",
             Preset::SeriesX => "Xbox Series X",
-            Preset::Pro => "PS5 Pro",
+            Preset::Pro => "PS5 Pro (by feroz)",
             Preset::Custom => t("look.preset.custom"),
         }
     }

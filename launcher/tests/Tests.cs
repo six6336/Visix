@@ -202,6 +202,7 @@ namespace Visix
                 foreach (KeyValuePair<string, string> v in Consoles.Values(p, aside))
                     if (v.Key == "console") console = v.Value; else now[v.Key] = v.Value;
             };
+            Is(Consoles.Name("ps5-pro"), "PS5 Pro (by feroz)", "the preset names its author");
             foreach (string p in new[] { "ps5-pro", "series-s", "series-x", "ps5-pro" })
             {
                 set(p, null);
