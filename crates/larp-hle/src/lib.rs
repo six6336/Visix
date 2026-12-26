@@ -38,6 +38,8 @@ pub mod impulse;
 pub mod joinwake;
 pub mod mousehook;
 pub mod modules;
+#[cfg(windows)]
+pub mod pausemenu;
 mod registry;
 pub mod q3_guard;
 pub mod rainrange;

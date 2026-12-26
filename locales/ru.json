@@ -71,7 +71,8 @@
     "look.pacing.cap": "Как в игре",
     "look.pacing.even": "Ровно",
     "look.pacing.smooth": "Плавно",
-    "look.pacing.static": "Постоянно",
+    "look.pacing.static": "Постоянно",    "look.pause_entry": "Меню Visix",
+
     "look.pending_restart": "Часть изменений применится после перезапуска игры.",
     "look.perf.medium": "Средняя",
     "look.perf.small": "Малая",
