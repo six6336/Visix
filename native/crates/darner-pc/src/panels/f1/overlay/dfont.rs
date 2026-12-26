@@ -25,30 +25,31 @@ pub(in crate::panels) const UI: &str = "Bahnschrift";
 pub(in crate::panels) mod theme {
     use super::Rgb;
     /// The box's background, its border, and the line between its parts.
-    pub const BG: Rgb = (17, 13, 28);
-    pub const BORDER: Rgb = (58, 43, 82);
-    pub const DIVIDER: Rgb = (42, 32, 61);
+    pub const BG: Rgb = (64, 200, 196);
+    pub const BORDER: Rgb = (112, 10, 44);
+    pub const DIVIDER: Rgb = (36, 146, 146);
     /// The bar behind the row picked, and behind a graph.
-    pub const ROW_HI: Rgb = (35, 26, 56);
-    pub const GRAPH_BG: Rgb = (24, 18, 40);
+    pub const ROW_HI: Rgb = (88, 218, 212);
+    pub const GRAPH_BG: Rgb = (112, 230, 224);
     /// The two accents: the bar on top runs from one to the other.
-    pub const PINK: Rgb = (255, 79, 163);
-    pub const CYAN: Rgb = (92, 235, 255);
+    pub const PINK: Rgb = (128, 0, 42);
+    pub const CYAN: Rgb = (104, 0, 52);
     /// On and live; changed and notes; warnings.
-    pub const MINT: Rgb = (92, 255, 184);
-    pub const AMBER: Rgb = (255, 184, 92);
-    pub const CORAL: Rgb = (255, 110, 140);
+    pub const MINT: Rgb = (0, 74, 38);
+    pub const AMBER: Rgb = (104, 44, 0);
+    pub const CORAL: Rgb = (160, 0, 20);
     /// Text, a label beside a value, and what matters less (hints, off, the link).
-    pub const TEXT: Rgb = (232, 226, 244);
-    pub const LABEL: Rgb = (198, 190, 218);
-    pub const MUTED: Rgb = (146, 136, 172);
+    pub const TEXT: Rgb = (72, 4, 28);
+    pub const LABEL: Rgb = (92, 8, 38);
+    pub const MUTED: Rgb = (104, 44, 66);
     /// The shadow under every text.
-    pub const SHADOW: Rgb = (5, 3, 10);
-    /// White, laid over at a part (the settings menu's action bar: its pills' outline, the
+    pub const SHADOW: Rgb = (150, 240, 234);
+    /// (Visix Hustler: turquoise with burgundy on it, so what is laid over is the darkest burgundy.)
+    /// Laid over at a part (the settings menu's action bar: its pills' outline, the
     /// focus' fill, a menu's border and dividers).
-    pub const WHITE: Rgb = (255, 255, 255);
+    pub const WHITE: Rgb = (56, 0, 20);
     /// The ground of a menu opened from the settings menu's action bar.
-    pub const MENU_BG: Rgb = (27, 21, 43);
+    pub const MENU_BG: Rgb = (120, 234, 228);
 }
 
 /// The scale of every box in percent for a picture `height` lines high: 100 at about 920

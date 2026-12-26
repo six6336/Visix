@@ -8,25 +8,30 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use super::super::page::Colour;
 use super::super::paint::Canvas;
 
-/// The colours of every box.
+/// The colours of every box: Visix Hustler's, turquoise with burgundy on it, as its menu has them.
 pub(super) mod theme {
     use super::Colour;
-    pub const BG: Colour = [17, 13, 28];
-    pub const BORDER: Colour = [58, 43, 82];
-    pub const DIVIDER: Colour = [42, 32, 61];
-    pub const GRAPH_BG: Colour = [24, 18, 40];
+    pub const BG: Colour = [64, 200, 196];
+    pub const BORDER: Colour = [112, 10, 44];
+    pub const DIVIDER: Colour = [36, 146, 146];
+    pub const GRAPH_BG: Colour = [112, 230, 224];
     /// The bar on top runs from one to the other.
-    pub const PINK: Colour = [255, 79, 163];
-    pub const CYAN: Colour = [92, 235, 255];
+    pub const PINK: Colour = [128, 0, 42];
+    pub const CYAN: Colour = [104, 0, 52];
     /// On; changed; too much.
-    pub const MINT: Colour = [92, 255, 184];
-    pub const AMBER: Colour = [255, 184, 92];
-    pub const CORAL: Colour = [255, 110, 140];
+    pub const MINT: Colour = [0, 74, 38];
+    pub const AMBER: Colour = [104, 44, 0];
+    pub const CORAL: Colour = [160, 0, 20];
     /// A value, the name beside it, and what matters less.
-    pub const TEXT: Colour = [232, 226, 244];
-    pub const LABEL: Colour = [198, 190, 218];
-    pub const MUTED: Colour = [146, 136, 172];
-    pub const SHADOW: Colour = [5, 3, 10];
+    pub const TEXT: Colour = [72, 4, 28];
+    pub const LABEL: Colour = [92, 8, 38];
+    pub const MUTED: Colour = [104, 44, 66];
+    pub const SHADOW: Colour = [150, 240, 234];
+}
+
+/// A colour of a part, dark enough to be read on the turquoise ground.
+pub(super) const fn deep([r, g, b]: Colour) -> Colour {
+    [(r as u32 * 42 / 100) as u8, (g as u32 * 42 / 100) as u8, (b as u32 * 42 / 100) as u8]
 }
 
 /// The scale of a box in percent for a picture so many lines high.
@@ -104,6 +109,20 @@ impl Sheet {
         self.fill([line, line], [w.saturating_sub(line), h.saturating_sub(line)], theme::BG);
         let across: Vec<u32> = (0..w).map(|x| texel(mix(theme::PINK, theme::CYAN, x as f32 / w.saturating_sub(1).max(1) as f32))).collect();
         self.canvas.texels().chunks_exact_mut(w as usize).take(bar as usize).for_each(|row| row.copy_from_slice(&across));
+    }
+
+    /// Visix's logo, `side` texels wide and high, with its upper left corner there.
+    pub(super) fn logo(&mut self, [x0, y0]: [u32; 2], side: u32) {
+        let [w, h] = self.size;
+        let logo = crate::panels::logo::at(side);
+        for (i, of) in logo.chunks_exact(4).enumerate() {
+            let (x, y) = (x0 + i as u32 % side, y0 + i as u32 / side);
+            if x < w && y < h {
+                let t = &mut self.canvas.texels()[(y * w + x) as usize];
+                let under = [(*t >> 16) as u8, (*t >> 8) as u8, *t as u8];
+                *t = texel(mix(under, [of[2], of[1], of[0]], f32::from(of[3]) / 255.0));
+            }
+        }
     }
 
     /// Runs `with` while the letters of `face` are chosen.

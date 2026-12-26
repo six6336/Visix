@@ -228,7 +228,7 @@ pub(super) fn needs_reflex() -> bool {
 
 fn out(why: impl Into<String>) {
     let why = why.into();
-    tracing::info!("frame generation: Darner's own, not Streamline: {why}");
+    tracing::info!("frame generation: Visix's own, not Streamline: {why}");
     *held(&WHY) = why;
 }
 
@@ -238,7 +238,7 @@ pub(super) fn retire(why: impl Into<String>) {
         return;
     }
     let why = why.into();
-    tracing::warn!("Streamline: left alone until the next start, Darner's own frame generation goes on: {why}");
+    tracing::warn!("Streamline: left alone until the next start, Visix's own frame generation goes on: {why}");
     off();
     // (While it is still asked: the driver goes on with Reflex by itself.)
     reflex_set(abi::REFLEX_OFF);
@@ -256,12 +256,12 @@ pub(super) fn is_over() -> bool {
 
 /// For the menu's row.
 pub(crate) fn status() -> String {
-    const AUTO: &str = "Auto takes Streamline on an RTX 40 or 50 if its files are complete and signed and frame generation and the upscaler are on at the start; else Darner's own.";
+    const AUTO: &str = "Auto takes Streamline on an RTX 40 or 50 if its files are complete and signed and frame generation and the upscaler are on at the start; else Visix's own.";
     if live() {
         return AUTO.into();
     }
     let why = held(&WHY);
-    if why.is_empty() { AUTO.into() } else { format!("Darner's own, because: {why}. {AUTO}") }
+    if why.is_empty() { AUTO.into() } else { format!("Visix's own, because: {why}. {AUTO}") }
 }
 
 /// What it does now, for the row "Frame generation"; none: it is not the one who does it.

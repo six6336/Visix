@@ -5,7 +5,7 @@
 //! files go into ordinary memory where the card would come nearer than a tenth to that: the card reads them there over the bus, which is slow, but
 //! what it draws into and its structures for rays keep their places. (Without it Windows chooses what goes, and brings it back late.)
 //!
-//! VisixNative: without being asked they go there too, but only where the game has more than Windows gives it, when something has to go in any case
+//! Visix Hustler: without being asked they go there too, but only where the game has more than Windows gives it, when something has to go in any case
 //! ([`Beside::Over`]). On a card of 8 GB a player's session stood at 8,000 to 8,400 of 7,122 MiB for a quarter of an hour, at 8 to 11 frames a second.
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};

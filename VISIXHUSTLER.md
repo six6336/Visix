@@ -1,7 +1,9 @@
-# VisixNative
+# Visix Hustler
 
-A private variation of Darner's native version: the game runs as a Windows program with a Direct3D 12 renderer of its own, and none of the console's
-commands are translated. The base is Darner `main` at `49ed2156` (2026-12-25), unchanged in the first commit here. Everything after it is ours:
+(Called VisixNative until 26 December 2026.)
+
+A variation of Darner's native version, which is built on CoinTosser's Hustler: the game runs as a Windows program with a Direct3D 12 renderer of its own, and none of the console's
+commands are translated. The base is Darner `main` at `b71ed859` (2026-12-26). What is ours:
 
 | what | where | off with |
 |---|---|---|
@@ -13,9 +15,13 @@ commands are translated. The base is Darner `main` at `49ed2156` (2026-12-25), u
 | Glass seen from under water shows what is behind it (Coroq, Victory Fidelity) | `engine/small_fixes.rs` | `DARNER_WATER_GLASS=0` |
 | Hair is in the sun's own shadows at the lowest quality of other lights' shadows too (LARPing Man Bad) | `engine/small_fixes.rs` | `DARNER_HAIR_SUN_SHADOWS=0` |
 | A game that stands still says in the log which recording jobs wait, and for what (Hustler V1) | `system/ending.rs` | |
-| The three programs that sort, shrink and apply projected decals (stains, blood, dirt) are ours again, not the translated ones. The card was found standing for good in the first of them (`1f1fbd86759b3da2`) each time the upscaler's mode had been changed in play, and a pixel whose position is no number no longer takes the decals from its whole 8 by 8 tile. Not yet seen in the game | `darner-pack/src/ours.rs`, `shaders/replace` | |
+| The three programs that sort, shrink and apply projected decals (stains, blood, dirt) are ours again, not the translated ones. The card was found standing for good in the first of them (`1f1fbd86759b3da2`) each time the upscaler's mode had been changed in play, and a pixel whose position is no number no longer takes the decals from its whole 8 by 8 tile. Seen in the game: the squares on the player are gone, and the mode can be changed in play. Darner has since mended its own way of making them; these stay, for they have been tried | `darner-pack/src/ours.rs`, `shaders/replace` | |
 | The noise of the pixels that get a reflection's ray takes the whole number of the frame: no standing grain on half-rough floors (Bionov, larp-more-better 552, by way of CoinTosser's Hustler). Not yet seen in the game | `shaders/replace/f0c91b4d2578f5bf` | |
-| `darner native-ready <the game>` makes everything a first start makes, without a window, for the launcher; `DARNER_NATIVE_ONLY=1`: no classic start instead | `native.rs` | |
+| `darner native-ready <the game>` makes everything a first start makes, without a window, for the launcher | `native.rs` | |
+| A tile's lights with a shadow past the sixteenth are traced as its dimmest are, in place of black boxes on the ground (r3d, by way of Victory Fidelity). Not yet seen in the game | `darner-shader/src/emit/by_hash.rs` (`UNCOUNTED`) | |
+| What is over the card's limit goes to the PC's memory with 768 MiB of it free, not 2 GiB, and the log says how often there was none | `render/limit.rs` | |
+| The budgets for textures and models (Darner's) grow only while the card is not near its limit, whatever else may go beside it | `render/mod.rs` | |
+| The menu (F1 or F10) and the counter (F3 or F9) have Visix's logo, name and colours; the entry in the game's pause menu is "Visix Menu". Screenshots for the pictures folder go to `Pictures\Visix` | `panels/`, `locales/` | |
 | The renderer's tests take the fast card of a laptop, not the processor's | `render/testgpu.rs` | |
 
 ## Left out, and why

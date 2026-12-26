@@ -44,7 +44,7 @@ const RESERVE: u64 = 1 << 30;
 const PLENTY: u64 = 12 << 30;
 /// The same if Windows does not say how much there is: bytes of such textures.
 const UNTOLD: u64 = 1 << 30;
-/// VisixNative: so much of them stays all the same, as long as so much of the card's memory is left. (A card of 8 GB is always past [`RESERVE`] at
+/// Visix Hustler: so much of them stays all the same, as long as so much of the card's memory is left. (A card of 8 GB is always past [`RESERVE`] at
 /// play: there none stayed, and in 33 minutes 1.1 million textures were let go and 117 GB laid out again.) `DARNER_KEPT_FLOOR_MB`; 0: none.
 const FLOOR: u64 = 384 << 20;
 const CLOSE: u64 = 256 << 20;

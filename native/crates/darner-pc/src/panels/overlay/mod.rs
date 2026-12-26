@@ -32,7 +32,7 @@ use crate::render::figures::{Counted, Kept, Made};
 use crate::render::rr::State;
 use crate::render::slow::{KINDS, On};
 use crate::{render, settings};
-use draw::theme;
+use draw::{deep, theme};
 use look::{Look, Part};
 #[allow(unused_imports, reason = "for Darner's menu, which has these options")]
 pub(crate) use look::set;
@@ -59,18 +59,18 @@ const MARK: u64 = 33_333;
 
 /// The kinds of [`render::slow`] on the bar. Not there: the driver's long calls, what it compiles and what stood still, which happen inside of others.
 const HELD: [(On, &str, &str, Colour); KINDS - 3] = [
-    (On::Card, "GPU", "WAITS FOR GPU", [136, 140, 150]),
-    (On::Programs, "PRG", "WAITS FOR PROGRAMS", [255, 98, 124]),
-    (On::Textures, "TXW", "WAITS FOR TEXTURES", [255, 140, 70]),
-    (On::Making, "TXM", "TEXTURES MADE", [210, 130, 250]),
-    (On::Mapping, "MAP", "MEMORY MAPPINGS", [180, 140, 190]),
-    (On::Heaps, "HEA", "HEAPS MADE", [230, 210, 120]),
-    (On::Buffers, "BUF", "BUFFERS FOLLOWED", [255, 190, 70]),
-    (On::Pages, "PAG", "PAGES", [140, 210, 235]),
-    (On::Lists, "EXE", "LISTS SENT", [170, 155, 255]),
-    (On::Screen, "PRS", "PRESENT", [86, 156, 255]),
-    (On::Memory, "WIN", "WINDOWS' MEMORY", [110, 200, 150]),
-    (On::Report, "LOG", "LOG LINES", [160, 160, 120]),
+    (On::Card, "GPU", "WAITS FOR GPU", deep([136, 140, 150])),
+    (On::Programs, "PRG", "WAITS FOR PROGRAMS", deep([255, 98, 124])),
+    (On::Textures, "TXW", "WAITS FOR TEXTURES", deep([255, 140, 70])),
+    (On::Making, "TXM", "TEXTURES MADE", deep([210, 130, 250])),
+    (On::Mapping, "MAP", "MEMORY MAPPINGS", deep([180, 140, 190])),
+    (On::Heaps, "HEA", "HEAPS MADE", deep([230, 210, 120])),
+    (On::Buffers, "BUF", "BUFFERS FOLLOWED", deep([255, 190, 70])),
+    (On::Pages, "PAG", "PAGES", deep([140, 210, 235])),
+    (On::Lists, "EXE", "LISTS SENT", deep([170, 155, 255])),
+    (On::Screen, "PRS", "PRESENT", deep([86, 156, 255])),
+    (On::Memory, "WIN", "WINDOWS' MEMORY", deep([110, 200, 150])),
+    (On::Report, "LOG", "LOG LINES", deep([160, 160, 120])),
 ];
 
 /// The PC's memory in bytes: what of the game's is in it, and all the game has; free, all of it, and what is left with the page file.
@@ -295,16 +295,16 @@ impl Facts {
         let Some([[used, given], _]) = self.card else { return Vec::new() };
         let k = &self.kept;
         let mut all = vec![
-            Piece { short: "FIL", name: "FILES' TEXTURES", amount: k.files, colour: [86, 156, 255] },
-            Piece { short: "KPT", name: "KEPT FOR LATER", amount: k.later, colour: [70, 108, 168] },
-            Piece { short: "DRW", name: "DRAWN TEXTURES", amount: k.drawn, colour: [255, 146, 72] },
-            Piece { short: "BUF", name: "BUFFERS", amount: k.buffers, colour: [184, 124, 255] },
-            Piece { short: "FRE", name: "HEAPS' FREE SPACE", amount: k.free, colour: [112, 132, 162] },
+            Piece { short: "FIL", name: "FILES' TEXTURES", amount: k.files, colour: deep([86, 156, 255]) },
+            Piece { short: "KPT", name: "KEPT FOR LATER", amount: k.later, colour: deep([70, 108, 168]) },
+            Piece { short: "DRW", name: "DRAWN TEXTURES", amount: k.drawn, colour: deep([255, 146, 72]) },
+            Piece { short: "BUF", name: "BUFFERS", amount: k.buffers, colour: deep([184, 124, 255]) },
+            Piece { short: "FRE", name: "HEAPS' FREE SPACE", amount: k.free, colour: deep([112, 132, 162]) },
         ];
         let mut pieces = largest_first(&all, LEAST_BYTES);
         let named: u64 = all.iter().map(|p| p.amount).sum();
         if used > named {
-            let rest = Piece { short: "DRV", name: "NAMED BY NO POOL", amount: used - named, colour: [84, 92, 110] };
+            let rest = Piece { short: "DRV", name: "NAMED BY NO POOL", amount: used - named, colour: deep([84, 92, 110]) };
             pieces.push(rest.clone());
             all.push(rest);
         }

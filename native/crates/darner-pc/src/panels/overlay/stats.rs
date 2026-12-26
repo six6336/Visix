@@ -1,16 +1,20 @@
-//! The whole panel, as Darner's F3 draws it (its `overlay/dstats.rs`): a slim dark box with a bar from pink to cyan along its top, names on the left
+//! The whole panel, as Darner's F3 draws it (its `overlay/dstats.rs`): a slim box with a bar along its top, here with Visix's logo and in its colours, names on the left
 //! and numbers on the right, lines between the parts, then the graphs, and bars split into what they are made of, the largest first, each part named
 //! on a line of its own below.
 use super::super::page::Colour;
-use super::draw::{Face, Sheet, border, layout_scale, s, shadow, text_px, theme};
+use super::draw::{Face, Sheet, border, layout_scale, s, text_px, theme};
 
 pub(super) const GRAPHS: usize = 4;
 /// Samples across a graph, the newest on the right.
 pub(super) const HISTORY: usize = 240;
-const GRAPH_LOOKS: [(&str, Colour); GRAPHS] = [("FPS/60", theme::CYAN), ("CPU", theme::PINK), ("RAM", theme::AMBER), ("VRAM", theme::MINT)];
+const GRAPH_LOOKS: [(&str, Colour); GRAPHS] = [("FPS/60", theme::CYAN), ("CPU", [24, 60, 120]), ("RAM", theme::AMBER), ("VRAM", theme::MINT)];
 /// The ground of a bar beyond its mark.
-const OVER_BG: Colour = [64, 22, 40];
+const OVER_BG: Colour = [226, 158, 166];
 const WIDTH: u32 = 264;
+/// The line on top with the logo and the name, and the logo in it.
+const HEAD: u32 = 30;
+const LOGO: u32 = 26;
+const NAME: &str = "VISIX HUSTLER";
 /// The short name of the small parts together.
 pub(super) const OTHER: &str = "OTH";
 
@@ -93,7 +97,7 @@ struct Measures {
 impl Measures {
     fn of(pct: u32) -> Measures {
         let of = |base| s(base, layout_scale(pct));
-        Measures { pct, pad: of(10), top: of(3) + of(7), bottom: of(7), step: of(15), small_step: of(13), divider: of(7), divider_at: of(2), graph: of(14), gap: of(4) }
+        Measures { pct, pad: of(10), top: of(3) + of(5) + of(HEAD), bottom: of(7), step: of(15), small_step: of(13), divider: of(7), divider_at: of(2), graph: of(14), gap: of(4) }
     }
 
     fn step(&self, row: &Row) -> u32 {
@@ -143,7 +147,11 @@ pub(super) fn paint(of: &Stats, pct: u32, ground: f32) -> Result<([u32; 2], Vec<
     let size = size(of, pct);
     let (m, w, line) = (Measures::of(pct), size[0], border(pct));
     let mut c = Sheet::new(size)?;
-    c.ground(line, s(3, layout_scale(pct)));
+    c.ground(line * 2, s(3, layout_scale(pct)));
+    let (side, head) = (s(LOGO, layout_scale(pct)), s(3, layout_scale(pct)) + s(4, layout_scale(pct)));
+    c.logo([m.pad, head], side);
+    let name = Face(text_px(15, pct), true);
+    c.text([(m.pad + side + m.gap * 2) as i32, (head + side.saturating_sub(name.0) / 2) as i32 - 1], NAME, name, theme::TEXT, 0, false);
     let mut y = m.top;
     for row in &of.rows {
         draw(&mut c, row, y, &m);
@@ -179,7 +187,8 @@ pub(super) fn paint(of: &Stats, pct: u32, ground: f32) -> Result<([u32; 2], Vec<
 }
 
 fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
-    let (line, shade, x0, x1) = (border(m.pct), shadow(m.pct), m.pad, c.size[0] - m.pad);
+    // (Dark words on a light ground: no shadow.)
+    let (line, shade, x0, x1) = (border(m.pct), 0, m.pad, c.size[0] - m.pad);
     let (left, right, top) = (x0 as i32, x1 as i32, y as i32);
     match row {
         Row::Metric { label, value, colour, bold, small } => {
@@ -255,7 +264,7 @@ mod tests {
         assert_eq!(fit(&mut of, 100, 200, [2000, size(&all, 100)[1] - 1]), 100);
         assert_eq!((of.rows.len(), of.graphs.is_some(), of.below.len()), (10, true, 4));
         let mut long = Stats { rows: vec![row(), Row::Divider, row()], ..all };
-        fit(&mut long, 100, 100, [2000, 45]);
+        fit(&mut long, 100, 100, [2000, 73]);
         assert_eq!((long.rows.len(), long.graphs.is_some(), long.below.len()), (1, false, 0), "and no line is the last");
     }
 
@@ -267,11 +276,11 @@ mod tests {
         assert_eq!((at, texels.len()), (size(&of, 117), (at[0] * at[1]) as usize));
         assert!(texels.iter().all(|t| t >> 24 == 255));
         let part = |t: u32| [t >> 16 & 255, t >> 8 & 255, t & 255];
-        assert_eq!((part(texels[0]), part(texels[at[0] as usize - 1])), ([255, 79, 163], [92, 235, 255]));
+        assert_eq!((part(texels[0]), part(texels[at[0] as usize - 1])), ([128, 0, 42], [104, 0, 52]));
         // Its ground alone lets something through.
         let (_, half) = paint(&of, 117, 0.5).unwrap();
         let ground = |of: &[u32]| of.iter().filter(|&&t| t >> 24 == 128).count();
-        assert_eq!(ground(&half), texels.iter().filter(|&&t| t == 0xff11_0d1c).count());
-        assert!(half.contains(&0x8009_070e), "multiplied by how much it covers");
+        assert_eq!(ground(&half), texels.iter().filter(|&&t| t == 0xff40_c8c4).count());
+        assert!(half.contains(&0x8020_6462), "multiplied by how much it covers");
     }
 }

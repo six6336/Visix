@@ -810,7 +810,7 @@ fn draw_bar(c: &mut Canvas, bar: &ActionBar, places: &BarPlaces, k: f32, hits: &
                 }
                 let mut x = p(x0 + 17.0).round() as i32;
                 if let Some(prefix) = &menu.prefix {
-                    let prefix_ink = if lit(spot) { theme::BORDER } else { theme::LABEL };
+                    let prefix_ink = if lit(spot) { theme::ROW_HI } else { theme::LABEL };
                     x += c.text_mid(x, mid, prefix, places.plain, prefix_ink, false) + p(5.0).round() as i32;
                 }
                 c.text_mid(x, mid, &menu.label, places.bold, ink(spot), false);
@@ -916,7 +916,7 @@ fn draw_menu(c: &mut Canvas, menu: &BarMenu, places: &BarPlaces, text: f32, k: f
             if warn {
                 c.round_rect(r, p(6.0), theme::AMBER, theme::AMBER, 0.18, None);
             } else {
-                c.round_rect(r, p(6.0), theme::PINK, theme::CYAN, 0.28, None);
+                c.round_rect(r, p(6.0), theme::PINK, theme::CYAN, 0.15, None);
             }
         }
         let mut x = ex0 + ENTRY_PAD;
@@ -969,30 +969,20 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
     let mut hits = Hits::default();
     let (w, h) = (g.w, g.h);
     let hair = p(1.0).max(1.0);
-    let pct = ui_scale(height.max(1));
     let ease = [0.45,0.72,0.90,1.][v.phase.min(3) as usize];
 
-    // The ground: dark, a little more violet to the right, a frame and the gradient on top.
+    // The ground: turquoise, a little lighter to the right, a frame and a bar on top.
     c.clear(theme::BG);
     c.shade((0.0, 0.0, p(w), p(h)), theme::BG, theme::ROW_HI, 1.0, 1.0);
-    c.stroke_border(border(pct), box_h, theme::BORDER);
     c.shade((0.0, 0.0, p(w), p(4.0)), theme::PINK, theme::CYAN, 1.0, 1.0);
 
-    // Draw the four tapered wings in menu units so the logo scales with the text.
-    for (side, ink) in [(-1.0, theme::PINK), (1.0, theme::CYAN)] {
-        for i in 0..22 {
-            let d = i as f32;
-            let x = 48.0 + side * (3.0 + d);
-            let half = (d / 22.0 * std::f32::consts::PI).sin() * 3.5;
-            for y in [40.0 - d * 0.46, 42.0 + d * 0.21] {
-                c.shade((p(x), p(y - half), p(x + 1.2), p(y + half + 0.5)), ink, ink, 1.0, 1.0);
-            }
-        }
-    }
-    for i in 0..6 {
-        let y = 36.0 + i as f32 * 4.8;
-        c.round_rect((p(46.5), p(y), p(50.5), p(y + 4.0)), p(1.5), theme::PINK, theme::CYAN, 1.0, None);
-    }
+    // (As round as `paint_scaled` cuts the corners.)
+    let round = (width / 100).min(box_h / 2) as f32;
+    c.round_rect((0.0, 0.0, width as f32, box_h as f32), round, theme::BORDER, theme::BORDER, 1.0, Some(p(2.5).max(2.0)));
+
+    // Visix's logo where Darner has its dragonfly.
+    let side = (p(54.0).round() as u32).max(8);
+    c.image(&crate::panels::logo::at(side), side, (p(21.0).round(), p(17.0).round(), side as f32), 0.0, false);
     c.text_mid(
         px(84.0),
         px(44.0),
@@ -1007,7 +997,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         // The column: the search under the title, across the column.
         (px(LIST_LEFT), px(w - LIST_LEFT), px(72.0), px(104.0))
     } else {
-        (title_end + px(24.0), title_end + px(24.0) + px(280.0), px(28.0), px(60.0))
+        (title_end + px(24.0), title_end + px(24.0) + px(225.0), px(28.0), px(60.0))
     };
     let searching = v.search.is_some();
     c.round_rect(
@@ -1038,7 +1028,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
     let caption = font(15.0, true);
     let label = cut(&mut c, &v.expert_label, caption, px(135.0));
     let tw = c.text_mid(px(switch - 10.0), px(44.0), &label, caption, theme::TEXT, true);
-    let track = if v.expert { theme::CYAN } else { theme::BORDER };
+    let track = if v.expert { theme::CYAN } else { theme::DIVIDER };
     if v.shortcut == Some(Hit::Expert) {
         // A pad's focus on the switch: a white ring round its track.
         c.round_rect((p(switch - 4.0), p(30.0), p(switch + 42.0), p(58.0)), p(14.0), theme::WHITE, theme::WHITE, 1.0, Some(p(2.0).max(1.0)));
@@ -1234,7 +1224,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
         let picked = v.picked == i;
         c.round_rect((p(x0), p(y0), p(x1), p(y1)), p(5.0), theme::GRAPH_BG, theme::GRAPH_BG, 1.0, None);
         if picked {
-            c.round_rect((p(x0), p(y0), p(x1), p(y1)), p(5.0), theme::PINK, theme::CYAN, 0.35, None);
+            c.round_rect((p(x0), p(y0), p(x1), p(y1)), p(5.0), theme::PINK, theme::CYAN, 0.12, None);
             c.shade((p(x0), p(y0 + 2.0), p(x0 + 4.0), p(y1 - 2.0)), theme::PINK, theme::PINK, 1.0, 1.0);
         }
         c.round_rect(
@@ -1380,8 +1370,8 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
                     p(g.list_right),
                     p(top + ROW_H - 1.0),
                 ),
-                (71, 37, 101),
-                (53, 27, 77),
+                (158, 244, 238),
+                (132, 236, 230),
                 0.95*ease,
                 0.95*ease,
             );
@@ -1439,8 +1429,8 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
                     c.round_rect(
                         (p(x1 - 21.0), p(t0 + 3.0), p(x1 - 3.0), p(t1 - 3.0)),
                         p(9.0),
-                        theme::TEXT,
-                        theme::TEXT,
+                        theme::BG,
+                        theme::BG,
                         1.0,
                         None,
                     );
@@ -1746,8 +1736,8 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
                         (left as f32, line as f32, right as f32, (line + lh) as f32),
                         theme::PINK,
                         theme::CYAN,
-                        0.45,
-                        0.06,
+                        0.18,
+                        0.04,
                     );
                 }
                 if *current {
