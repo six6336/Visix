@@ -1,12 +1,16 @@
-# Darner
+# Visix Hustler
 
-Darner makes a Windows program from an Xbox Series title, on your PC, from files you supply: the title's own x86-64 code and shaders become PC ones, and what the console's system did is done by Windows and Darner.
+The second program in the Visix package. It makes a Windows program from an Xbox Series title, on your PC, from files you supply: the title's own code runs on Windows with a Direct3D 12 renderer of its own, and none of the console's drawing commands are translated while you play. It is experimental.
 
-**This repository contains no game files, code or assets.** You need your own copy of the game. Darner is not affiliated with or endorsed by the game's developer or publisher.
+It is a modified version of **Darner** (its `main` at `b71ed859`, 26 December 2026), whose native renderer is built on **CoinTosser's Hustler**. Most of what is here is their work. What was changed or added, with the switch that turns each part off, is in [VISIXHUSTLER.md](VISIXHUSTLER.md).
 
-> **Branch `base-next`:** Darner on its new base. It is being set up and has no release yet. Releases and support for players stay on `main` until it switches. See [CARRY.md](CARRY.md) for the features still to bring over and [PARITY.md](PARITY.md) for the checks before the switch.
+**There are no game files or assets here.** You need your own legal copy of the game; `render.pack` is made from it on your own PC and must not be shared. Some programs in [shaders/replace](shaders/replace/README.md) were written by starting from the translation of one of the game's. Visix Hustler has no connection with the maker of the game, Microsoft, NVIDIA or AMD, and Darner and Hustler do not support it: please do not take its problems to them.
 
-- Help and bug reports: the Darner Fluxer server and the repository's issues (attach `darner zip-logs`).
+## Playing
+
+Use the Visix launcher: choose **Visix Hustler** at the top, press the button that prepares `render.pack` once, then play. The settings are in the game, with F1 or F10. The launcher, the package script and the players' guides are in Visix's own source.
+
+The rest of this page is Darner's, for those who build the program. Names such as `darner.exe` and `DARNER_*` are unchanged.
 
 ## Documentation
 
@@ -62,4 +66,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for PR rules.
 
 ## Licence and credits
 
-Darner is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)). Its sources and upstream projects are credited in [NOTICE.md](NOTICE.md), and everyone who has helped in [CREDITS.md](CREDITS.md).
+Visix Hustler, like Darner, is licensed under **GPL-3.0-or-later** (see [LICENSE](LICENSE)). Its sources and upstream projects are credited in [NOTICE.md](NOTICE.md), and everyone who has helped in [CREDITS.md](CREDITS.md).
