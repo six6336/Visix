@@ -4,8 +4,9 @@
 # The kind says what a preset does with the row:
 #   game    a setting of the game's own. Series S and Series X: its defaults, as the layer read them
 #           at a start in each mode; those presets leave it at default.
-#   own     a setting of the layer's. Series S and Series X: what the picture has on them, which is
-#           the layer's default; those presets leave it at default.
+#   own     a setting of the layer's. Series S and Series X: the layer's default, which is what the
+#           picture has on them but for sharpening, heat haze and the rain and weather fixes; those
+#           presets leave it at default.
 #   main    always written out, never left at default.
 #   size    set by a preset, but the player's own value does not make it another preset.
 #   menu    as size, in menu_style.ini; one with "-" stays as it is.
@@ -18,13 +19,13 @@ display_mode	menu	-	-	borderless
 background_fps	menu	-	-	60
 upscaler	own	-	-	=
 upscaler_mode	main	quality	quality	quality
-upscaler_sharpening	own	off	off	0.2
+upscaler_sharpening	own	0.2	0.2	0.2
 upscaler_stabilise	own	-	-	=
 frame_generation	main	off	off	off
 reflex	own	-	-	boost
 depth_of_field	own	on	on	on
 vignette	own	on	on	on
-heat_haze	own	on	on	off
+heat_haze	own	off	off	off
 screen_edges	own	on	on	still
 texture_filtering	own	off	off	16x
 texture_detail	own	full	full	full
@@ -32,8 +33,8 @@ full_reflections	own	off	off	off
 ray_reconstruction	own	off	off	on
 reflection_clarity	own	off	off	raw
 hair_tile_shadows	own	off	off	on
-rain_fix	own	off	off	on
-weather_fix	own	off	off	on
+rain_fix	own	on	on	on
+weather_fix	own	on	on	on
 exposure	label	0.0	0.0	-
 hud_placement	label	centered	centered	-
 hud_scale	label	100%	100%	-

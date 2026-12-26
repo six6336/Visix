@@ -10,9 +10,9 @@
 //! at runtime from the title's own loaded in-memory `SetEntry` / `CycleEntry` /
 //! `DayPattern` tables — no title data tables or asset strings are embedded.
 //!
-//! Opt-in: the fixes are installed only when `LARP_WEATHER_FIX=1` or the `weather_fix` option asks and this
-//! build has a weather hook table (`larp_game::hooks::Hooks::weather`). They
-//! are not installed, and no state of theirs is armed, otherwise.
+//! On by default (the `weather_fix` option; `LARP_WEATHER_FIX=0` leaves them out), on a build that
+//! has a weather hook table (`larp_game::hooks::Hooks::weather`). They are not installed, and no
+//! state of theirs is armed, otherwise.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -1089,10 +1089,10 @@ extern "system" fn hook_update_dynamic() {
 // Installation
 // ---------------------------------------------------------------------------
 
-/// Whether `LARP_WEATHER_FIX` asks for the fixes: opt-in, only when it is `1`.
+/// Whether `LARP_WEATHER_FIX`, where it is set, asks for the fixes: only when it is `1`.
 ///
 /// The fixes patch a module of the title in memory and arm a season sync and a
-/// watchdog of their own, so they stay off until the user asks for them.
+/// watchdog of their own, so any other value leaves them out.
 fn parse_enabled(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1")
 }
@@ -1163,7 +1163,7 @@ unsafe fn restore_code_bytes(target: usize, orig: &[u8]) {
 /// Call before the title runs. Whether the hooks are placed.
 pub fn install(blake3_hex: &str, base: usize) -> bool {
     if !env_enabled() {
-        tracing::debug!("weather: not installed (LARP_WEATHER_FIX=1 installs the fixes)");
+        tracing::debug!("weather: not installed (the Weather fix option or LARP_WEATHER_FIX has it off)");
         return false;
     }
     let Some(w) = larp_game::hooks::hooks(blake3_hex).and_then(|h| h.weather) else {
@@ -1293,10 +1293,9 @@ pub fn install(blake3_hex: &str, base: usize) -> bool {
 mod tests {
     use super::{AT, AtomicUsize, Ordering, install_all_atomic, parse_enabled};
 
-    /// The fixes are opt-in: unset, and everything but `1`, leaves the title
-    /// exactly as it is.
+    /// Of the variable only `1` asks for the fixes; without it the option has the word.
     #[test]
-    fn weather_fix_is_opt_in() {
+    fn the_weather_variable_takes_only_1() {
         assert!(!parse_enabled(None));
         assert!(!parse_enabled(Some("")));
         assert!(!parse_enabled(Some("0")));
