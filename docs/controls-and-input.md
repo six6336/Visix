@@ -183,3 +183,4 @@ Enhanced `larp.exe` loads `.dll` and `.asi` mods natively at startup — no `xin
 2. Drop your trainer `.dll` or `.asi` (e.g., `worldsmith.dll`) into `Larp\mods\`.
 3. **Z-ROX Controller Hold (`LARP_TRAINER=1`):** When `LARP_TRAINER=1` is set, `larp.exe` maps the shared Z-ROX memory page (`0x5A52_4F58_0000`) so navigating the Z-ROX menu on a gamepad pauses D-Pad / A / B / LB / RB inputs in-game automatically.
 4. Set `$env:LARP_NO_MODS = '1'` if you want to temporarily boot with all mods disabled.
+5. The Visix launcher does all of this from its **Mods** button: it opens the `mods` folder beside `Visix.exe` (read by Visix and Visix Hustler), turns a mod off by adding `.off` to its file name, and starts the game without mods when the box at the top is cleared.

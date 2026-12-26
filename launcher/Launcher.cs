@@ -889,6 +889,29 @@ namespace Visix
             return moved.Count > 0 ? backup : null;
         }
 
+        /// Before a start with mods, once a day: the saves of the program chosen, copied to save-backups. Null: nothing to copy, or done today.
+        public static string KeepBeforeMods()
+        {
+            string to = Path.Combine(Data, "save-backups", DateTime.Now.ToString("yyyyMMdd") + "-mods");
+            if (Ours() == null || Directory.Exists(to)) return null;
+            // Copied under a short name, for the 260 signs of a path, and then moved: a folder of that name is whole.
+            string temp = Path.Combine(Data, "~mods");
+            for (int i = 2; Directory.Exists(temp); i++) temp = Path.Combine(Data, "~mods" + i);
+            try
+            {
+                foreach (string part in new[] { "saves", "storage" })
+                    if (Directory.Exists(Path.Combine(Folder, part))) Copy(Path.Combine(Folder, part), Path.Combine(temp, part));
+                Directory.CreateDirectory(Path.GetDirectoryName(to));
+                Directory.Move(temp, to);
+            }
+            finally
+            {
+                // Only what this call made.
+                try { if (Directory.Exists(temp)) Directory.Delete(temp, true); } catch (Exception) { }
+            }
+            return to;
+        }
+
         static void Copy(string from, string to)
         {
             Directory.CreateDirectory(to);
@@ -1260,6 +1283,71 @@ namespace Visix
     }
 
     /// Starting the layer.
+    /// Mods the player has put in themselves: both programs load every .dll and .asi of these folders before the
+    /// game starts. One that is off has ".off" after its name, which neither of them reads.
+    static class Mods
+    {
+        const string Off = ".off";
+
+        public class Item
+        {
+            public string Path;
+            public bool On { get { return !Path.EndsWith(Off, StringComparison.OrdinalIgnoreCase); } }
+            public string Name { get { string n = System.IO.Path.GetFileName(Path); return On ? n : n.Substring(0, n.Length - Off.Length); } }
+        }
+
+        /// The one the window opens: of both programs.
+        public static string Folder { get { return Path.Combine(Paths.Root, "mods"); } }
+
+        /// Every folder the program chosen reads (the layer's `mods.rs`, Visix Hustler's `dirs_of`).
+        public static string[] Folders()
+        {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Native.Chosen
+                ? new[] { Folder, Path.Combine(Native.Root, "mods"), Path.Combine(local, "darner", "mods"), Path.Combine(Native.Root, "native", "mods") }
+                : new[] { Folder, Path.Combine(Paths.Bin, "mods"), Path.Combine(local, "larp", "mods") };
+        }
+
+        static bool IsMod(string name)
+        {
+            if (name.EndsWith(Off, StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - Off.Length);
+            return name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".asi", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static List<Item> All() { return In(Folders()); }
+
+        public static List<Item> In(string[] folders)
+        {
+            var all = new List<Item>();
+            foreach (string d in folders)
+            {
+                string[] files;
+                try { files = Directory.GetFiles(d); } catch (Exception) { continue; }
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                foreach (string f in files) if (IsMod(Path.GetFileName(f))) all.Add(new Item { Path = f });
+            }
+            return all;
+        }
+
+        public static void Set(Item i, bool on)
+        {
+            if (i.On == on) return;
+            string to = on ? i.Path.Substring(0, i.Path.Length - Off.Length) : i.Path + Off;
+            File.Move(i.Path, to);
+            i.Path = to;
+        }
+
+        /// Whether the game starts with them at all.
+        public static bool Wanted
+        {
+            get { return Ini.Get(Paths.LauncherIni, "mods") != "off"; }
+            set { Ini.Set(Paths.LauncherIni, "visix", "mods", value ? "on" : "off"); }
+        }
+
+        /// How many the next start loads.
+        public static int Count() { return Wanted ? All().FindAll(delegate(Item i) { return i.On; }).Count : 0; }
+    }
+
     static class Engine
     {
         public static readonly string[] ControlKeys = { "auto", "mnk", "xbox", "ps" };
@@ -1292,6 +1380,7 @@ namespace Visix
             if ((rtx == 40 || External(rtx)) && !e.ContainsKey("LARP_MFG_UNLOCKER")) e["LARP_MFG_UNLOCKER"] = "1";
             // XeMFG on any card, and then alone: a DLL named so is the only one the layer loads.
             if (Xemfg.Installed && !e.ContainsKey("LARP_MFG_UNLOCKER_DLL")) e["LARP_MFG_UNLOCKER_DLL"] = Xemfg.Dll;
+            if (!Mods.Wanted) e["LARP_NO_MODS"] = "1";
             e["LARP_GAME_DIR"] = gameDir;
             e["LARP_CACHE_DIR"] = Paths.Cache;
             e["LARP_DATA_DIR"] = Paths.Data;
@@ -1425,6 +1514,7 @@ namespace Visix
             p.EnvironmentVariables["DARNER_CACHE_DIR"] = Cache;
             p.EnvironmentVariables["DARNER_GAME_DIR"] = gameDir;
             p.EnvironmentVariables["DARNER_UPDATE_CHECK"] = "0";
+            if (!Mods.Wanted) p.EnvironmentVariables["DARNER_NO_MODS"] = "1";
             // The weather fix has no row in its menu. With every weather in turn asked for it would be in the way.
             if (!p.EnvironmentVariables.ContainsKey("DARNER_WEATHER_FIX") && Ini.Get(SettingsIni, "weather") != "varied")
                 p.EnvironmentVariables["DARNER_WEATHER_FIX"] = "1";
@@ -1599,7 +1689,7 @@ namespace Visix
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
             quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox(), preset = new ComboBox();
         readonly Dictionary<string, Option> options = OptionTab.ByKey();
-        readonly Button play = new Button(), first = new Button(), second = new Button(), unlocker = new Button(), xemfg = new Button(), details = new Button();
+        readonly Button play = new Button(), first = new Button(), second = new Button(), unlocker = new Button(), xemfg = new Button(), details = new Button(), mods = new Button();
         readonly Label framesName, title, note, hustler;
         Label presetName;
         readonly Label status = new Label();
@@ -1688,7 +1778,11 @@ namespace Visix
             Controls.Add(xemfg);
 
             Theme.Flat(play, true); play.Font = Theme.Play; play.Text = Say.S("play");
-            play.SetBounds(S(20), S(494), S(640), S(50));
+            play.SetBounds(S(20), S(494), S(496), S(50));
+            Theme.Flat(mods, false);
+            mods.SetBounds(S(524), S(494), S(136), S(50));
+            mods.Click += delegate { ModsButton(); };
+            Controls.Add(mods);
             play.Click += delegate { if (Native.Chosen) NativeButton(); else Play(); };
             play.Paint += delegate(object o, PaintEventArgs e) {
                 if (play.Enabled) return;
@@ -1736,6 +1830,7 @@ namespace Visix
                 wasOpen = open;
             };
             timer.Start();
+            Activated += delegate { ShowMods(); };
             Disposed += delegate { timer.Dispose(); };
             FormClosing += delegate(object o, FormClosingEventArgs e) {
                 if (!busy) return;
@@ -1768,6 +1863,20 @@ namespace Visix
             foreach (Control c in new Control[] { preset, presetName, note, details, xemfg, system.Action }) c.Visible = !own;
             unlocker.Visible = !own && (pc.RtxSeries == 20 || pc.RtxSeries == 30);
             hustler.Visible = own;
+            ShowMods();
+        }
+
+        void ShowMods()
+        {
+            int n = Mods.Count();
+            mods.Text = n > 0 ? Say.S("mods.count", n) : Say.S("mods");
+        }
+
+        void ModsButton()
+        {
+            if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
+            using (var f = new ModsForm(s)) f.ShowDialog(this);
+            ShowMods();
         }
 
         static bool GameOpen() { return Engine.Running() || Native.Installed && Native.Running(); }
@@ -2142,7 +2251,7 @@ namespace Visix
         void SetPlay()
         {
             bool own = Native.Chosen, open = GameOpen();
-            unlocker.Enabled = xemfg.Enabled = details.Enabled = language.Enabled = save.Second.Enabled = !busy && !running && !open;
+            unlocker.Enabled = xemfg.Enabled = details.Enabled = mods.Enabled = language.Enabled = save.Second.Enabled = !busy && !running && !open;
             first.Enabled = second.Enabled = !busy && !running && !open;
             foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.Enabled = !running && !open && making == null;
             play.Enabled = making != null || !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
@@ -2155,7 +2264,7 @@ namespace Visix
             if (making != null) { StopMaking(); return; }
             if (busy || running || GameOpen()) { SetPlay(); return; }
             if (!Machine.VcRuntime()) { AskRuntime(); return; }
-            try { SaveChoices(); }
+            try { SaveChoices(); if (Native.Ready && Mods.Count() > 0) Saves.KeepBeforeMods(); }
             catch (Exception e)
             {
                 MessageBox.Show(this, Say.S("write.failed") + "\n\n" + e.Message, Native.Name, MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -2336,6 +2445,7 @@ namespace Visix
             {
                 foreach (string d in new[] { Paths.Cache, Paths.Data, Paths.Logs }) Directory.CreateDirectory(d);
                 SaveChoices();
+                if (Mods.Count() > 0) Saves.KeepBeforeMods();
             }
             catch (Exception e)
             {
@@ -2423,6 +2533,87 @@ namespace Visix
     }
 
     /// The options of the F10 menu, before the game starts.
+    /// The player's mods, each on or off, and whether the game starts with them.
+    class ModsForm : Form
+    {
+        readonly float s;
+        readonly Panel rows = new Panel();
+        readonly CheckBox wanted = new CheckBox();
+        readonly ToolTip tips = new ToolTip();
+        string shown;
+
+        int S(float v) { return (int)(v * s); }
+
+        public ModsForm(float s)
+        {
+            this.s = s;
+            Text = "Visix - " + Say.S("mods");
+            Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Normal;
+            ClientSize = new Size(S(620), S(468));
+            wanted.Text = Say.S("mods.start"); wanted.Font = Theme.Bold; wanted.Checked = Mods.Wanted;
+            wanted.SetBounds(S(20), S(12), S(580), S(28));
+            wanted.CheckedChanged += delegate { Try(delegate { Mods.Wanted = wanted.Checked; }); };
+            Controls.Add(wanted);
+            rows.SetBounds(S(16), S(46), S(588), S(196));
+            rows.BackColor = Theme.Card; rows.AutoScroll = true;
+            Controls.Add(rows);
+            var note = new Label { Text = Say.S("mods.note"), ForeColor = Theme.Dim };
+            note.SetBounds(S(16), S(250), S(588), S(166));
+            Controls.Add(note);
+            var open = new Button { Text = Say.S("link.folder") }; Theme.Flat(open, false);
+            open.SetBounds(S(16), S(424), S(180), S(32));
+            open.Click += delegate { Try(delegate { Directory.CreateDirectory(Mods.Folder); Process.Start("explorer.exe", "\"" + Mods.Folder + "\""); }); };
+            Controls.Add(open);
+            var close = new Button { Text = Say.S("mods.close"), DialogResult = DialogResult.OK }; Theme.Flat(close, true);
+            close.SetBounds(S(464), S(424), S(140), S(32));
+            Controls.Add(close);
+            AcceptButton = CancelButton = close;
+            Fill();
+            // Files put in with the folder open beside this window.
+            Activated += delegate { Fill(); };
+        }
+
+        void Try(Action a)
+        {
+            try { a(); }
+            catch (Exception e) { MessageBox.Show(this, e.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning); shown = null; Fill(); }
+        }
+
+        void Fill()
+        {
+            List<Mods.Item> all = Mods.All();
+            string now = string.Join("|", all.ConvertAll(delegate(Mods.Item i) { return i.Path; }).ToArray()) + "|";
+            if (now == shown) return;
+            shown = now;
+            rows.SuspendLayout();
+            while (rows.Controls.Count > 0) rows.Controls[0].Dispose();
+            int y = 8;
+            if (all.Count == 0)
+            {
+                var none = new Label { Text = Say.S("mods.none", Mods.Folder), ForeColor = Theme.Dim };
+                none.SetBounds(S(12), S(10), S(556), S(80));
+                rows.Controls.Add(none);
+            }
+            foreach (Mods.Item mod in all)
+            {
+                Mods.Item m = mod;
+                // Of a folder other than the one that "Open folder" opens: which.
+                bool ours = string.Equals(Path.GetDirectoryName(m.Path), Mods.Folder, StringComparison.OrdinalIgnoreCase);
+                var c = new CheckBox { Text = (m.Name + (ours ? "" : "   (" + Path.GetDirectoryName(m.Path) + ")")).Replace("&", "&&"), Checked = m.On, AutoEllipsis = true };
+                c.SetBounds(S(12), S(y), S(552), S(26));
+                tips.SetToolTip(c, m.Path);
+                c.CheckedChanged += delegate { Try(delegate { Mods.Set(m, c.Checked); }); };
+                rows.Controls.Add(c);
+                y += 28;
+            }
+            rows.ResumeLayout();
+        }
+    }
+
     class DetailForm : Form
     {
         readonly Machine pc;

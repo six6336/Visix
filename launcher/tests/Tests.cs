@@ -274,6 +274,39 @@ namespace Visix
         }
 
         /// The second program: its folder, variables, lines and saves. `echo` stands in for darner.exe.
+        static void TestMods(string game)
+        {
+            Func<string> list = delegate {
+                return string.Join(",", Mods.In(new[] { Mods.Folder, Path.Combine(Paths.Bin, "mods") }).ConvertAll(delegate(Mods.Item i) { return i.Name + (i.On ? "+" : "-"); }).ToArray());
+            };
+            Is(list(), "", "mods: none, and no folder made");
+            Is(Directory.Exists(Mods.Folder), false, "mods: looking makes no folder");
+            Directory.CreateDirectory(Mods.Folder); Directory.CreateDirectory(Path.Combine(Paths.Bin, "mods"));
+            foreach (string f in new[] { "a.dll", "B.ASI", "c.dll.off", "readme.txt", "d.ini.off" }) File.WriteAllText(Path.Combine(Mods.Folder, f), f);
+            File.WriteAllText(Path.Combine(Paths.Bin, "mods", "e.asi"), "");
+            Is(list(), "a.dll+,B.ASI+,c.dll-,e.asi+", "mods: the libraries of each folder, and no other file");
+            List<Mods.Item> all = Mods.In(new[] { Mods.Folder });
+            Mods.Set(all[0], false); Mods.Set(all[2], true); Mods.Set(all[1], true);
+            Is(list(), "a.dll-,B.ASI+,c.dll+,e.asi+", "mods: one off, one on");
+            Is(all[0].Name + File.ReadAllText(Path.Combine(Mods.Folder, "a.dll.off")) + File.ReadAllText(Path.Combine(Mods.Folder, "c.dll")), "a.dlla.dllc.dll.off", "mods: the files themselves stay");
+            File.WriteAllText(Path.Combine(Mods.Folder, "a.dll"), "new");
+            bool refused = false;
+            try { Mods.Set(all[0], true); } catch (IOException) { refused = true; }
+            Is(refused && File.ReadAllText(Path.Combine(Mods.Folder, "a.dll")) == "new", true, "mods: a newer file of the name is not written over");
+            Is(Mods.Wanted && !Engine.Env(game, "auto", 50).ContainsKey("LARP_NO_MODS") && Mods.Count() >= 4, true, "mods: loaded unless the player says no");
+            Mods.Wanted = false;
+            var p = new ProcessStartInfo("x"); Native.Env(p, game);
+            Is(Engine.Env(game, "auto", 50)["LARP_NO_MODS"] + p.EnvironmentVariables["DARNER_NO_MODS"] + Mods.Count(), "110", "mods: a start without them, in both programs");
+            Mods.Wanted = true;
+            p = new ProcessStartInfo("x"); Native.Env(p, game);
+            Is(p.EnvironmentVariables.ContainsKey("DARNER_NO_MODS"), false, "mods: and with them again");
+            string kept = Saves.KeepBeforeMods();
+            Is(kept != null && Mark(kept) == Mark(Saves.Folder) && Mark(kept) != "-,-", true, "mods: the saves are copied first");
+            Is(Saves.KeepBeforeMods(), null, "mods: once a day");
+            Is(Directory.GetDirectories(Paths.Data, "~mods*").Length, 0, "mods: nothing half made is left");
+            Directory.Delete(Mods.Folder, true); Directory.Delete(Path.Combine(Paths.Bin, "mods"), true);
+        }
+
         static void TestNative(string game, string echo)
         {
             Is(Native.Installed || Native.Ready || Native.Running(), false, "native: none in a package without it");
@@ -421,6 +454,7 @@ namespace Visix
             TestDefaults(by);
             TestMenu();
             TestSaves(dir);
+            TestMods(game);
             TestNative(game, a[1]);
             string dll = Path.Combine(Engine.MfgFolder, "MFGUnlocker.dll");
             File.WriteAllText(dll, "");
