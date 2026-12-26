@@ -1,11 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Setup Help & Community Chat (Fluxer)
-    url: https://fluxer.gg/AIsq2bg7
-    about: Ask general installation, controls, or tuning questions on Fluxer before opening an issue.
-  - name: Troubleshooting & Crash Guide
-    url: https://github.com/gamingwithhomie/larp/blob/main/docs/troubleshooting-and-crashes.md
-    about: Check known errors (0x887A0005/0006, exit codes, black world, audio, cache) first.
-  - name: Frequently Asked Questions
-    url: https://github.com/gamingwithhomie/larp/blob/main/docs/faq.md
-    about: Read the FAQ for common questions on saves, performance, upscalers, and updates.
+  - name: Player's guide (English)
+    url: https://github.com/six6336/Visix/blob/visix-vram/launcher/package/README.txt
+    about: Installing, keys, recommended settings, updating and removing. Please look here first.
+  - name: Oyuncu rehberi (Türkçe)
+    url: https://github.com/six6336/Visix/blob/visix-vram/launcher/package/OKU-BENI.txt
+    about: Kurulum, tuşlar, önerilen ayarlar, güncelleme ve kaldırma. Lütfen önce buraya bakın.

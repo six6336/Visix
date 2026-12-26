@@ -15,7 +15,7 @@ Read [README.md](README.md) first, then [launcher/README.md](launcher/README.md)
 
 - Issues and pull requests about this code belong in **this repository only**. Never report a problem of Visix or Visix
   Hustler to larp, LarpCeption, Darner, CoinTosser's Hustler or any other project it is based on: they do not support it.
-- `CONTRIBUTING.md`, `docs/`, `hustler/AGENTS.md`, `hustler/CONTRIBUTING.md` and `hustler/docs/` came from those projects.
+- `docs/`, `hustler/AGENTS.md`, `hustler/CONTRIBUTING.md` and `hustler/docs/` came from those projects.
   Their technical notes mostly hold here; their addresses, issue numbers, milestones, branches and support channels do not.
 - Post, push, tag or publish only when the person you work for asked for it. Search the existing issues before a new one.
 
