@@ -65,11 +65,16 @@ static RAW_THERE: AtomicBool = AtomicBool::new(false);
 
 /// The player wants raw reflections, or not.
 pub(crate) fn ask_raw(on: bool) {
-    RAW.store(on, Relaxed);
+    if RAW.swap(on, Relaxed) != on {
+        tracing::info!("Ray Reconstruction: raw reflections are {}", if on { "wanted" } else { "off" });
+    }
 }
 
 pub(super) fn raw_is_there(there: bool) {
     RAW_THERE.store(there, Relaxed);
+    if RAW.load(Relaxed) {
+        tracing::info!("Ray Reconstruction: the raw forms of the programs behind the reflections are {}", if there { "there" } else { "not there: only the picture is cleaned" });
+    }
 }
 
 /// Whether the dispatches behind the reflections take their raw forms: the player wants them, and nothing of the engine's smooths what they make.
@@ -565,7 +570,7 @@ fn without(why: &str) {
     static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let mut said = held(&SAID);
     if said.len() < 20 && !said.iter().any(|s| s == why) {
-        tracing::warn!("Ray Reconstruction: a picture without it, made by DLSS alone: {why}");
+        tracing::warn!("Ray Reconstruction: a picture without it: {why}");
         said.push(why.to_owned());
     }
 }

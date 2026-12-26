@@ -37,8 +37,26 @@ pub(super) fn imports() -> Vec<Ours> {
     ]
 }
 
-/// Where the engine writes to address nought on purpose, to end itself: when it has made no progress for half a minute ([`super::window`]).
-const STOOD_STILL: [usize; 2] = [0x221_5C35, 0x221_5DA9];
+/// Where the engine writes to address nought on purpose, to end itself: when it has made no progress for half a minute ([`super::window`]). The first
+/// is a routine that the thread with the clock calls before it would do so itself, at the other two. (It has always been the first.)
+const STOOD_STILL: [usize; 3] = [0x23C_F683, 0x221_5C35, 0x221_5DA9];
+
+/// Where the engine stops the game itself (int3), and why, as far as that is known. The launcher says the same if it was at the start.
+const KNOWN_ENDS: [(usize, &str); 4] = [
+    (0x247_3E88, "the picture needs more room at one time than there is; a lower DLSS mode or lower quality options need less"),
+    (0x3_1F50, "a frame's memory was full"),
+    (0x1CE_6E13, "a file of the game is damaged, or not the original one"),
+    (0x4DA_6315, "what a file of the game holds could not be unpacked; it may be damaged"),
+];
+
+/// What the log says of an end at `at`: why, if that is known, and where. (What was in the registers is in `crashes.log`.)
+fn ends_here(at: usize, base: usize) -> String {
+    let place = at.wrapping_sub(base);
+    match KNOWN_ENDS.iter().find(|stop| stop.0 == place) {
+        Some((_, why)) => format!("the game ends here: {why} (it stops itself at +{place:x})"),
+        None => format!("the game ends here: a crash at {}", darner_loader::locate(at)),
+    }
+}
 
 /// Ours has its say when the game ends without being asked.
 pub(super) fn install() {
@@ -51,10 +69,18 @@ pub(super) fn install() {
 fn crashed(at: usize) {
     // (The thread that ends the game only looks at the clock. What the others wait for is what one wants to know.)
     if STOOD_STILL.contains(&at.wrapping_sub(super::base())) {
-        tracing::error!("the game has stood still for half a minute and ends itself; this is where its threads are:");
-        darner_loader::dump_stacks();
+        within(Duration::from_secs(4), stood_still);
+    } else {
+        within(Duration::from_secs(4), move || tracing::error!("{}", ends_here(at, super::base())));
     }
+    within(Duration::from_secs(4), darner_core::logging::written);
     within(Duration::from_secs(4), last_things);
+}
+
+/// Who waits for whom, and whether it is the card.
+fn stood_still() {
+    tracing::error!("the game has stood still for half a minute and ends itself; {}; this is where its threads are:", crate::render::how_far());
+    darner_loader::dump_stacks();
 }
 
 /// Has a thread of its own do it, and waits so long for that at the most: whoever crashed may hold what it needs. Whether it was done.
@@ -188,7 +214,7 @@ extern "system" fn given_up() -> ! {
 pub(crate) fn lost(what: &str) -> ! {
     const REMOVED: u32 = 0x887A_0005;
     tracing::error!("{}: {what}", crate::session::LOST);
-    darner_loader::log_crash(&format!("larp: host GPU failure: {what}"));
+    darner_loader::log_crash(&format!("darner: host GPU failure: {what}"));
     last_things();
     gone(REMOVED)
 }
@@ -224,6 +250,18 @@ fn next_log(log: &std::path::Path) -> Option<std::path::PathBuf> {
     let stem = log.file_stem()?.to_str()?;
     let first = stem.rsplit_once("-again").filter(|(_, n)| n.parse::<u32>().is_ok()).map_or(stem, |(first, _)| first);
     (2..1000).map(|n| log.with_file_name(format!("{first}-again{n}.log"))).find(|next| !next.exists())
+}
+
+/// A name no log has yet, for a process that works for this one beside it: `x-pipelines.log`, `x-pipelines2.log`. (Every process begins its log anew:
+/// with this one's name it would take away what this one has said by then.)
+pub(crate) fn log_beside(what: &str) -> Option<std::path::PathBuf> {
+    free_name(std::path::Path::new(&std::env::var_os("DARNER_LOG_FILE")?), what)
+}
+
+fn free_name(log: &std::path::Path, what: &str) -> Option<std::path::PathBuf> {
+    let stem = log.file_stem()?.to_str()?;
+    let name = |n: u32| if n == 1 { format!("{stem}-{what}.log") } else { format!("{stem}-{what}{n}.log") };
+    (1..100).map(|n| log.with_file_name(name(n))).find(|free| !free.exists())
 }
 
 /// `new` begins once this process is gone: the two must not have the same files.
@@ -308,6 +346,48 @@ mod tests {
         assert!(began.elapsed() < Duration::from_secs(5) && !*mine);
         drop(mine);
         assert!(within(Duration::from_secs(20), || ()));
+    }
+
+    /// A crash has the address of the code that wrote, not of who called that.
+    #[test]
+    #[ignore = "needs the game's program (HUSTLER_TEST_PROGRAM)"]
+    fn the_game_ends_itself_where_it_is_looked_for() {
+        const WRITES_TO_NOUGHT: [u8; 7] = [0xC7, 0x04, 0x25, 0, 0, 0, 0];
+        let file = std::fs::read(std::env::var("HUSTLER_TEST_PROGRAM").unwrap()).unwrap();
+        let info = darner_pe::ImageInfo::parse(&file).unwrap();
+        for place in STOOD_STILL {
+            let at = info.rva_to_file_offset(place as u32).unwrap() as usize;
+            assert_eq!(file[at..at + 7], WRITES_TO_NOUGHT, "+{place:#x}");
+        }
+        for (place, why) in KNOWN_ENDS {
+            assert_eq!(file[info.rva_to_file_offset(place as u32).unwrap() as usize], 0xCC, "+{place:#x}: {why}");
+        }
+    }
+
+    #[test]
+    fn an_end_says_where_and_why() {
+        assert!(ends_here(0x1_4247_3E88, 0x1_4000_0000).ends_with("lower quality options need less (it stops itself at +2473e88)"));
+        // Elsewhere, the library and the place in it.
+        let ours = ends_here as *const () as usize;
+        let said = ends_here(ours, 0x1_4000_0000);
+        assert!(said.starts_with("the game ends here: a crash at ") && said.contains("+0x"), "{said}");
+    }
+
+    #[test]
+    fn a_process_beside_this_one_has_a_log_of_its_own() {
+        let folder = std::env::temp_dir().join(format!("darner-log-beside-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = folder.join("play-native.log");
+        let names: Vec<_> = (0..3)
+            .map(|_| {
+                let free = free_name(&log, "pipelines").unwrap();
+                std::fs::write(&free, "said").unwrap();
+                free.file_name().unwrap().to_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(names, ["play-native-pipelines.log", "play-native-pipelines2.log", "play-native-pipelines3.log"]);
+        assert_eq!(free_name(std::path::Path::new(""), "pipelines"), None);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

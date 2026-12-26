@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::System::Threading::{WaitOnAddress, WakeByAddressAll};
 
+use super::meanwhile::Meanwhile;
 use super::slow::Slow;
 
 /// Films, menus and the pictures while the game loads have a few hundred draws; the world has thousands.
@@ -19,7 +20,7 @@ static MOST: AtomicU32 = AtomicU32::new(0);
 static BEGUN: AtomicU64 = AtomicU64::new(0);
 static IN_THE_WORLD: AtomicBool = AtomicBool::new(false);
 
-/// At most so many frames a second from here on; none: as many as the engine likes.
+/// At most so many frames a second from here on, as the engine's settings have it; none: as many as the engine likes.
 pub fn limit(most: Option<u32>) {
     MOST.store(most.unwrap_or(0), Relaxed);
 }
@@ -28,7 +29,61 @@ pub(crate) fn most() -> Option<u32> {
     if super::idle::rests() {
         return Some(super::idle::RATE);
     }
-    Some(MOST.load(Relaxed)).filter(|&n| n > 0)
+    let asked = Some(MOST.load(Relaxed)).filter(|&n| n > 0);
+    match for_screen() {
+        Some(few) => Some(asked.map_or(few, |n| n.min(few))),
+        None => asked,
+    }
+}
+
+/// How many pictures the window's screen shows a second; nought: not known.
+static SCREEN: AtomicU32 = AtomicU32::new(0);
+static UNDER_SCREEN: AtomicBool = AtomicBool::new(false);
+
+/// The window is on a screen that shows so many a second. (Windows says 0 or 1 where it does not know.)
+pub(crate) fn screen_shows(hertz: u32) {
+    SCREEN.store(if hertz > 1 { hertz } else { 0 }, Relaxed);
+}
+
+/// Fewer frames where the finished ones, generated ones too, would be more than the screen shows (`stay_under_screen`).
+pub(crate) fn keep_under_screen(on: bool) {
+    UNDER_SCREEN.store(on, Relaxed);
+}
+
+/// The most of the engine's frames a second that a screen of `hertz` shows with `made` more to each: with a little to spare, for one that follows
+/// the frames tears at its own rate (116 for 120 and 138 for 144, as `frame_rate` has them). Fewer than 30 nobody wants to play with.
+fn under(hertz: u32, made: u32) -> u32 {
+    const LEAST: u32 = 30;
+    ((hertz - hertz.saturating_mul(hertz).div_ceil(3600).min(hertz)) / (made + 1)).max(LEAST)
+}
+
+/// That for this screen now, if the player wants it.
+fn for_screen() -> Option<u32> {
+    let hertz = Some(SCREEN.load(Relaxed)).filter(|&hertz| hertz > 0 && UNDER_SCREEN.load(Relaxed))?;
+    Some(under(hertz, super::generate::to_a_frame()))
+}
+
+/// The screen's rate is what holds the frames back, and not the limit the player set.
+pub(crate) fn screen_holds() -> bool {
+    !super::idle::rests() && for_screen().is_some_and(|few| match MOST.load(Relaxed) {
+        0 => true,
+        asked => few < asked,
+    })
+}
+
+/// For the menu's row.
+pub(crate) fn screen_status() -> String {
+    let (hertz, made) = (SCREEN.load(Relaxed), super::generate::to_a_frame());
+    if hertz == 0 {
+        return "Windows does not say how many pictures this screen shows a second, so nothing is held back".into();
+    }
+    let few = under(hertz, made);
+    let all = few * (made + 1);
+    let too_many = if all > hertz { ": still more than it shows, so choose a lower frame generation" } else { "" };
+    match made {
+        0 => format!("This screen shows {hertz} a second: at most {few} frames"),
+        _ => format!("This screen shows {hertz} a second: at most {few} real frames, {all} with frame generation{too_many}"),
+    }
 }
 
 /// All draws since the start, up to the frame that ended last.
@@ -127,22 +182,35 @@ pub(super) fn usual() -> Duration {
 pub(super) fn shown() {
     static RATE: Mutex<Option<Rate>> = Mutex::new(None);
     let (now, drawn) = (Instant::now(), DRAWN.load(Relaxed));
+    #[cfg(feature = "bench-remote")]
+    let gone;
     let (past, slow, felt) = {
         let mut rate = RATE.lock().unwrap_or_else(PoisonError::into_inner);
         let rate = rate.get_or_insert_with(|| Rate::from(now, Duration::ZERO, drawn));
         let (took, usual) = (now.saturating_duration_since(rate.last), SHOWN.usual());
         SHOWN.one(took);
+        #[cfg(feature = "bench-remote")]
+        {
+            gone = took;
+        }
         if world_drawn() {
             crate::engine::jobs::frame(took);
         }
-        let felt = rate.slow.frame(so_far(), took, usual).filter(|_| world_drawn());
+        let since = rate.meanwhile.frame();
+        // (What the engine's thread made is shown one or two frames later.)
+        let felt = rate.slow.frame(so_far(), took, usual).filter(|_| world_drawn()).map(|line| {
+            let parts = [super::tick::longest(took + 2 * usual), since.map(|s| s.to_string())];
+            (line, parts.into_iter().flatten().map(|p| format!("; {p}")).collect::<String>())
+        });
         let past = rate.one(now, drawn);
         let slow = if past.is_some() { rate.slow.told() } else { Vec::new() };
         (past, slow, felt)
     };
-    if let Some(line) = felt {
+    #[cfg(feature = "bench-remote")]
+    crate::bench_remote::shown(so_far(), gone, drawn, super::card::memory);
+    if let Some((line, pc)) = felt {
         let memory = super::card::memory().map_or(String::new(), |memory| format!("; {}", super::card::memory_line(memory)));
-        tracing::info!("{line}{memory}; the driver's own threads worked {:.1} ms a second lately", super::driver::lately());
+        tracing::info!("{line}{memory}; the driver's own threads worked {:.1} ms a second lately{pc}", super::driver::lately());
     }
     if let Some(past) = past {
         let memory = super::card::memory();
@@ -222,6 +290,7 @@ struct Rate {
     usual: Duration,
     long: u32,
     slow: Slow,
+    meanwhile: Meanwhile,
 }
 
 /// Some seconds of frames.
@@ -243,7 +312,7 @@ impl std::fmt::Display for Past {
 
 impl Rate {
     fn from(now: Instant, usual: Duration, drawn: u64) -> Rate {
-        Rate { since: now, last: now, drawn, frames: 0, longest: Duration::ZERO, usual, long: 0, slow: Slow::default() }
+        Rate { since: now, last: now, drawn, frames: 0, longest: Duration::ZERO, usual, long: 0, slow: Slow::default(), meanwhile: Meanwhile::default() }
     }
 
     /// Another frame, with so many draws since the start; what the last seconds were like, if it is time to say so.
@@ -259,7 +328,8 @@ impl Rate {
             return None;
         }
         let past = Past { frames: self.frames, gone, longest: self.longest, long: self.long, draws: drawn.saturating_sub(self.drawn) };
-        *self = Rate { slow: std::mem::take(&mut self.slow), ..Rate::from(now, gone / past.frames, drawn) };
+        let (slow, meanwhile) = (std::mem::take(&mut self.slow), std::mem::take(&mut self.meanwhile));
+        *self = Rate { slow, meanwhile, ..Rate::from(now, gone / past.frames, drawn) };
         Some(past)
     }
 }
@@ -364,5 +434,26 @@ mod tests {
         assert_eq!(most(), Some(75));
         limit(None);
         assert_eq!(most(), None);
+        // A screen that shows fewer than that (no pictures are generated in tests).
+        screen_shows(60);
+        assert_eq!(most(), None);
+        keep_under_screen(true);
+        assert_eq!((most(), screen_holds()), (Some(59), true));
+        limit(Some(40));
+        assert_eq!((most(), screen_holds()), (Some(40), false));
+        assert_eq!(screen_status(), "This screen shows 60 a second: at most 59 frames");
+        // One nothing is known of.
+        screen_shows(1);
+        assert_eq!((most(), screen_holds()), (Some(40), false));
+        keep_under_screen(false);
+        limit(None);
+    }
+
+    #[test]
+    fn the_finished_frames_stay_under_the_screens_rate() {
+        assert_eq!([60, 120, 144, 165, 240].map(|hertz| under(hertz, 0)), [59, 116, 138, 157, 224]);
+        assert_eq!([(144, 1), (144, 3), (240, 3), (165, 2)].map(|(hertz, made)| under(hertz, made)), [69, 34, 56, 52]);
+        // Four to each of 30 are more than a screen of 60 shows: the game still gets its 30.
+        assert_eq!((under(60, 3), under(24, 0), under(5000, 0)), (30, 30, 30));
     }
 }

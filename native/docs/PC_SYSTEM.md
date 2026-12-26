@@ -45,11 +45,14 @@ Before it, `darner.exe` writes the monitor's size into the settings of a player 
 1. A game that begins anew waits for the one before it to be gone.
 2. The program says which original it was made from. Another build ends here.
 3. Folders: the game's, the player's (`<data>/7952987A/`: `saves`, `storage`, `temp`, `settings.ini`, `crashes.log`), and what can be made again
-   (`<cache>/`: `pipelines`, `dstorage`, `images`). What can be made again leaves the last 4 GiB of its disk alone: they are the saves'.
+   (`<cache>/`: `pipelines`, `dstorage`, `images`). In `crashes.log` a crash is written down in two steps: what and where it is first, then the
+   stack and what the registers point at, so a second fault meanwhile loses only the rest. A process has one filter for crashes nobody handled, and
+   a library that sets its own takes our place: it is taken back whenever the status lines are written, and the log names the library. The program's own log has one line of it, `the game ends here: …`, with the reason where the engine stops itself for one that is
+   known (`system/ending.rs`); after an end at the start, `darner.exe` says the same. What can be made again leaves the last 4 GiB of its disk alone: they are the saves'.
    (The process that only compiles pipelines goes no further than this: PC_RENDER.md, "Pipelines before play".)
 4. Nobody else plays with the same saves (`system/alone.rs`): two would write over each other's. A file in the player's folder is held open that nobody can
    open meanwhile. If another game has it, that one's window comes to the front and this one ends; if it is just about to end, it is waited for.
-5. Mods (`src/mods.rs`): others change the program as it is, before us. The `mods` folders are those `darner.exe` reads (above it, beside it, in `%LOCALAPPDATA%`), then the one beside this program; a `winmm.dll` proxy beside `darner.exe` comes first. `DARNER_NO_MODS=1`: no folder is read. Mods know the build by the size and the date in the headers in memory; the program made is larger than the original by its two sections, so the original's size is written there first (`system/program.rs`, `shows_the_originals_size`). While they load they read `darner.exe`'s folder as the program's, and it is the current folder from then on.
+5. Mods (`src/mods.rs`): others change the program as it is, before us. The `mods` folders are those `darner.exe` reads (above it, beside it, in `%LOCALAPPDATA%`), then the one beside this program; a `winmm.dll` proxy beside `darner.exe` comes first. `DARNER_NO_MODS=1`: no folder is read. Mods know the build by the size, the number of sections and the date in the headers in memory, or by the size in Windows' list of modules; the program made is larger than the original by its two sections, so the original's numbers are written to both first (`system/program.rs`, `shows_the_original`). The program's file stays as it is: a mod that reads that one finds ours. While they load they read `darner.exe`'s folder as the program's, and it is the current folder from then on.
 6. The settings, for the next steps ask for them.
 7. The engine's recording threads: that step aims the engine's instructions at larger arrays, so it comes before everything that copies instructions.
 8. The card and its device; the size the game draws in; the sound; the changes in the engine; the settings' hook; the renderer.
@@ -67,14 +70,20 @@ names (former ones are read and written again under those), and what only Darner
 Whoever has it open just then is waited for, up to three seconds; if it cannot be read at the start, the panel says so.
 
 Most options are fields of the engine's own settings, for which the console's version has no menu. They go into every block of settings the engine is
-about to make current, the first one included. Some are ours: `frame_rate` also sets how long a frame takes (`render/frames.rs`), `display_mode` the
-window, `texture_detail`, `first_person` (F7), the people and cars in the streets, `reflex`, `hdr` (from the next start), frame generation, and the four effects of the screen that the engine has no setting
+about to make current, the first one included. Some are ours: `frame_rate`, the engine's own too, also sets how long a frame takes from then on (`render/frames.rs`), `display_mode` the
+window, `texture_detail`, `sharper_textures`, `first_person` (F7), the people and cars in the streets, `reflex`, `hdr` (from the next start), frame generation, and the four effects of the screen that the engine has no setting
 for. The log names those that are set and that this program has nothing for yet.
 
 **While the game runs** the player changes them in the menu (F1 or F10, `src/panels/`). Ours change by themselves. For the engine's own, the function its
 keeper of settings is asked by once a frame, whether there is anything to do (+0x4F6C90), gets a step before it: a copy of what is current with the
 new values in it goes to the keeper's own function for that, the way the console's menus would do it, and it makes them current when it is time. It is
 given one change at a time: while a former one still waits, the next one does too.
+
+**Sharper textures** (`sharper_textures`, `engine/finer.rs`, off unless the player turns it on). The engine loads the levels of a texture by how large the
+thing is in the picture as it draws it, which under an upscaler is smaller than the screen, while its samplers read finer levels then: those are not
+there. It has a scale for that and takes 1 for it at every quality of its streaming. On, that 1 is how much wider the screen is than what is drawn, at most 2
+(one level). And from 28 m/s on the engine holds back every texture that would get finer; on, that comparison reads a speed nobody reaches. Both are one
+instruction each that reads a number of ours. It has not been measured in the game yet: what it costs in memory and reads is to be seen there.
 
 **The effects** (`engine/effects.rs`) are left out at their source, so that no work is done for them and no program of the game's is another one:
 
@@ -98,7 +107,7 @@ given one change at a time: while a former one still waits, the next one does to
 | `jobs` | workers look a moment longer for the next job before they sleep (below) |
 | `ranges`, `tables` | two races between recording threads that a PC's speed brings out |
 | `textures` | streaming of textures names files and levels instead of memory |
-| `small` | the upscaler there is only on the console; a limit on how far the camera turns in a frame; how far reflected light reaches at the finest quality; the limit on how far apart the light's probes are, which the engine overwrote (after "ultra" every other quality was dark, dotted and slow); the dark edges when aiming |
+| `small` | the upscaler there is only on the console; a limit on how far the camera turns in a frame; how far reflected light reaches at the finest quality; the limit on how far apart the light's probes are, which the engine overwrote (after "ultra" every other quality was dark, dotted and slow); probes twice as far apart at "ultra" in pictures so large that a ray's 16 bits cannot name them all (above 2560x1440 the lower part had no light but that of lamps); the dark edges when aiming |
 | `budget` | room for the back buffers of this output |
 | `rain_range` | the ground's fog jumped in the rain |
 | `first_person`, `view_angle`, `crowds`, `effects` | what the player's settings ask for |
@@ -127,6 +136,8 @@ each ten seconds. Of a tour through the city (seven minutes):
 The game reaches the console's services through 161 small functions of its own. Each asked a helper for an object by two identifiers and
 called one of its methods. Eighty-odd are replaced at their first instruction by ours (`system/services.rs` has the table: where, how each
 begins, what stands in its place). So no object of the console's exists any more, and no library is looked for.
+Where another program's hook (a mod's, an overlay's) is at one of them already, ours goes over it, and the log says so. Only the photo service
+is left to whoever was there first.
 
 The helper itself is replaced by one that finds nothing. A function that is not in the table then answers "not implemented" (or no, or nothing),
 which the game handles everywhere, and the log says once who asked:
@@ -197,7 +208,7 @@ same memory. Here all of it is ordinary memory from Windows, and the renderer la
 | The engine's own heaps | one range each | the same, each one piece for the card |
 | The heap both processors use | one range, mapped piece by piece | a range of our own, given a piece of 16 MiB wherever the engine's allocator hands something out for the first time |
 | The engine's pools of objects | the smaller console: 220 MiB of pages shared by all, put behind whatever part is in use | each has memory of its own, with either console's settings (as on the larger one), and the heaps they are in are as large as there |
-| Render targets | aliased pages | the engine's pool with a table of our own; the pictures themselves are the renderer's |
+| Render targets | aliased pages | the engine's pool with a table of our own, 3 GiB of pages that are only numbers (the engine stops where a frame needs more: 2406 MiB at 3840x2160 with every option at its most); the pictures themselves are the renderer's |
 | The frames' data | written combined | the first 120 MiB on the card, the rest ordinary memory with a copy (PC_RENDER.md) |
 | Streamed resources | a pool of 64 KiB pages, mapped twice | `streamed.rs` |
 | `XMemAlloc` and its like | the console's library | the engine's own heap; what it wants below that, whole pages of 64 KiB, are pieces |
@@ -227,7 +238,14 @@ what was in it, for it is often asked for again.
 - When nothing is left the engine asks again next frame. After 16 refusals in a row we wait up to a millisecond for something to come back.
 
 How much the engine aims for (its *budget*) is the console's. A card with less than 10 GiB, or a figure of the player's, lowers it by the same ratio
-for every category.
+for every category. The ten categories together are 1446 MiB on the smaller console (of a pool of 3977), 1029 of them for textures. Of those the engine
+keeps 200 back, and while the textures are over the rest it makes them smaller, down to half in both directions. With a third of an 8 GiB card that was
+490 MiB instead of 829, and roads and signs were blurry there with a gigabyte of the card free.
+
+So a third of the card is only where it begins (`system/aim.rs`). Once a second, while the card has 128 MiB left before it is near its limit (a tenth of
+it, 512 MiB at the least; textures that only stay for later count as room) and the PC has 2 GiB of memory left, a category that is at its budget gets a
+sixteenth of the way to the console's. When the card is over that line all of them give back twice as much, down to where they began. A figure of the
+player's stays as it is. The log's line about streamed memory says what the textures have of their budget and how large the engine makes them.
 
 ## Memory goes back
 
@@ -245,9 +263,11 @@ The engine has one object for that (its "device" for the game's files) and calls
 never asked for.
 
 - **Paths** all go through one function of the engine's. The game knows two drives: `g:` is its folder, `t:` the folder for what it needs for a while.
-- **Files** stay open once opened. They are opened for overlapped reads, so any number of threads read one at once, each at its own place. A mod
-  that changes what is read (`mods/file_reads.rs`) can only do so to a read that has ended when Windows answers: with one there each read has a handle
-  of its own, not opened for overlapped reads, and the unpacked textures below are neither kept nor used.
+- **Files** stay open once opened. Any number of threads read one at once, each at its own place and with a handle of its own that is not opened for
+  overlapped reads: the reading thread itself waits for the drive. Windows leaves an overlapped read of bytes it has not got in memory to a few threads
+  of its own, and those get no turn while the game keeps the processor busy: a read took 1.1 ms then instead of 0.2 (i5-12400F, NVMe). Every read has
+  ended when Windows answers, so a mod can change what was read (`mods/file_reads.rs`); with one there the unpacked textures below are neither kept
+  nor used.
 - **A packed file** (`RDS5`) is a table and blocks. A word of the table says where a block lies, how it is packed, and which bytes of the
   whole it has: not at all, as zlib, or as a texture packed the console's own way, by format. A packed block can only be had whole, and
   the engine never asks for less.
@@ -256,12 +276,17 @@ never asked for.
   (1 : 4 : 16), and whoever has paid least is next. So music does not wait for scenery, and scenery is never forgotten.
   As many helpers join in while four reads or more wait for each of those threads: most of a read's time goes by waiting for the drive, and on a
   processor with few threads all of ours did that while hundreds of reads waited.
+  When more reads wait than there are threads, a thread also takes those that lie right behind its own in the file, up to 256 KB, and has all of them with
+  one read of the drive: the engine asks for most things in pieces of 64 KB unpacked, one behind the other, and a drive that is behind answers so many reads
+  a second, large or small. Eight threads got 412 MB/s from a fast drive piece by piece and 580 with three pieces to a read, two threads 178 and 300. If
+  that read fails or a piece is damaged, each is read by itself. (Not where a mod changes what is read, and not the textures kept unpacked.)
   All of them stand beside the game's threads (above normal) while they read, or a full processor would not let them go on when the drive has answered,
   and behind them while they unpack, the helpers behind everybody unless the read is urgent. Helpers take urgent reads too: the engine marks nearly all of its reads so.
 - **What fails** because the file cannot be read just then (a drive wakes up, a cable was touched, Windows has no memory for the read) is tried again
   for two seconds, and for ten if the drive has gone. A handle to a drive that went stays dead though the drive is back, so the file is opened anew
   meanwhile, if it is still the same one. Bytes that make no sense are read once more. Then it is said with file and place, and its bytes are
-  nought. Whoever waits goes on.
+  nought. Whoever waits goes on. If they make no sense or the file ends before them, and it is one of the game's archives, the player is told once which
+  file is damaged (40 seconds over the picture): the engine may wait for what was in it for good, and only show black.
 - **A read into a texture** goes to the renderer's memory for it (`render::landing`), which hears when it is there (`render::landed`).
 
 ### Textures kept unpacked
@@ -276,6 +301,9 @@ was writing. At most 20 GB (`DARNER_DSTORAGE_CACHE_GB`; 0 = none).
 `system/window.rs`. The engine makes one window and asks for its messages once a frame, on the same thread. The window is made here: over the whole
 screen it is on, or an ordinary one with an edge; Alt+Enter changes that, and it follows to another screen, or to another size of its own, also if that
 changed while it was minimised. A wish to close it ends the game. Keys and the mouse go to the input side first.
+
+The player's input method (Chinese, Japanese, Korean) is off in it while the game has the keys: with it every letter comes as "in the making" and not as its
+key. It is on while a box of the menu takes text (F1's search, a row that needs words), and what it has finished goes there.
 
 Another thread of the engine's ends the game when the first one has not come by for half a minute. Windows holds that thread for as long as a menu of the
 window is open or somebody holds its title or an edge. So none of the ways to such a menu opens one, and while the window is moved a timer says for the
@@ -309,7 +337,8 @@ them away; it is kept and never called.
 
 A crash is written down first; then the same is done as far as it goes, by a thread of its own that is waited for four seconds: whoever crashed may hold
 what the others need. When the game has made no progress for half a minute, a thread of the engine's ends it by a crash on purpose (it writes to address
-nought at `+0x2215C35` or `+0x2215DA9`). Of such a crash the log says where every thread is (`darner_loader::dump_stacks`).
+nought at `+0x23CF683`, or without that routine at `+0x2215C35` or `+0x2215DA9`). Of such a crash the log says how far the card has come with what each
+queue was given, and where every thread is, a line to each stack (`darner_loader::dump_stacks`).
 
 ## Threads
 
@@ -354,7 +383,8 @@ swims in a river heard of no current.) The four questions it was never seen to a
 `system/movies.rs`. A library that comes with the game plays them. It is the processor's code alone. It is mapped beside the program and gets what it
 asks for from Windows, its memory from the engine's heap, and its threads from us.
 
-`skip_intro` has those before the world end as they begin (`system/skip.rs`); `skip_start` presses A until the world is there.
+`skip_intro` has the first film of a run, the one before the menu, end as it begins, and with `all` the menu's moving pictures too (`system/skip.rs`). No other: the
+televisions of a saved game open theirs before the world is drawn, and stayed green where those were left out. `skip_start` presses A until the world is there.
 
 ## Input
 

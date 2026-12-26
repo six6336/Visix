@@ -11,6 +11,7 @@ use std::ffi::{CStr, c_char, c_void};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::*};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Direct3D12::*;
@@ -95,7 +96,8 @@ fn stays_out(s: &Start) -> Option<&'static str> {
         (auto && s.card == Arch::Other, "this card is not known to have DLSS frame generation"),
         (auto && s.card == Arch::Ada && s.unlocker, "more than 2x on an RTX 40 does not work through Streamline"),
         (auto && s.warp, "Frame Warp is on, which goes with Streamline only where that is chosen by name"),
-        (auto && s.unfinished, "the last start with Streamline ended early. Choose Streamline by name to try it again"),
+        // (By name too: it would end the next start at the same place.)
+        (s.unfinished, "the last start with Streamline ended early. Pick Streamline here again to try it once more"),
     ]
     .into_iter()
     .find_map(|(is, why)| is.then_some(why))
@@ -127,7 +129,7 @@ fn folders() -> Vec<PathBuf> {
 
 // ---- Starts that ended early --------------------------------------------------------------------------------------------------------------
 
-/// So many starts one after the other that did not come to [`ENOUGH`] presents, and "auto" does without.
+/// So many starts one after the other that did not come to [`ENOUGH`] presents, and the next one does without.
 const EARLY: u32 = 2;
 /// The same for its first generated pictures. (Once is enough: whoever comes to them has waited for the world to load, and would again.)
 const EARLY_PICTURES: u32 = 1;
@@ -163,6 +165,16 @@ pub(crate) fn remembers_in(folder: &Path) {
 
 /// The player ends the game: however soon that is, nothing went wrong.
 pub(crate) fn ended_in_good_order() {
+    ended(phase() != OUT);
+}
+
+/// `there`: Streamline was in this start. A start without it says nothing of its pictures, and that they ended one before stays known.
+fn ended(there: bool) {
+    tries(|t| *t = if there { Tries::default() } else { Tries { starts: 0, ..*t } });
+}
+
+/// The player picks it anew in the menu: it gets another try.
+pub(crate) fn picked() {
     tries(|t| *t = Tries::default());
 }
 
@@ -259,6 +271,7 @@ pub(super) fn does() -> Option<String> {
         match () {
             () if state.on => format!("Frame generation: {}x, by Streamline", state.generated + 1),
             () if state.focus.held => "Frame generation (Streamline) rests while another window is in front".into(),
+            () if state.calm.waits() => "Frame generation (Streamline) begins when the world has settled".into(),
             () => "Frame generation (Streamline) waits for a frame of the world".into(),
         }
     })
@@ -309,6 +322,12 @@ static CHECKED: OnceLock<LUID> = OnceLock::new();
 /// An answer of its functions, as an error if it is one.
 fn well(code: i32, what: &str) -> Result<(), String> {
     if code == abi::RESULT_OK { Ok(()) } else { Err(format!("{what}: {} ({code})", abi::result_name(code))) }
+}
+
+/// It did what it was asked for. (That the card's memory is full is a warning, which comes with any answer that is right: Windows gives this program no
+/// more than it has. The pictures are made all the same.)
+fn fine(code: i32) -> bool {
+    matches!(code, abi::RESULT_OK | abi::RESULT_WARN_OUT_OF_VRAM)
 }
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -633,6 +652,52 @@ impl Focus {
     }
 }
 
+/// The world's first seconds are for what a load leaves to do: programs, textures, the upscaler's own start, with frames of up to a second between.
+/// Streamline makes its things at its first picture, on a thread of its own, and a driver that breaks off there takes the game along; nobody misses
+/// generated pictures then. So the first one comes when the world has stood for [`CALM`]. Once in a start: after that it is there.
+#[derive(Default)]
+struct Calm {
+    /// The world's first frame, the last one, and the one since which there was no long one.
+    first: Option<Instant>,
+    last: Option<Instant>,
+    since: Option<Instant>,
+    over: bool,
+}
+
+const CALM: Duration = Duration::from_secs(3);
+/// A frame that breaks the calm (or a menu, a film or another window between two of the world's).
+const LONG: Duration = Duration::from_millis(250);
+/// It begins then, calm or not: some PCs always have long frames.
+const AT_LAST: Duration = Duration::from_secs(15);
+
+impl Calm {
+    /// For each frame of the world that could have pictures: whether they may begin.
+    fn stands(&mut self, now: Instant) -> bool {
+        if self.over {
+            return true;
+        }
+        let first = *self.first.get_or_insert(now);
+        if self.last.is_none_or(|last| now.duration_since(last) >= LONG) {
+            self.since = Some(now);
+        }
+        self.last = Some(now);
+        self.over = self.since.is_some_and(|since| now.duration_since(since) >= CALM) || now.duration_since(first) >= AT_LAST;
+        self.over
+    }
+
+    fn waits(&self) -> bool {
+        self.first.is_some() && !self.over
+    }
+}
+
+/// (A test's window has no load before it.)
+fn at_once() -> bool {
+    #[cfg(test)]
+    return tests::IN_FRONT.load(Relaxed);
+    #[cfg(not(test))]
+    false
+}
+
 fn in_foreground() -> bool {
     #[cfg(test)]
     if tests::IN_FRONT.load(Relaxed) {
@@ -650,8 +715,20 @@ type Tagged = (Arc<Copies>, Option<ID3D12Resource>, Option<super::warp::Field>);
 /// The sizes of the drawn picture, of the movements and of the window's buffers.
 type Sizes = [[u32; 2]; 3];
 
+/// What there was of a frame beside depth and movements.
+#[derive(Clone, Copy, Default)]
+struct Had {
+    /// The picture without the interface.
+    plain: bool,
+    /// The field of Frame Warp's turn, with its size.
+    field: Option<[u32; 2]>,
+    /// Black beside the picture in the window.
+    bars: bool,
+}
+
 struct State {
     focus: Focus,
+    calm: Calm,
     on: bool,
     generated: u32,
     /// The most it says it makes on this card (nought: not asked yet), or took.
@@ -660,9 +737,8 @@ struct State {
     retained: bool,
     /// The frame before, if it was generated from.
     earlier: Option<(View, Sizes)>,
-    plain_tagged: bool,
-    /// The last frame that was tagged was a turned one.
-    field_tagged: bool,
+    /// The last frame that was tagged.
+    had: Had,
     kept: Vec<Tagged>,
     /// Frames one after the other that should have had pictures.
     troubles: u32,
@@ -670,23 +746,26 @@ struct State {
     with: u64,
     shown: u64,
     status: u32,
+    /// It said that the card's memory is full, and the log has it.
+    full: bool,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
     focus: Focus { held: false, returns: false },
+    calm: Calm { first: None, last: None, since: None, over: false },
     on: false,
     generated: 0,
     most: 0,
     retained: false,
     earlier: None,
-    plain_tagged: false,
-    field_tagged: false,
+    had: Had { plain: false, field: None, bars: false },
     kept: Vec::new(),
     troubles: 0,
     presents: 0,
     with: 0,
     shown: 0,
     status: 0,
+    full: false,
 });
 
 /// A frame that is about to be shown.
@@ -699,8 +778,8 @@ pub(super) struct Shows<'a> {
     pub(super) plain: Option<&'a ID3D12Resource>,
     /// How Frame Warp turned the picture, if it did.
     pub(super) field: Option<&'a super::warp::Field>,
-    /// The picture takes up the whole buffer.
-    pub(super) whole: bool,
+    /// Where the picture lies in the buffer, and in `plain`.
+    pub(super) canvas: super::canvas::Canvas,
 }
 
 /// What Streamline is told of a frame. `earlier`: the camera of the one before.
@@ -739,18 +818,23 @@ fn constants(said: &Said, view: &View, earlier: Option<&View>) -> abi::Constants
     }
 }
 
-/// The tags of a frame: `resources` are its depth, its movements, the picture without the interface and the field of Frame Warp's turn. `now` has the last
-/// two (the field with its size); one there is none of is named at all if the frame `before` had one, so that that one does not stay.
-fn tags(resources: &mut [abi::Resource; 4], [render, vectors, size]: Sizes, now: (bool, Option<[u32; 2]>), before: (bool, bool)) -> Vec<abi::ResourceTag> {
-    let tag = |resource: *mut abi::Resource, kind, size| abi::ResourceTag::new(resource, kind, abi::VALID_UNTIL_PRESENT, abi::Extent::sized(size));
+/// The tags of a frame: `resources` are its depth, its movements, the picture without the interface and the field of Frame Warp's turn. Of the last two
+/// one there is none of `now` is named only if the frame `before` had one, so that that one does not stay. `shown`: where the picture lies in the window's
+/// buffer and in the one without the interface. With black beside it the buffer has a tag too, which says so: pictures are generated of that part alone,
+/// and what lies beside it is copied as it is. (Once more without the black, for the same reason: with all of the buffer.)
+fn tags(resources: &mut [abi::Resource; 4], [render, vectors, _]: Sizes, shown: abi::Extent, now: Had, before: Had) -> Vec<abi::ResourceTag> {
+    let tag = |resource: *mut abi::Resource, kind, part| abi::ResourceTag::new(resource, kind, abi::VALID_UNTIL_PRESENT, part);
     let [depth, movements, picture, field] = resources;
-    let mut all = vec![tag(depth, abi::BUFFER_DEPTH, render), tag(movements, abi::BUFFER_MOTION_VECTORS, vectors)];
-    if now.0 || before.0 {
-        all.push(tag(if now.0 { picture } else { std::ptr::null_mut() }, abi::BUFFER_HUDLESS_COLOR, size));
+    let mut all = vec![tag(depth, abi::BUFFER_DEPTH, abi::Extent::sized(render)), tag(movements, abi::BUFFER_MOTION_VECTORS, abi::Extent::sized(vectors))];
+    if now.plain || before.plain {
+        all.push(tag(if now.plain { picture } else { std::ptr::null_mut() }, abi::BUFFER_HUDLESS_COLOR, shown));
     }
-    if now.1.is_some() || before.1 {
-        let field = if now.1.is_some() { field } else { std::ptr::null_mut() };
-        all.push(tag(field, abi::BUFFER_BIDIRECTIONAL_DISTORTION_FIELD, now.1.unwrap_or(size)));
+    if now.field.is_some() || before.field.is_some() {
+        let field = if now.field.is_some() { field } else { std::ptr::null_mut() };
+        all.push(tag(field, abi::BUFFER_BIDIRECTIONAL_DISTORTION_FIELD, now.field.map_or(shown, abi::Extent::sized)));
+    }
+    if now.bars || before.bars {
+        all.push(tag(std::ptr::null_mut(), abi::BUFFER_BACKBUFFER, shown));
     }
     all
 }
@@ -785,6 +869,13 @@ pub(super) fn before_present(shows: &Shows) {
         let _ = s.switch(f, 0, shows.size, off_for(wanted, rests, shows.inputs.is_some()));
         return;
     };
+    let waited = s.calm.waits();
+    if !at_once() && !s.calm.stands(Instant::now()) {
+        if !waited {
+            tracing::info!("Streamline: the world is there; its first pictures come when that has stood for {} s without long frames", CALM.as_secs());
+        }
+        return;
+    }
     let sizes = [inputs.said.render, inputs.said.vectors_size, shows.size];
     s.kept.push((inputs.copies.clone(), shows.plain.cloned(), shows.field.cloned()));
     let over = s.kept.len().saturating_sub(KEPT);
@@ -793,8 +884,10 @@ pub(super) fn before_present(shows: &Shows) {
         if shows.frame == 0 {
             return Err("Reflex is not on, and it needs that".to_owned());
         }
-        if !shows.whole {
-            return Err("there is black beside the picture in the window".to_owned());
+        let now = Had { plain: shows.plain.is_some(), field: shows.field.map(|f| f.size), bars: !shows.canvas.is_filled() };
+        // (Its field is for a picture that fills the window. Our own way turns this one too.)
+        if now.bars && super::warp::wanted() {
+            return Err("Frame Warp is on, and there is black beside the picture in the window".to_owned());
         }
         let (sl, token) = token(shows.frame)?;
         let viewport = abi::ViewportHandle::new(0);
@@ -805,19 +898,19 @@ pub(super) fn before_present(shows: &Shows) {
         let picture = shows.plain.map_or(std::ptr::null_mut(), |p| p.as_raw());
         let turned = shows.field.map_or(std::ptr::null_mut(), |f| f.texture.as_raw());
         let mut resources = [inputs.copies.depth.as_raw(), inputs.copies.vectors.as_raw(), picture, turned].map(|r| abi::Resource::texture(r, HOME));
-        let tags = tags(&mut resources, sizes, (shows.plain.is_some(), shows.field.map(|f| f.size)), (s.plain_tagged, s.field_tagged));
+        let shown = abi::Extent::part(shows.canvas.at, shows.canvas.picture);
+        let tags = tags(&mut resources, sizes, shown, now, s.had);
         // SAFETY: textures of ours, at home, kept for some presents; what writes them went to the card before.
         well(unsafe { (sl.set_tag_for_frame)(token, &viewport, tags.as_ptr(), tags.len() as u32, std::ptr::null_mut()) }, "slSetTagForFrame")?;
-        s.plain_tagged = shows.plain.is_some();
-        s.field_tagged = shows.field.is_some();
-        if s.field_tagged {
+        s.had = now;
+        if now.field.is_some() {
             static ONCE: std::sync::Once = std::sync::Once::new();
             ONCE.call_once(|| tracing::info!("Streamline: the first picture Frame Warp turned is tagged"));
         }
         if s.with == 0 {
             tracing::info!(
-                "Streamline: the first frame is tagged: drawn {:?}, movements {:?}, window {:?}, interface {}; jitter {:?}, scale {:?}, near {}, far {}, angle {}, inverted {}",
-                sizes[0], sizes[1], sizes[2],
+                "Streamline: the first frame is tagged: drawn {:?}, movements {:?}, window {:?}, the picture {:?} at {:?} of it, interface {}; jitter {:?}, scale {:?}, near {}, far {}, angle {}, inverted {}",
+                sizes[0], sizes[1], sizes[2], shows.canvas.picture, shows.canvas.at,
                 if shows.plain.is_some() { "apart" } else { "none or in the picture" },
                 constants.jitter_offset, constants.mvec_scale, constants.camera_near, constants.camera_far, constants.camera_fov, inputs.said.inverted
             );
@@ -885,7 +978,6 @@ impl State {
         if count == self.generated && !lets_go {
             return Ok(());
         }
-        let fine = |code| matches!(code, abi::RESULT_OK | abi::RESULT_WARN_OUT_OF_VRAM);
         let (mut made, mut code) = (count, self.set(f, count, retain, size));
         if !fine(code) && count > 1 {
             tracing::warn!("Streamline: {}x is refused ({}), 2x is tried", count + 1, abi::result_name(code));
@@ -921,6 +1013,12 @@ pub(super) fn on() -> bool {
     live() && held(&STATE).on
 }
 
+/// How many it is to put between two frames now.
+pub(super) fn generated() -> u32 {
+    let state = held(&STATE);
+    if state.on { state.generated } else { 0 }
+}
+
 /// After the present: so many pictures it put between this frame and the last.
 pub(super) fn after_present() -> u32 {
     let Some(f) = FUNCTIONS.get().filter(|_| live()) else { return 0 };
@@ -932,7 +1030,12 @@ pub(super) fn after_present() -> u32 {
     // SAFETY: a structure to fill.
     let code = unsafe { (f.get_state)(&abi::ViewportHandle::new(0), &mut said, std::ptr::null()) };
     state.shown += u64::from(said.num_frames_actually_presented);
-    let went = well(code, "slDLSSGGetState").and_then(|()| match said.status {
+    if code == abi::RESULT_WARN_OUT_OF_VRAM && !state.full {
+        state.full = true;
+        tracing::info!("Streamline: it says that the card's memory is full; it goes on");
+    }
+    let answered = if fine(code) { Ok(()) } else { well(code, "slDLSSGGetState") };
+    let went = answered.and_then(|()| match said.status {
         0 => Ok(()),
         // `sl::DLSSGStatus`.
         n => Err(format!("DLSS frame generation says {n:#x} (1: the window is too small, 2: no Reflex, 4: the window's HDR format, 8: the frame's constants, 16: the buffers' order)")),

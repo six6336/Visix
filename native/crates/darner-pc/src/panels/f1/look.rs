@@ -247,13 +247,12 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     // generation, display and info, stats panel, controls, tools.
     (
         "look.tab.picture",
-        // Darner's Picture rows in Darner's order (`super::picture`): PRESETS (the
-        // base's reversible performance preset beside it), RESOLUTION, CONSOLE, ASPECT
+        // Darner's Picture rows in Darner's order (`super::picture`): PRESETS, RESOLUTION, CONSOLE, ASPECT
         // RATIO, DLSS, FRAME RATE CAP, REFLEX, GPU, DLSS MODEL, SHARPEN AMOUNT,
         // SHARPENER, TEXTURE LOD BIAS; the base's own beside the Darner row
         // nearest them.
         &[
-            ("look.section.presets", &["+picture_preset", "+graphics_preset"]),
+            ("look.section.presets", &["+picture_preset"]),
             (
                 "look.section.output",
                 &["resolution", "*console", "+aspect_ratio", "+supersampling", "+stretch", "+pause_bars", "+cutscene_bars", "upscaler", "upscaler_mode", "scaling_mode", "frame_rate", "reflex", "frame_warp", "frame_warp_reach", "+adapter"],
@@ -282,6 +281,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 "+light_estimate",
                 "+shadow_lift",
                 "exposure",
+                "color_temperature",
                 "gamma",
                 "+neutral_probe",
                 "+reflection_estimate",
@@ -303,14 +303,14 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
             // Darner's Memory rows: its texture quality is the base's texture
             // detail (one row); the rest from `extra::STARTS`.
             ("look.section.copies", &["+wc_no_back", "+inplace_view", "+soft_views", "+texture_no_wait"]),
-            ("look.section.texture_memory", &["texture_detail", "+texture_pass_budget"]),
+            ("look.section.texture_memory", &["texture_detail", "sharper_textures", "+texture_pass_budget"]),
             ("look.section.ram", &["+ram_trim", "+pipeline_release", "+audio_heap_lock"]),
         ],
     ),
     (
         "look.tab.frames",
         &[
-            ("look.section.generation", &["frame_generation", "frame_generator", "+fg_backend", "+fsr4_int8", "+cutscene_gate", "+movie_gate"]),
+            ("look.section.generation", &["frame_generation", "frame_generator", "stay_under_screen", "+fg_backend", "+fsr4_int8", "+cutscene_gate", "+movie_gate"]),
             ("look.section.compat", &["+mfg_unlocker", "+force_mfg_rtx40"]),
         ],
     ),
@@ -378,18 +378,25 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
                 &[
                     "+prompts",
                     "+dualsense",
-                    "+ds_triggers",
-                    "+ds_trigger_strength",
-                    "+ds_trigger_strength_left",
-                    "+ds_trigger_strength_right",
-                    "+ds_lightbar",
-                    "+ds_haptics",
-                    "+haptics_gain",
-                    "+ds_speaker",
-                    "+ds_speaker_volume",
+                    "+ds_link",
                     "+generic_pads",
                     "*pad_map",
                     "+hid_pads",
+                ],
+            ),
+            (
+                "look.section.dualsense",
+                &[
+                    "+ds_haptics", "+ds_haptics_boost", "+ds_triggers", "+ds_trigger_strength", "+ds_aim_trigger", "+ds_shoot_trigger", "+ds_brake_trigger",
+                    "+ds_gas_trigger", "+ds_stiffness", "+ds_speaker", "+ds_speaker_volume", "+ds_phone", "+ds_police_radio", "+ds_mute_button", "+ds_lightbar",
+                    "+ds_lightbar_first", "+ds_lightbar_second", "+ds_police_lights", "+ds_wanted_stars",
+                ],
+            ),
+            (
+                "look.section.touchpad",
+                &[
+                    "+ds_touchpad", "+ds_touch_speed", "+ds_touch_invert", "+ds_swipe_up", "+ds_swipe_down", "+ds_swipe_left", "+ds_swipe_right",
+                    "+ds_swipe_up_hold", "+ds_swipe_down_hold", "+ds_swipe_left_hold", "+ds_swipe_right_hold",
                 ],
             ),
             (
@@ -418,7 +425,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         &[
             ("look.section.menu", &["*see", "*text", "+menu_layout", "+menu_graphs"]),
             ("look.section.folders", &["*home_folder", "*cache_folder", "*zip_logs"]),
-            ("look.section.shaders", &["+preload_workers", "+engine"]),
+            ("look.section.shaders", &["+preload_workers"]),
         ],
     ),
     // Darner's last tab (`super::advanced`), its rows in Darner's order.
@@ -1186,20 +1193,20 @@ fn tabs(s: &State) -> Vec<Tab> {
     // Search keeps the full catalog. Outside search, keep specialized controls in Expert.
     if !s.menu.look.expert && s.menu.look.search.is_none() {
         for page in &mut tabs {
+            if page.name == "look.tab.controls" {
+                for section in &mut page.sections {
+                    section.items.retain(|i| !matches!(*i, Item::Start(n) if super::extra::FINE.contains(&super::extra::STARTS[n].key)));
+                }
+            }
             if !matches!(page.name,"look.tab.picture"|"look.tab.advanced"|"DLSS 5") {continue}
             for section in &mut page.sections {
                 section.items.retain(|i|match *i {
-                    Item::Opt(o)=>matches!(s.opts[o].def.key,
-                        "resolution"|"frame_rate"|"frame_generation"|"reflex"|"upscaler"|"upscaler_mode"|
-                        "upscaler_sharpening"|"texture_detail"|"motion_blur"|"exposure"|"gamma"|"reflection_quality"|"scaling_mode")
-                        && !unused(s,&s.opts[o]),
+                    Item::Opt(o)=>simple(s.opts[o].def.key,s.opts[o].wanted.is_some())&&!unused(s,&s.opts[o]),
                     Item::Start(n)=>matches!(super::extra::STARTS[n].key,
-                        "picture_preset"|"graphics_preset"|"aspect_ratio"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
+                        "picture_preset"|"aspect_ratio"|"ray_tracing"|"ray_reconstruction"|"sharpener"|"shadow_lift"
                         // The menu's own layout: never only in Expert, or a column with its
                         // switch out of reach leaves no way back (anth_iv, 12-17).
-                        |"menu_layout"|"menu_graphs"
-                        // Which way the title starts: the way back from one that does not work here.
-                        |"engine"),
+                        |"menu_layout"|"menu_graphs"),
                     Item::Neural(_)=>true,
                     Item::Heap=>false,
                     _=>true,
@@ -1285,6 +1292,20 @@ pub(super) fn page_now(s: &State) -> usize {
     s.menu.look.tab
 }
 
+/// What is in the search box, if it is open.
+#[cfg(test)]
+pub(super) fn searched(s: &State) -> Option<String> {
+    s.menu.look.search.clone()
+}
+
+/// The names of the rows the search has found.
+#[cfg(test)]
+pub(super) fn found(s: &State) -> Vec<String> {
+    let all = tabs(s);
+    let results = all.iter().find(|tab| tab.name == SEARCH);
+    results.iter().flat_map(|tab| &tab.sections).flat_map(|section| &section.items).map(|&item| label_of(s, item)).collect()
+}
+
 /// Every row that does nothing here: its page, its name and why.
 #[cfg(test)]
 pub(super) fn dim_rows(s: &State) -> Vec<(String, String, &'static str)> {
@@ -1299,7 +1320,7 @@ pub(super) fn dim_rows(s: &State) -> Vec<(String, String, &'static str)> {
 fn label_of(s: &State, item: Item) -> String {
     match item {
         Item::Opt(o) => menu::setting_label(s.opts[o].def).to_owned(),
-        Item::Start(i) => t(&format!("look.start.{}.label", super::extra::STARTS[i].key)).to_owned(),
+        Item::Start(i) => super::extra::words(super::extra::STARTS[i].key, "label").to_owned(),
         Item::Bind(i) => t(&format!("look.bind.{}", mouse::CONTROLS[i].key)).to_owned(),
         Item::Text => t("look.text.label").to_owned(),
         Item::Neural(k) => neural::label(k),
@@ -1372,18 +1393,50 @@ pub(super) fn search_input(s: &mut State, pressed: &[u8]) -> bool {
                 None => continue,
             },
         };
-        if words.chars().count() < 32 {
-            words.push(typed);
-            changed = true;
-        }
+        changed |= into_search(&mut words, typed);
     }
     if changed {
-        s.menu.look.search = Some(words);
-        let results = tabs(s).len() - 1;
-        s.menu.look.tab = results;
-        s.menu.look.row.resize(results + 1, 0);
-        s.menu.look.row[results] = 0;
-        s.menu.look.top = None;
+        search_for(s, words);
+    }
+    changed
+}
+
+/// One more letter for the search box, if there is room.
+fn into_search(words: &mut String, letter: char) -> bool {
+    let room = words.chars().count() < 32;
+    if room {
+        words.push(letter);
+    }
+    room
+}
+
+/// The search box has these words now: its first result is picked.
+fn search_for(s: &mut State, words: String) {
+    s.menu.look.search = Some(words);
+    let results = tabs(s).len() - 1;
+    s.menu.look.tab = results;
+    s.menu.look.row.resize(results + 1, 0);
+    s.menu.look.row[results] = 0;
+    s.menu.look.top = None;
+}
+
+/// Words the player's input method (Chinese, Japanese, Korean) has finished: they go into
+/// the text box or the search box, whichever is open. Whether the menu is to be painted again.
+pub(super) fn typed(s: &mut State, text: &str) -> bool {
+    if let Some(tb) = s.menu.look.typing.as_mut() {
+        return text.chars().fold(false, |any, c| tb.push(c) | any);
+    }
+    if s.menu.look.choosing.is_some() || s.menu.look.ask_reset || s.menu.look.ask_tempt || super::tools::list_open() {
+        return false;
+    }
+    let Some(mut words) = s.menu.look.search.clone() else { return false };
+    let mut changed = false;
+    for c in text.chars().filter(|c| !c.is_control()).flat_map(char::to_lowercase) {
+        // (An input method's space is as wide as its letters.)
+        changed |= into_search(&mut words, if c.is_whitespace() { ' ' } else { c });
+    }
+    if changed {
+        search_for(s, words);
     }
     changed
 }
@@ -1927,7 +1980,7 @@ fn set_to(s: &mut State, item: Item, to: usize) {
         }
         Item::Start(i) => {
             if super::extra::current(s, i) != to {
-                super::extra::set(s, i, to);
+                super::extra::pick(s, i, to);
                 let o = &super::extra::STARTS[i];
                 super::picture::after_set(o.key, o.values[to].0);
             }
@@ -2671,15 +2724,6 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                     }
                 }
             }
-            Some(&Item::Start(i)) if super::extra::STARTS[i].key == "graphics_preset" => {
-                if act & CONFIRM != 0 {
-                    super::extra::toggle_performance_preset(s);
-                } else if act & RIGHT != 0 {
-                    super::extra::apply_performance_preset(s);
-                } else if act & (RESET | LEFT) != 0 {
-                    super::extra::restore_performance_preset(s);
-                }
-            }
             Some(&Item::Start(i)) if super::picture::is_preset(i) => {
                 if act & RESET != 0 {
                     super::picture::reset_preset(s);
@@ -2703,7 +2747,7 @@ pub(super) fn act_on(s: &mut State, act: u32) {
                 let default = if super::extra::STARTS[i].key == "vehicle_auto_center"
                     && mouse::profile() == mouse::Profile::Darner { 2 } else { 0 };
                 let to = if act & RESET != 0 { default } else if back { (now + n - 1) % n } else { (now + 1) % n };
-                super::extra::set(s, i, to);
+                super::extra::pick(s, i, to);
                 let o = &super::extra::STARTS[i];
                 super::picture::after_set(o.key, o.values[to].0);
             }
@@ -3469,14 +3513,6 @@ fn view(s: &State) -> View {
             let mut notes = if super::picture::live(o.key) || matches!(
                 o.key,
                 "display_mode"
-                    | "graphics_preset"
-                    | "ds_trigger_strength"
-                    | "ds_trigger_strength_left"
-                    | "ds_trigger_strength_right"
-                    | "ds_lightbar"
-                    | "haptics_gain"
-                    | "ds_speaker"
-                    | "ds_speaker_volume"
                     | "fps_line"
                     | "what_limits_fps"
                     | "map_key_speed"
@@ -3492,6 +3528,7 @@ fn view(s: &State) -> View {
                 || super::lighting::locked(o.key)
                 || (o.key == "ds_haptics" && crate::panels::f1::base::modules::gameinput::dualsense_haptics_live())
                 || super::extra::live_row(o.key)
+                || darner_input::dualsense::is(o.key)
             {
                 Vec::new()
             } else {
@@ -3543,8 +3580,8 @@ fn view(s: &State) -> View {
                 notes = vec![t(note).to_owned()];
             }
             (
-                t(&format!("look.start.{}.label", o.key)).to_owned(),
-                t(&format!("look.start.{}.about", o.key)).to_owned(),
+                super::extra::words(o.key, "label").to_owned(),
+                super::extra::words(o.key, "about").to_owned(),
                 o.values.iter().enumerate().map(|(j, v)| (super::picture::value_name(o.key, v.0, v.1), j == at)).collect(),
                 notes,
             )
@@ -3705,8 +3742,8 @@ fn view(s: &State) -> View {
         if let Item::Opt(o)=item {
             let impact=match s.opts[o].def.key {
                 "resolution"|"upscaler_mode"|"scaling_mode"|"reflection_quality"=>Some("High"),
-                "texture_detail"|"motion_blur"|"frame_generation"=>Some("Medium"),
-                "exposure"|"gamma"|"upscaler_sharpening"=>Some("Low"),
+                "texture_detail"|"sharper_textures"|"motion_blur"|"frame_generation"=>Some("Medium"),
+                "exposure"|"color_temperature"|"gamma"|"upscaler_sharpening"=>Some("Low"),
                 _=>None,
             };
             if let Some(cost)=impact {row.push((format!("{cost} cost"),dmenu::Mark::Quiet));}
@@ -3868,6 +3905,12 @@ fn live_line(rates: Option<crate::panels::f1::base::gpu::overlay::display::Rates
     line.join(" · ")
 }
 
+/// Whether what the game needs of the card's memory leaves hardly any room. (`later`: what only stays there for later goes as soon as anything needs
+/// the room. With it a card is nearly always full.)
+fn memory_full(used: u64, budget: u64, later: u64) -> bool {
+    budget > 0 && used.saturating_sub(later) as f64 >= 0.9 * budget as f64
+}
+
 /// What the game runs at now, for the card beside the values.
 fn live_card(chinese: bool) -> Option<dmenu::Live> {
     let (rates, busy, memory) = crate::panels::f1::base::gpu::overlay::perf::live();
@@ -3890,6 +3933,7 @@ fn live_card(chinese: bool) -> Option<dmenu::Live> {
         figure: rates.map_or_else(|| "--".to_owned(), |r| format!("{:.0}", r.fps)),
         line,
         memory: memory.filter(|&(_, budget)| budget > 0).map(|(used, budget)| used as f32 / budget as f32),
+        memory_full: memory.is_some_and(|(used, budget)| memory_full(used, budget, crate::render::figures::kept().later)),
         memory_line,
     })
 }
@@ -3956,6 +4000,19 @@ fn output_size(s: &State) -> (u32, u32) {
 /// Whether DLSS or FSR upscales (the default is the layer's DLSS or FSR).
 fn upscaler_on(s: &State) -> bool {
     opt_of(s, "upscaler").and_then(value_of).is_none_or(|v| v != 0.0)
+}
+
+/// Whether the simple view has the option. Who generates frames is only there once the player chose someone: with one that makes none here (XeSS)
+/// the row beside it says so, and this is where to change it.
+pub(super) fn simple(key: &str, chosen: bool) -> bool {
+    match key {
+        "frame_generator" => chosen,
+        _ => matches!(
+            key,
+            "resolution" | "frame_rate" | "frame_generation" | "reflex" | "upscaler" | "upscaler_mode" | "upscaler_sharpening" | "texture_detail"
+                | "motion_blur" | "exposure" | "color_temperature" | "gamma" | "reflection_quality" | "scaling_mode"
+        ),
+    }
 }
 
 /// Whether the option does nothing as the others stand.
@@ -4228,4 +4285,15 @@ fn text_box_view(s: &State) -> Option<dmenu::TextBox> {
         at: tb.at,
         hint: t(if s.menu.look.pad { "look.text_box.pad" } else { "look.text_box.keys" }).to_owned(),
     })
+}
+
+#[cfg(test)]
+mod memory_tests {
+    use super::memory_full;
+
+    #[test]
+    fn what_stays_for_later_does_not_fill_the_card() {
+        assert!(memory_full(95, 100, 0) && !memory_full(95, 100, 10) && !memory_full(80, 100, 0));
+        assert!(!memory_full(5, 0, 0) && !memory_full(5, 100, 10));
+    }
 }

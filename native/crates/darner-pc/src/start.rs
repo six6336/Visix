@@ -176,9 +176,9 @@ fn set_up() -> Result<Option<usize>, String> {
     at.own = player::begins(&at.data, &at.game);
     render::begins_again(&places);
     render::streamline::remembers_in(&places.pipelines);
-    // (Mods know the game by its size: ours would be another one's to them.)
-    if !system::program::shows_the_originals_size(own.info.size_of_image) {
-        tracing::warn!("mods: the program shows its own size, not the original's: mods that look for that do nothing");
+    // (Mods know the game by its size and its sections: ours would be another one's to them.)
+    if !system::program::shows_the_original(&own.info) {
+        tracing::warn!("mods: the program shows its own size or sections, not the original's: mods that look for those do nothing");
     }
     // (Others' changes go into the program as it is, before ours.)
     mods::load_mods();
@@ -215,6 +215,8 @@ fn set_up() -> Result<Option<usize>, String> {
         // (Only with `DARNER_SCENE`: a test's.)
         scene::install(base, image.info(), &game.temporary);
         system::install(title::BUILD, base, game)?;
+        #[cfg(feature = "bench-remote")]
+        crate::bench_remote::begins(base, image.info().size_of_image as usize);
         darner_input::install(base, host)?;
         achievements::tell_of_steps();
         scripthook::install(title::BUILD, base);

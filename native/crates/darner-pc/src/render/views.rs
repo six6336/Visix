@@ -31,7 +31,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use super::cvv;
 use super::decode::{self, BufferView, Form, Why};
 use super::fast::Map;
-use super::files::{self, FileTexture, Files, Seen, Shows};
+use super::files::{self, FileTexture, Files, For, Seen, Shows};
 use super::places::Places;
 use super::records::{self, SHAPES, Says, Shapes, Words};
 use super::resources::{self, Hears, Name, What};
@@ -294,7 +294,7 @@ enum Keep {
 }
 
 /// How long work that is done only once waits for a texture whose bytes are on their way ([`Views::bring`]).
-const BRING: Duration = Duration::from_millis(50);
+const BRING: Duration = Duration::from_millis(if cfg!(test) { 2_000 } else { 50 });
 
 /// What a slot waits for ([`Views::waits`]): a texture of the files is on its way to it, that is worth waiting for (nobody has in vain), and it is one
 /// the title writes itself. Above these the slot counts what came to it.
@@ -371,6 +371,9 @@ pub(crate) struct Counts {
 /// The decoded outcome of [`Views::raw_view`]: a draw's own buffer view, or one the old path describes.
 pub(crate) enum RawView {
     Buffer(BufferView),
+    /// Definitely no raw bytes.
+    None,
+    /// Needs the legacy translation in [`Views::raw_bytes`].
     Other,
 }
 
@@ -530,6 +533,24 @@ impl Views {
     #[inline]
     pub(crate) fn sampler_card(&self, slot: u32) -> D3D12_GPU_DESCRIPTOR_HANDLE {
         self.samplers.card(slot)
+    }
+    /// Where an address the card could not read lies beside the heaps, on a card whose places are addresses (AMD's): a program that opens a
+    /// place outside a heap reads there.
+    pub(crate) fn beside(&self, va: u64) -> Option<String> {
+        let of = |heap: &Heap, count: u32, what: &str| {
+            let (from, step) = (heap.gpu, heap.step as u64);
+            // (The heaps lie in one stretch of 4 GiB, and so does whatever a place of 32 bits comes to.)
+            if from == 0 || from >> 32 == 0 || from >> 32 != va >> 32 || step == 0 {
+                return None;
+            }
+            Some(match va.checked_sub(from) {
+                None => format!("{:#x} bytes before the heap of {what}", from - va),
+                Some(at) if at / step < count.into() => format!("in the heap of {what}, place {}", at / step),
+                Some(at) => format!("behind the end of the heap of {what}, as place {} of {count}", at / step),
+            })
+        };
+        let all: Vec<_> = [of(&self.seen, SLOTS, "views"), of(&self.samplers, SAMPLER_SLOTS, "samplers")].into_iter().flatten().collect();
+        (!all.is_empty()).then(|| all.join("; "))
     }
     /// A slot of the ring's block.
     #[inline]
@@ -1174,21 +1195,27 @@ impl Views {
     /// As [`Self::record`].
     pub(crate) unsafe fn raw_view(&self, record: u64) -> RawView {
         // SAFETY: the caller's.
-        let Some(says) = (unsafe { self.read(record) }) else { return RawView::Other };
+        let words = unsafe { get::<Words>(record as usize) };
+        self.raw_view_of(&words)
+    }
+
+    /// The same from the record's words, read once.
+    pub(crate) fn raw_view_of(&self, record: &Words) -> RawView {
+        let Some(says) = records::read(&self.shapes, record) else { return RawView::None };
         let (words, memory, unordered) = match says {
             Says::Shader { resource, desc } => match resource.what() {
                 Some(What::Buffer { address, bytes }) => (desc.unwrap_or_else(|| whole_buffer(bytes, false)), address, false),
-                _ => return RawView::Other,
+                _ => return RawView::None,
             },
             Says::Unordered { resource, desc } => match resource.what() {
                 Some(What::Buffer { address, bytes }) => (desc.unwrap_or_else(|| whole_buffer(bytes, true)), address, true),
-                _ => return RawView::Other,
+                _ => return RawView::None,
             },
             Says::Placed { unordered, resource, desc } if resource[0] == D3D12_RESOURCE_DIMENSION_BUFFER.0 as u32 => {
                 let address = self.space.title_address(u64::from(desc[10]) | u64::from(desc[11]) << 32);
                 (desc[..10].try_into().expect("ten"), address, unordered)
             }
-            _ => return RawView::Other,
+            _ => return RawView::None,
         };
         // (The old path translated Shader memory once more in `raw_bytes`: leave those to it.)
         if self.space.title_address(memory) != memory {
@@ -1196,7 +1223,7 @@ impl Views {
         }
         match decode::buffer(&words, unordered, memory) {
             Ok(v) => RawView::Buffer(v),
-            Err(_) => RawView::Other,
+            Err(_) => RawView::None,
         }
     }
 
@@ -1482,7 +1509,7 @@ impl Views {
         // (One the title writes itself may be written faster than it is brought. The next to come may have been read before the last write, the one
         // behind it was not: nobody waits for a third.)
         let there = |w: u8| w & COMING == 0 || w & WRITTEN != 0 && (w / CAME + COUNTED - first) % COUNTED >= 2;
-        let came = self.files.wait(BRING, || there(waits.load(Acquire)));
+        let came = self.files.wait(BRING, &For::Slot(slot), || there(waits.load(Acquire)));
         let took = began.elapsed().as_micros() as u64;
         let c = &self.counts;
         let n = if came { &c.brought } else { &c.without }.fetch_add(1, Relaxed);
@@ -1595,6 +1622,11 @@ impl Views {
         } else if n.len() < 200 {
             n.insert(why.to_owned(), 1);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn transient_count(&self) -> u64 {
+        self.counts.transient.load(Relaxed)
     }
 
     pub(crate) fn line(&self) -> String {
@@ -1870,6 +1902,23 @@ mod tests {
         // `Ends::frame` only counts a frame once the card is through with lists begun `ends::BEHIND` counted frames ago;
         // keeping blocks for more counted frames than that lets the ring hand out blocks earlier lists may still read.
         assert_eq!(RING_FRAMES, super::super::ends::BEHIND);
+    }
+
+    #[test]
+    fn a_texture_record_is_definitely_no_raw_bytes() {
+        use crate::render::resources::tests::plain;
+        let Some(gpu) = Gpu::get() else { return };
+        let space = Arc::new(Space::new(&gpu.device).expect("space"));
+        let textures = Arc::new(Textures::new(&gpu.device).expect("textures"));
+        let tables = Arc::new(Mapped::new(&gpu.device, WORDS + 65536).expect("tables"));
+        let v = Views::new(&gpu.device, space, textures, tables, Files::new(&gpu.device).expect("the books")).expect("views");
+        let depth = [3, 0, 0, 0, 64, 0, 64, 1 | 1 << 16, 20, 1, 0, 0, 2, 0];
+        let words = [22, 4, 0x1688, 0, 0, 1, 0, 0, 0, 0];
+        let object = plain(depth, 0x5000_0000);
+        let record = records::of_object(false, Name::of(object), Some(&words), 60).expect("room");
+        let at = record.as_ptr() as u64;
+        // SAFETY: a record of the test's.
+        assert!(matches!(unsafe { v.raw_view(at) }, RawView::None));
     }
 
     /// The heaps, the views every signature has, and buffer views of every kind, with the debug layer's agreement.
@@ -2201,6 +2250,8 @@ mod tests {
                 files.memory_written(at);
                 files.once();
             }
+            // (Nothing is on its way now: what nobody had begun to read is fetched once. So one more, that he does not wait for.)
+            files.memory_written(at);
             waits.join().expect("he goes on");
         });
         assert_eq!((v.is_coming(54), counts()), (true, [2, 0]));

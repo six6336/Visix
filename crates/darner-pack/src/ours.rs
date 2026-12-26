@@ -2,6 +2,8 @@
 //! program binds, and the structures for rays its `.views` file names. For a program that does not translate, what it binds is made
 //! from the game's own layout and an `.interface` file. (Darner's `shader_replace.rs` has the same rules, its README the files.)
 use std::collections::BTreeSet;
+use std::io::Read;
+use std::sync::LazyLock;
 
 use darner_shader::emit::sites::{RTAS_VIEWS, SLOT_RTAS};
 use darner_shader::emit::{
@@ -11,8 +13,15 @@ use darner_shader::{Container, FourCC, HwStage, NativeProgram, ResourceType, Roo
 
 use crate::bindings::Structure;
 
-
 include!(concat!(env!("OUT_DIR"), "/ours.rs"));
+
+/// Ours, their code inflated at the first use and kept as long as the program runs.
+static OURS: LazyLock<Vec<Ours>> = LazyLock::new(|| {
+    let mut all = Vec::with_capacity(SIZE);
+    let read = flate2::read::DeflateDecoder::new(&include_bytes!(concat!(env!("OUT_DIR"), "/ours.z"))[..]).read_to_end(&mut all);
+    assert!(read.is_ok() && all.len() == SIZE, "our own programs in this file are damaged: {read:?}");
+    ours(all.leak())
+});
 
 pub(crate) struct Ours {
     pub(crate) hash: u64,
@@ -25,6 +34,8 @@ pub(crate) struct Ours {
     registers: Option<&'static str>,
     /// The code of its raw form, if it has one, as it is and with its views at registers (`build.rs`).
     raw: [Option<&'static [u8]>; 2],
+    /// Of one that traces, the same with every ray a miss, for a card that refuses the other (`shaders/replace/no_rays.hlsli`).
+    no_rays: Option<&'static [u8]>,
 }
 
 /// Programs of which the ready pack has the plain translation, its views in the root signature, where our replacement opens each view through
@@ -78,6 +89,15 @@ pub(crate) fn has(hash: u64) -> bool {
     OURS.iter().any(|o| o.hash == hash) && !(emit::lean() && TRANSLATED.contains(&hash))
 }
 
+/// Whether a compiled program asks for a card that traces rays out of it.
+#[cfg(test)]
+pub(crate) fn traces(code: &[u8]) -> bool {
+    /// `D3D_SHADER_REQUIRES_RAYTRACING_TIER_1_1`.
+    const TIER_1_1: u64 = 0x10_0000;
+    let wants = Container::parse(code).ok().and_then(|c| c.part(FourCC::SFI0)?.data.first_chunk().map(|b| u64::from_le_bytes(*b)));
+    wants.is_some_and(|wants| wants & TIER_1_1 != 0)
+}
+
 /// Whether one of ours for program `hash` has a raw form.
 pub(crate) fn has_raw(hash: u64) -> bool {
     OURS.iter().any(|o| o.hash == hash && o.raw[0].is_some())
@@ -126,8 +146,17 @@ impl Ours {
         Some(Self { code: code?, tabled: self.tabled.and(tabled), raw: [None; 2], ..*self })
     }
 
+    /// Its code for this card.
+    fn code(&self) -> &'static [u8] {
+        self.no_rays.filter(|_| !emit::host_ray_queries()).unwrap_or(self.code)
+    }
+
+    /// The structures its code for this card traces: none where every ray is a miss.
     fn structures(&self) -> Result<Vec<Structure>, String> {
         let mut out = Vec::new();
+        if self.no_rays.is_some() && !emit::host_ray_queries() {
+            return Ok(out);
+        }
         for line in lines(self.views.unwrap_or_default()) {
             let (words, places) = match &line[..] {
                 ["heap"] => continue,
@@ -152,9 +181,9 @@ impl Ours {
                 host.root_srvs.push(SLOT_RTAS + s.k);
             }
         }
-        host.dxil = self.code.to_vec();
+        host.dxil = self.code().to_vec();
         // It binds what it declares: the lists its translation wants for walks through the game's memory are not among that.
-        let declared = declared(self.code)?;
+        let declared = declared(self.code())?;
         for (kind, list) in [(2, &mut host.root_cbvs), (4, &mut host.root_srvs), (7, &mut host.root_uavs)] {
             let mut own: Vec<u8> = declared.iter().filter(|d| d.0 == kind).map(|d| d.1).collect();
             own.sort_unstable();
@@ -305,4 +334,12 @@ impl Ours {
 #[cfg(test)]
 pub(crate) fn all() -> bool {
     !OURS.is_empty() && OURS.iter().all(|o| o.structures().is_ok() && declared(o.code).is_ok())
+}
+
+/// How many of ours trace, and whether each of them has a form that does not and binds nothing the other does not.
+#[cfg(test)]
+pub(crate) fn tracing() -> (usize, bool) {
+    let all: Vec<_> = OURS.iter().filter(|o| traces(o.code)).collect();
+    let fits = |o: &Ours| o.no_rays.is_some_and(|c| !traces(c) && declared(c).is_ok_and(|own| own.iter().all(|d| declared(o.code).is_ok_and(|usual| usual.contains(d)))));
+    (all.len(), all.iter().all(|o| fits(o)) && OURS.iter().filter(|o| !traces(o.code)).all(|o| o.no_rays.is_none()))
 }

@@ -41,6 +41,8 @@ pub enum Target {
     Sharpening,
     /// Live exposure brightness offset in EV (`crate::panels::f1::base::gpu::planes`): -2.0 to +2.0.
     Exposure,
+    /// How warm the finished picture is: -1 (blue) to 1 (yellow).
+    Warmth,
     HudPlacement,
     HudScale,
     /// The pictures frame generation makes to each of the title's frames
@@ -48,6 +50,10 @@ pub enum Target {
     FrameGeneration,
     /// What generates them (`crate::panels::f1::base::gpu::dlssfg`): 1 DLSS, 2 FSR.
     FrameGenerator,
+    /// Fewer of the title's frames where the finished ones, generated ones too, would be more than the screen shows: 0 off, 1 on.
+    UnderScreen,
+    /// Textures loaded for the screen's size and at every speed: 0 as the engine does it, 1 so.
+    SharperTextures,
     /// The levels below the title's choice every streamed texture is asked
     /// for (`crate::panels::f1::base::gpu::cardmem` `ask_texture_drop`): 0 to 2.
     TextureDetail,
@@ -94,12 +100,14 @@ impl Target {
             Target::UpscalerScale => Some("quality"),
             Target::Sharpening => Some("0.2"),
             Target::Exposure => Some("0.0 EV"),
+            Target::Warmth => Some("0%"),
             Target::HudPlacement => Some("centered"),
             Target::HudScale => Some("100%"),
             Target::Reflex => Some("on"),
             Target::FrameGeneration => Some("off"),
             // (No other generator is in this program.)
             Target::FrameGenerator => Some("dlss"),
+            Target::UnderScreen | Target::SharperTextures => Some("off"),
             Target::TextureDetail => Some("full"),
             Target::NvapiCvv => Some("off"),
             Target::FrameWarp => Some("off"),
@@ -123,8 +131,11 @@ impl Target {
             | Target::HudPlacement
             | Target::HudScale
             | Target::Exposure
+            | Target::Warmth
             | Target::FrameGeneration
             | Target::FrameGenerator
+            | Target::UnderScreen
+            | Target::SharperTextures
             | Target::TextureDetail
             | Target::NvapiCvv
             | Target::FrameWarp
@@ -381,6 +392,7 @@ const DARNERS: &[Setting] = &[
             c("3440x1440", size(3440, 1440)),
             c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
+            c("2560x1080", size(2560, 1080)),
             c("1920x1200", size(1920, 1200)),
             c("1920x1080", size(1920, 1080)),
             c("1664x936", size(1664, 936)),
@@ -424,7 +436,7 @@ const DARNERS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS, AMD FSR (FSR 4 on the AMD cards that have it, else FSR 3.1) or DittoSR (its folder dittosr beside darner.exe, or DARNER_DITTOSR_PATH). Off: nothing upscales; on Series X the scene is drawn at the full output size up to 3840x2160 with the title's own anti-aliasing (DARNER_NATIVE_1440P=0 keeps the title's two thirds, DARNER_RENDER_1080P=1 renders 1080 lines at a 1440-line output); on Series S the title's two thirds.",
+        about: "What upscales the picture: NVIDIA DLSS (RTX cards) or AMD FSR (FSR 4 where the card has it, else FSR 3.1). Off: the game's own upscaler, by the render scale. XeSS does nothing in this program.",
         target: Target::Upscaler,
         choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0)],
         when: When::Reset,
@@ -434,7 +446,7 @@ const DARNERS: &[Setting] = &[
         key: "upscaler_mode",
         page: Page::Picture,
         label: "Upscaler mode",
-        about: "Render size while DLSS, FSR or DittoSR upscales, each side as a part of the output's: native 1 (anti-aliasing alone), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels.",
+        about: "Render size while DLSS or FSR upscales, each side as a part of the output's: native 1 (anti-aliasing alone), ultra quality 0.77, quality 0.667, balanced 0.58, performance 0.5, ultra performance 0.333, to the nearest multiple of 16 pixels.",
         target: Target::UpscalerScale,
         choices: &[
             c("native", 1.0),
@@ -451,7 +463,7 @@ const DARNERS: &[Setting] = &[
         key: "upscaler_sharpening",
         page: Page::Picture,
         label: "Upscaler sharpening",
-        about: "Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. DittoSR sharpens by its own dittosr.ini (sharpness). The title's own sharpening never runs with an upscaler.",
+        about: "Sharpening of the upscaled picture: FSR's own under FSR, NVIDIA Image Scaling's under DLSS, none with the title's own upscaler. The title's own sharpening never runs with an upscaler.",
         target: Target::Sharpening,
         choices: &[
             c("off", 0.0),
@@ -490,6 +502,34 @@ const DARNERS: &[Setting] = &[
         env: Some("DARNER_HUD_SCALE"),
     },
     Setting {
+        key: "color_temperature",
+        page: Page::Picture,
+        label: "Color temperature",
+        about: "Makes the finished picture cooler (below 0: less yellow, more blue) or warmer, not the interface over it.",
+        target: Target::Warmth,
+        choices: &[
+            c("-100%", -1.0),
+            c("-80%", -0.8),
+            c("-60%", -0.6),
+            c("-50%", -0.5),
+            c("-40%", -0.4),
+            c("-30%", -0.3),
+            c("-20%", -0.2),
+            c("-10%", -0.1),
+            c("0%", 0.0),
+            c("+10%", 0.1),
+            c("+20%", 0.2),
+            c("+30%", 0.3),
+            c("+40%", 0.4),
+            c("+50%", 0.5),
+            c("+60%", 0.6),
+            c("+80%", 0.8),
+            c("+100%", 1.0),
+        ],
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "exposure",
         page: Page::Picture,
         label: "Exposure (EV)",
@@ -517,7 +557,7 @@ const DARNERS: &[Setting] = &[
         key: "frame_generation",
         page: Page::Picture,
         label: "Frame generation",
-        about: "Pictures generated between the title's frames: one to five to each (2x to 6x; FSR and DittoSR make one). Needs DLSS, FSR or DittoSR upscaling.",
+        about: "Pictures generated between the game's frames: with DLSS one to five to each (2x to 6x), as many as the card can; FSR makes one (2x). Needs DLSS or FSR as the upscaler.",
         target: Target::FrameGeneration,
         choices: &[c("off", 0.0), c("2x", 1.0), c("3x", 2.0), c("4x", 3.0), c("5x", 4.0), c("6x", 5.0)],
         when: When::Now,
@@ -527,11 +567,21 @@ const DARNERS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation, AMD FSR's, MVFG, the layer's own (any card, up to 6x), or DittoSR's (its ini's frame_gen=1). Each works with each upscaler.",
+        about: "What generates the pictures between the game's frames: NVIDIA's DLSS (RTX 40 and 50) or AMD's FSR (2x, on any card). XeSS makes none in this program: choose DLSS or FSR.",
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0)],
         when: When::Now,
         env: Some("DARNER_FRAME_GENERATOR"),
+    },
+    Setting {
+        key: "stay_under_screen",
+        page: Page::Picture,
+        label: "Stay under the screen's rate",
+        about: "Holds the game back so that the finished frames, generated ones too, stay just under what the screen shows. Never under 30 real ones.",
+        target: Target::UnderScreen,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "reflex",
@@ -562,6 +612,16 @@ const DARNERS: &[Setting] = &[
         choices: &[c("1.0°", 1.0), c("1.5°", 1.5), c("1.9°", 1.9), c("2.5°", 2.5), c("3.0°", 3.0), c("4.0°", 4.0)],
         when: When::Now,
         env: Some("DARNER_FRAME_WARP_MAX_DEG"),
+    },
+    Setting {
+        key: "sharper_textures",
+        page: Page::Picture,
+        label: "Sharper textures",
+        about: "Loads textures for the size of the screen, not of the smaller picture an upscaler starts from, and no longer holds them back at high speed. Takes more memory on the card.",
+        target: Target::SharperTextures,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
     },
     Setting {
         key: "texture_detail",
@@ -650,7 +710,7 @@ const DARNERS: &[Setting] = &[
         key: "taa",
         page: Page::Picture,
         label: "Temporal anti-aliasing",
-        about: "The title's temporal anti-aliasing: 0 turns it off, above 0 on. Under DLSS, FSR and DittoSR the title already runs its FidelityFX path instead of its own TAA2 pass, so leave it at default (the title's own value).",
+        about: "The title's temporal anti-aliasing: 0 turns it off, above 0 on. Under DLSS and FSR the title already runs its FidelityFX path instead of its own TAA2 pass, so leave it at default (the title's own value).",
         // graphics.taa: frame_settings_apply_sharpen_taa_fsr (> 0, == 1).
         target: field(0x4CC, Kind::I32),
         choices: &[c("0", 0.0), c("1", 1.0), c("2", 2.0)],
@@ -852,6 +912,19 @@ mod unsaid {
         for c in row.choices {
             let (w, h) = c.text.split_once('x').unwrap();
             assert_eq!(darner_game::settings::output_choice(c.text), Some((w.parse().unwrap(), h.parse().unwrap())));
+        }
+    }
+
+    /// What F1 names of the picture's light, rate and textures is what the program takes, with the same value.
+    #[test]
+    fn the_picture_s_light_has_the_same_steps_in_both_tables() {
+        for key in ["exposure", "color_temperature", "stay_under_screen", "sharper_textures"] {
+            let row = super::SETTINGS.iter().find(|s| s.key == key).unwrap();
+            let program = darner_game::settings::SETTINGS.iter().find(|s| s.key == key).unwrap();
+            for c in row.choices {
+                let pick = crate::settings::named(key, c.text).unwrap().unwrap_or_else(|| panic!("{key} = {}", c.text));
+                assert_eq!(program.choices[pick].value, c.value, "{key} = {}", c.text);
+            }
         }
     }
 

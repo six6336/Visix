@@ -6,7 +6,7 @@ pub(crate) mod awards;
 mod awards_glyphs;
 pub(crate) mod building;
 mod f1;
-pub(crate) use f1::set_by_rows;
+pub(crate) use f1::{benchmark_goes_on, set_by_rows};
 pub(crate) use f1::base::rig::{on_wine, windows_build};
 mod figures;
 mod limits;
@@ -34,7 +34,7 @@ use crate::achievements::page::{self as awards_page, Go};
 use figures::Figures;
 use load::Load;
 use notice::Notices;
-pub(crate) use notice::{brief, show as notice};
+pub(crate) use notice::{brief, lasting as lasting_notice, show as notice};
 use page::Page;
 
 /// A panel as it lies over a picture.
@@ -63,6 +63,8 @@ enum Event {
     Changed,
     /// A key went down or up.
     Key { vk: u8, down: bool },
+    /// The player's input method has finished these words.
+    Text(String),
     /// A pad asks for the menu, or to have it closed.
     Menu,
     /// The window is no longer in front: no key is held any more as far as it hears.
@@ -185,8 +187,13 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     const F9: usize = 0x78;
     const F10: usize = 0x79;
     const STILL_DOWN: isize = 1 << 30;
+    const IN_THE_MAKING: usize = 0xE5;
     if THREAD.get().is_none() {
         return false;
+    }
+    // (The input method has the key: what comes of it is [`typed`]. When it goes up it is an ordinary one.)
+    if message == WM_KEYDOWN && wparam == IN_THE_MAKING {
+        return open();
     }
     let again = lparam & STILL_DOWN != 0;
     let key = |down| tell(Event::Key { vk: which(wparam, lparam), down });
@@ -251,6 +258,13 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             false
         }
         _ => false,
+    }
+}
+
+/// Words the player's input method has finished, for the box that takes text.
+pub(crate) fn typed(text: String) {
+    if open() {
+        tell(Event::Text(text));
     }
 }
 
@@ -347,6 +361,7 @@ fn there(what: u32) -> Option<Go> {
         (f1::BACK, Go::Back),
         (f1::PREV_PAGE, Go::TabBefore),
         (f1::NEXT_PAGE, Go::TabAfter),
+        (f1::RESET, Go::Order),
     ];
     of.into_iter().find(|&(bit, _)| what & bit != 0).map(|(_, go)| go)
 }
@@ -357,6 +372,8 @@ struct Panels {
     /// The keys that are held, and the pad's buttons as they were.
     keys: Vec<u8>,
     pad: u32,
+    /// A box in the menu takes text, and the window was told.
+    typing: bool,
     /// What the menu was when it was painted last ([`f1::overlay::changed`]).
     menu: u64,
     /// The achievements' page as it was painted last.
@@ -423,6 +440,7 @@ impl Panels {
                 }
             }
             Some(Event::Away) => self.keys.clear(),
+            Some(Event::Text(text)) => f1::typed(&text),
             _ => {}
         }
         let limits = rows::limits();
@@ -512,6 +530,10 @@ impl Panels {
             f1::from_pad(self.keys.is_empty());
         }
         OPEN.store(f1::input_with_state(held, pads.buttons, &self.keys), Relaxed);
+        let typing = f1::takes_text();
+        if std::mem::replace(&mut self.typing, typing) != typing {
+            crate::system::window::takes_text(typing);
+        }
     }
 
     /// The keys and pads on the achievements' page. `key`: one that went down, and whether it was down already.

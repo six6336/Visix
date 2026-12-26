@@ -200,6 +200,11 @@ impl Reader {
         if let Some(script) = &self.script {
             pads[0] = Some(script.over(pads[0].unwrap_or_default()));
         }
+        // (As the script's: no player's hand, and without the focus.)
+        #[cfg(feature = "bench-remote")]
+        if let Some(over) = pads::outside() {
+            over(&mut pads);
+        }
         let hid = self.reports.first().map(|&(_, pad)| pad);
         let used = select_host_pads(mode, &mut pads, active, hid);
         Pads { all: joined_input(mode, &pads, hid), used }
@@ -237,6 +242,9 @@ pub(crate) fn begin(script: Option<Scripted>) {
 /// Reads everything for the frame that begins. The answer is the keyboard's keys.
 pub(crate) fn next() -> Keys {
     let window = keys::window();
+    // (A click or a key of whoever sits at the PC meanwhile is none of the test's.)
+    #[cfg(feature = "bench-remote")]
+    let window = window.filter(|_| pads::outside().is_none());
     let focused = window.is_some();
     let (out, (made, world)) = (crate::held_out(), crate::progress());
     FOCUSED.store(focused, Relaxed);
@@ -249,6 +257,7 @@ pub(crate) fn next() -> Keys {
         script.advance(Instant::now(), made, world);
     }
     reader.pads = pads::read(&mut reader.xbox);
+    crate::pad::note_other_pad(reader.pads.iter().any(Option::is_some));
     let now = reader.began.elapsed().as_micros() as u64;
     let Pads { all, used } = reader.pads(playstation::mode(), !pads::left_out(), now, playstation::pads_into);
     rumble::route(&reader.motors);
@@ -327,6 +336,8 @@ pub(crate) fn next() -> Keys {
         shown.ours = ours;
     }
     drop(guard);
+    // (The PlayStation pads' own threads want to know where the player sits, and whom they play.)
+    crate::seat::sample(|| !out && crate::vehicle::plays());
     asked.into_iter().for_each(crate::ask);
     keyboard
 }

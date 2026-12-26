@@ -34,6 +34,8 @@ use crate::title::get;
 
 #[path = "screen_generated.rs"]
 mod generated;
+#[path = "screen_over.rs"]
+mod over;
 use generated::{Engines, Generated};
 
 /// Buffers of the window: one is on the screen, one waits for it, one is drawn into.
@@ -160,12 +162,7 @@ impl Screen {
         slow::spent(On::Screen, began.elapsed());
         if let Err(why) = done {
             super::neural::not_run();
-            // (A device that is gone does not come back.)
-            // SAFETY: a plain query.
-            if unsafe { s.device.GetDeviceRemovedReason() }.is_err() {
-                super::neural::lost();
-                system::lost(&format!("a present: {why}{}", super::crash::told(&s.device)));
-            }
+            ends_if_gone(&s.device, &why);
             note(&mut s.whys, why);
         }
     }
@@ -184,6 +181,20 @@ impl Screen {
             s.air.all.len(),
             s.whys
         )
+    }
+}
+
+fn is_gone(device: &ID3D12Device) -> bool {
+    // SAFETY: a plain query.
+    unsafe { device.GetDeviceRemovedReason() }.is_err()
+}
+
+/// Something was not shown. If the card's device is gone, the game ends: it does not come back, and nothing would be seen of what runs on.
+fn ends_if_gone(device: &ID3D12Device, why: &str) {
+    if is_gone(device) {
+        let told = super::crash::told(device);
+        super::neural::lost();
+        system::lost(&format!("a present: {why}{told}"));
     }
 }
 
@@ -236,7 +247,8 @@ impl State {
         if self.chain.as_ref().is_some_and(|c| c.through) && streamline::is_over() {
             // (A window has one set of buffers at a time: these go first.)
             self.settle()?;
-            (self.chain, self.plain) = (None, None);
+            self.let_go();
+            self.plain = None;
         }
         self.has_front()?;
         let window = match &self.chain {
@@ -282,9 +294,8 @@ impl State {
         self.catch_up()?;
         let gathers = through && self.gathers();
         let inputs = if gathers { generate::take() } else { None };
-        let whole = canvas.is_filled();
         // (Apart from it, if there is something apart.)
-        let apart = inputs.is_some() && whole && (over.is_some() || !panes.is_empty());
+        let apart = inputs.is_some() && (over.is_some() || !panes.is_empty());
         // (A frame is not to be lost for it.)
         let plain = apart.then(|| self.plain(size, shown).map_err(streamline::retire).ok()).flatten();
         let chain = self.chain.as_ref().ok_or("there is no window")?;
@@ -378,7 +389,7 @@ impl State {
         let marked = reflex::present_begin();
         if through {
             let plain = plain.as_ref().map(|p| &p.0);
-            streamline::before_present(&streamline::Shows { frame: marked, size, inputs: inputs.as_ref(), plain, field: field.as_ref(), whole });
+            streamline::before_present(&streamline::Shows { frame: marked, size, inputs: inputs.as_ref(), plain, field: field.as_ref(), canvas });
         }
         // (Who sees to the times of generated pictures wants no wait here.)
         let done = chain.present(if through { streamline::on() } else { self.generated.on() });
@@ -386,6 +397,7 @@ impl State {
         if through && let Err(why) = &done {
             streamline::retire(why.clone());
         }
+        super::lead::whole(marked);
         done?;
         let between = if through { streamline::after_present() } else { 0 };
         (0..between).for_each(|_| frames::given(true));
@@ -403,6 +415,18 @@ impl State {
         self.front.as_mut().map_or(Ok(()), |front| front.air.settle(&front.queue))
     }
 
+    /// The window's buffers go: a window has one set at a time, and other ones are to come. (The card is through with every present.)
+    fn let_go(&mut self) {
+        let Some(mut chain) = self.chain.take() else { return };
+        chain.targets.clear();
+        // (Programs that draw into the window's buffers, as overlays do, hold them until these change their size, and hold them for good if they
+        // never do.)
+        // SAFETY: nobody of ours has a buffer any more.
+        if let Err(e) = unsafe { chain.swap.ResizeBuffers(chain.buffers, 8, 8, chain.format, flags(chain.tears)) } {
+            tracing::info!("PC renderer: the window's old buffers go as they are: {e}");
+        }
+    }
+
     /// The window has a queue of its own for as long as we make pictures. Its buffers belong to one queue, so they are made anew when that changes.
     fn has_front(&mut self) -> Result<(), String> {
         let through = self.chain.as_ref().is_some_and(|c| c.through) || self.chain.is_none() && streamline::live();
@@ -413,11 +437,12 @@ impl State {
         }
         self.catch_up()?;
         self.settle()?;
-        self.chain = None;
+        self.let_go();
         // (Numbers of the other queue's.)
         self.sheets.iter_mut().for_each(|s| s.until = 0);
         self.generated.anew();
         self.front = if wanted { Some(Front::new(&self.device)?) } else { None };
+        reflex::generates(wanted);
         Ok(())
     }
 }
@@ -799,6 +824,8 @@ struct Chain {
     buffers: u32,
     /// They are Streamline's, which generates at their present ([`streamline`]).
     through: bool,
+    /// They lie on the window and are not its own: it still has others that somebody holds.
+    _lies: Option<over::Over>,
     /// Presents so far; what the last answered; how Windows brought them to the screen.
     presents: Cell<u64>,
     answered: Cell<i32>,
@@ -820,45 +847,61 @@ impl Chain {
         }
         let own = factory.cast().map_err(err("a window's buffers"))?;
         let plain = Chain::made(device, &factory, (&own, queue, BUFFERS), window, size, format);
-        if plain.is_err()
-            && let Some(Ok(chain)) = by_streamline(true)
-        {
+        let Err(why) = &plain else { return plain };
+        if let Some(Ok(chain)) = by_streamline(true) {
             // (What it had of the window did not go: its buffers show pictures all the same, and it makes none.)
             tracing::warn!("PC renderer: the window's buffers stay Streamline's, which does nothing with them");
             return Ok(chain);
         }
-        plain
+        // (Somebody holds the ones before, and nothing would be seen any more but the last picture in them.)
+        match Chain::lies_on(device, &factory, (&own, queue), window, size, format) {
+            Ok(chain) => {
+                tracing::warn!("PC renderer: the window has buffers already that another program holds ({why}): ours lie on it");
+                Ok(chain)
+            }
+            Err(also) => {
+                static ONCE: std::sync::Once = std::sync::Once::new();
+                ONCE.call_once(|| tracing::warn!("PC renderer: buffers on the window: {also}"));
+                plain
+            }
+        }
+    }
+
+    /// Buffers that Windows' desktop lays on a window which has others.
+    fn lies_on(device: &ID3D12Device, factory: &IDXGIFactory5, (front, queue): (&IDXGIFactory2, &ID3D12CommandQueue), window: usize, size: [u32; 2], format: DXGI_FORMAT) -> Result<Chain, String> {
+        let desc = described(size, format, BUFFERS, false);
+        // SAFETY: a plain creation.
+        let swap = unsafe { front.CreateSwapChainForComposition(queue, &desc, None) }.map_err(err("a window's buffers"))?;
+        let lies = over::Over::new(window, &swap)?;
+        Chain::with(device, factory, swap, window, (size, format, BUFFERS, false), Some(lies))
     }
 
     /// `by`: whose factory and queue make them, and how many.
     fn made(device: &ID3D12Device, factory: &IDXGIFactory5, by: (&IDXGIFactory2, &ID3D12CommandQueue, u32), window: usize, size: [u32; 2], format: DXGI_FORMAT) -> Result<Chain, String> {
         let (front, queue, buffers) = by;
-        let hwnd = HWND(window as *mut _);
         // SAFETY: plain creations for a window of this process.
-        let mut chain = unsafe {
+        let (tears, swap) = unsafe {
             let mut can = BOOL(0);
             let asked = factory.CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, (&raw mut can).cast(), size_of::<BOOL>() as u32);
             let tears = asked.is_ok() && can.as_bool() && !on("DARNER_NO_TEARING");
-            let desc = DXGI_SWAP_CHAIN_DESC1 {
-                Width: size[0],
-                Height: size[1],
-                Format: format,
-                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
-                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                BufferCount: buffers,
-                SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                Flags: flags(tears).0 as u32,
-                ..Default::default()
-            };
-            let swap = front.CreateSwapChainForHwnd(queue, hwnd, &desc, None, None).map_err(err("a window's buffers"))?;
+            let desc = described(size, format, buffers, tears);
+            (tears, front.CreateSwapChainForHwnd(queue, HWND(window as *mut _), &desc, None, None).map_err(err("a window's buffers"))?)
+        };
+        Chain::with(device, factory, swap, window, (size, format, buffers, tears), None)
+    }
+
+    fn with(device: &ID3D12Device, factory: &IDXGIFactory5, swap: IDXGISwapChain1, window: usize, what: ([u32; 2], DXGI_FORMAT, u32, bool), lies: Option<over::Over>) -> Result<Chain, String> {
+        let (size, format, buffers, tears) = what;
+        // SAFETY: plain creations for a window of this process.
+        let mut chain = unsafe {
             // (Alt+Enter is the window's own affair: what DXGI makes of it shows nothing of a chain like this.)
-            if let Err(e) = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER) {
+            if let Err(e) = factory.MakeWindowAssociation(HWND(window as *mut _), DXGI_MWA_NO_ALT_ENTER) {
                 tracing::warn!("PC renderer: DXGI still handles Alt+Enter: {e}");
             }
             let desc = D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: buffers, ..Default::default() };
             let views = device.CreateDescriptorHeap(&desc).map_err(err("views of a window's buffers"))?;
             let swap = swap.cast::<IDXGISwapChain3>().map_err(err("a window's buffers"))?;
-            Chain { swap, window, size, format, tears, views, targets: Vec::new(), white: 0.0, buffers, through: false, presents: Cell::new(0), answered: Cell::new(0), brought: Cell::new(-1) }
+            Chain { swap, window, size, format, tears, views, targets: Vec::new(), white: 0.0, buffers, through: false, _lies: lies, presents: Cell::new(0), answered: Cell::new(0), brought: Cell::new(-1) }
         };
         chain.take(device)?;
         tracing::info!(
@@ -956,6 +999,20 @@ pub(super) fn on(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true"))
 }
 
+fn described(size: [u32; 2], format: DXGI_FORMAT, buffers: u32, tears: bool) -> DXGI_SWAP_CHAIN_DESC1 {
+    DXGI_SWAP_CHAIN_DESC1 {
+        Width: size[0],
+        Height: size[1],
+        Format: format,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+        BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+        BufferCount: buffers,
+        SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        Flags: flags(tears).0 as u32,
+        ..Default::default()
+    }
+}
+
 fn flags(tears: bool) -> DXGI_SWAP_CHAIN_FLAG {
     if tears { DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING } else { DXGI_SWAP_CHAIN_FLAG(0) }
 }
@@ -995,7 +1052,7 @@ impl Pass {
         let parameters = [
             D3D12_ROOT_PARAMETER1 {
                 ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
-                Anonymous: D3D12_ROOT_PARAMETER1_0 { Constants: D3D12_ROOT_CONSTANTS { Num32BitValues: 15, ..Default::default() } },
+                Anonymous: D3D12_ROOT_PARAMETER1_0 { Constants: D3D12_ROOT_CONSTANTS { Num32BitValues: 19, ..Default::default() } },
                 ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
             },
             // A panel's texels.
@@ -1171,8 +1228,16 @@ impl Pass {
             let beside = if places[0] < 1.0 && laid.over.is_some() { canvas::beside() } else { 0.0 };
             let by = picture[0] as f32 / size[0] as f32;
             let [width, height] = size.map(|n| (n as f32).to_bits());
-            let constants =
-                [slot, slot + 1, what, laid.white.to_bits(), width, height, wanted.times().to_bits(), fit, radar, edge, left, top, by.to_bits(), beside.to_bits(), wanted.lift.to_bits()];
+            let [red, green, blue] = wanted.tint(bright).map(f32::to_bits);
+            let lift = wanted.lift.to_bits();
+            #[rustfmt::skip]
+            let constants = [
+                slot, slot + 1, what, laid.white.to_bits(),
+                width, height, wanted.times().to_bits(), fit,
+                radar, edge, left, top,
+                by.to_bits(), beside.to_bits(), lift, 0,
+                red, green, blue,
+            ];
             list.SetDescriptorHeaps(&[Some(self.views.clone())]);
             list.SetGraphicsRootSignature(&self.signature);
             list.SetPipelineState(&pipeline);

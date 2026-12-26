@@ -392,6 +392,18 @@ fn a_texture_in_the_titles_memory_follows_what_the_title_writes() {
     let said = b.said();
     assert!(said.contains(&(5, 1, Some((0, u32::MAX)), false)) && said.iter().any(|s| s.0 == 6 && !s.3), "{said:?}");
     assert!(!Arc::ptr_eq(&first, &b.texture(handle).expect("another")));
+    assert_eq!(f.counts.plain.load(Relaxed), 2, "nobody had begun to read the first of the two");
+    // And once more while it is read already: that one comes behind it.
+    memory.copy_from_slice(&files[1].tiled);
+    b.port.memory_written(at);
+    let load = lock(&f.loads.0).pop_front().expect("one on its way");
+    f.lay(&load);
+    memory.copy_from_slice(&files[2].tiled);
+    b.port.memory_written(at);
+    f.settle();
+    b.holds(handle, &files[2], 0);
+    assert_eq!(f.counts.plain.load(Relaxed), 4);
+    b.said();
     // The same bytes again are no new texture, but whoever waits is told.
     let made = b.texture(handle).expect("the last");
     b.port.memory_written(at);
@@ -560,6 +572,91 @@ fn whoever_needs_a_texture_on_its_way_waits_for_it() {
     b.quiet();
 }
 
+/// Many are to go to the card, and one of the last is what a slot stands still for: it is the first to come. The others come as well.
+#[test]
+fn what_is_waited_for_comes_before_the_rest() {
+    let Some(b) = Bench::new() else { return };
+    let file = File::new(described(3, 256, 256, 1, 9, 98), 3);
+    let handles: Vec<u64> = (0..40).map(|_| b.port.hand_out(&file.range(Kind::Whole, 0, None))).collect();
+    for (&handle, slot) in handles.iter().zip(0u32..) {
+        b.read(handle, 0, &file.tiled, true);
+        b.port.issued(handle);
+        assert!(matches!(b.port.view(handle, slot, 1, None), Seen::Coming));
+    }
+    let shown = |slot: u32| lock(&b.slots.said).iter().any(|said| said.0 == slot);
+    std::thread::scope(|s| {
+        let one = s.spawn(|| b.port.wait(Duration::from_secs(5), &For::Slot(33), || shown(33)));
+        let other = s.spawn(|| b.port.now(handles[37], None, Duration::from_secs(5)).is_some());
+        std::thread::sleep(Duration::from_millis(30));
+        b.port.settle();
+        assert!(one.join().expect("he goes on") && other.join().expect("and he"));
+    });
+    let mut said: Vec<u32> = lock(&b.slots.said).iter().map(|s| s.0).collect();
+    said[..2].sort_unstable();
+    assert_eq!(said, [33, 37].into_iter().chain((0..40).filter(|n| ![33, 37].contains(n))).collect::<Vec<_>>());
+    b.holds(handles[33], &file, 0);
+    b.quiet();
+}
+
+/// A thread as high as the engine's workers has the processor of the one that brings textures and does not let go of it. Whoever waits for one gets it
+/// all the same, and afterwards that thread stands where it did.
+#[test]
+fn whoever_waits_lends_his_rank_to_those_who_bring() {
+    use std::sync::atomic::AtomicI32;
+
+    use windows::Win32::System::Threading::{
+        GetCurrentThread, GetThreadPriority, SetThreadAffinityMask, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL, THREAD_PRIORITY_HIGHEST,
+        THREAD_PRIORITY_TIME_CRITICAL,
+    };
+    let Some(b) = Bench::new() else { return };
+    let above = crate::engine::order::above_the_rest();
+    let engines = if above == THREAD_PRIORITY_TIME_CRITICAL { THREAD_PRIORITY_HIGHEST } else { THREAD_PRIORITY_ABOVE_NORMAL };
+    let file = File::new(described(3, 256, 256, 1, 9, 98), 3);
+    let handle = b.port.hand_out(&file.range(Kind::Whole, 0, None));
+    b.port.view(handle, 7, 1, None);
+    let shown = || lock(&b.slots.said).iter().any(|said| said.0 == 7 && said.2.is_some());
+    // SAFETY (all of them): the calling thread's own.
+    let rank = || unsafe { GetThreadPriority(GetCurrentThread()) };
+    let on_one = || unsafe { SetThreadAffinityMask(GetCurrentThread(), 2) };
+    let (stop, brought, after) = (AtomicBool::new(false), AtomicI32::new(i32::MIN), AtomicI32::new(i32::MIN));
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            on_one();
+            b.port.ranks.join();
+            let mut worker = Worker::default();
+            while !stop.load(Relaxed) {
+                worker.turn(&b.port.card, &mut |d| {
+                    brought.store(rank(), Relaxed);
+                    b.port.done(d);
+                });
+                worker.wait(&b.port.card);
+            }
+            after.store(rank(), Relaxed);
+        });
+        s.spawn(|| {
+            on_one();
+            // SAFETY: as above.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), engines) };
+            while !stop.load(Relaxed) {
+                std::hint::spin_loop();
+            }
+        });
+        let waits = s.spawn(|| b.port.wait(Duration::from_secs(2), &For::Slot(7), shown));
+        std::thread::sleep(Duration::from_millis(30));
+        let began = Instant::now();
+        b.read(handle, 0, &file.tiled, true);
+        b.port.issued(handle);
+        let came = waits.join();
+        println!("it came after {:.1} ms", began.elapsed().as_secs_f64() * 1000.0);
+        stop.store(true, Relaxed);
+        b.port.card.wake();
+        assert!(came.expect("he goes on"));
+    });
+    assert_eq!((brought.load(Relaxed), after.load(Relaxed)), (above.0, 0));
+    b.holds(handle, &file, 0);
+    b.quiet();
+}
+
 #[test]
 fn landed_pieces_are_counted_once() {
     let mut l = Landed::default();
@@ -584,4 +681,15 @@ fn blocks_of_memory_are_used_again() {
     assert_ne!(other.at, at);
     drop(other);
     assert_eq!(lock(&all.0).1, 8192 + 4096);
+}
+
+#[test]
+fn a_large_card_keeps_more_of_itself_free() {
+    const MIB: u64 = 1 << 20;
+    // Cards of 8, 12 and 16 GB: a gigabyte, as ever.
+    for room in [0, 7100, 11_000, 15_200] {
+        assert_eq!(reserve(room * MIB), RESERVE, "{room}");
+    }
+    assert_eq!(reserve(22_300 * MIB) / MIB, 3337);
+    assert_eq!(reserve(30_700 * MIB) / MIB, 6137);
 }

@@ -35,7 +35,8 @@ use crate::settings;
 
 pub use extra::{by_menu, set_by_menu};
 pub(crate) use extra::set_by_rows;
-pub(crate) use menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input_with_state};
+pub(crate) use bench_run::goes_on as benchmark_goes_on;
+pub(crate) use menu::{BACK, CONFIRM, DOWN, LEFT, NEXT_PAGE, PREV_PAGE, RESET, RESET_ALL, RIGHT, TOGGLE, UP, from_pad, input_with_state, takes_text, typed};
 
 /// An option's value: one of its choices, or none, which is what it is by itself.
 type Pick = Option<usize>;
@@ -239,6 +240,7 @@ fn display_choice(target: Target, text: &str) -> String {
 /// What stands beside an option of Darner's own: what it does now, where this program can say so.
 fn ours_status(target: Target) -> String {
     match target {
+        Target::UnderScreen => crate::render::frames::screen_status(),
         Target::FrameGeneration | Target::FrameGenerator => crate::render::generate::status(),
         _ => String::new(),
     }

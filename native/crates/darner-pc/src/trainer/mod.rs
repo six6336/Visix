@@ -504,6 +504,19 @@ pub fn ready() -> bool {
     READY.load(Ordering::Acquire)
 }
 
+/// The keys of the options whose bits are set.
+fn names_of(on: u128) -> Vec<&'static str> {
+    ACTIONS.iter().enumerate().filter(|&(i, _)| on >> i & 1 == 1).map(|(_, a)| a.key).collect()
+}
+
+#[test]
+fn the_log_names_the_switches_that_are_on() {
+    let bit = |key: &str| 1u128 << action_index(key).unwrap();
+    assert_eq!(names_of(0), Vec::<&str>::new());
+    assert_eq!(names_of(bit("skip_cutscenes")), ["skip_cutscenes"]);
+    assert_eq!(names_of(bit("skip_cutscenes") | bit("invincible")).len(), 2);
+}
+
 /// Hooks the title's script update and checks the trainer's script functions.
 ///
 /// # Safety
@@ -530,6 +543,10 @@ pub unsafe fn install(base: usize) {
     }
     READY.store(true, Ordering::Release);
     tracing::info!(functions = COUNT, missing, "trainer: on");
+    let kept = names_of(ON.load());
+    if !kept.is_empty() {
+        tracing::info!("trainer: on from the start: {}", kept.join(", "));
+    }
 }
 
 /// Whether switch `i` is on.
@@ -1297,6 +1314,12 @@ fn cutscene_can_be_asked() -> bool {
     }
 }
 
+/// Whether a cutscene plays, asked only while the title can answer. Every question about it goes through here: asked while the world loads
+/// it ends the game.
+pub(super) fn cutscene_now() -> bool {
+    cutscene_can_be_asked() && truthy(call(N::IsCutscenePlaying, &[]))
+}
+
 /// The look, on the script thread, as `call` needs.
 fn cutscene_poll() {
     if !CUTSCENES_WATCHED.load(Ordering::Relaxed) {
@@ -1313,7 +1336,7 @@ fn cutscene_poll() {
     }
     // (Before the world is there the title's function reads through a pointer it does not have yet, and the game ends.)
     let there = crate::render::frames::world_drawn() && call(N::PlayerPedId, &[]).is_some_and(|p| [p[0], p[1]] != [0, 0]);
-    CUTSCENE.store(there && cutscene_can_be_asked() && truthy(call(N::IsCutscenePlaying, &[])), Ordering::Relaxed);
+    CUTSCENE.store(there && cutscene_now(), Ordering::Relaxed);
 }
 
 /// Game controls held by keys (`gameinput::mouse::actions`): the input poll's

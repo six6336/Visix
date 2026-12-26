@@ -30,14 +30,18 @@ use super::fast::Map;
 use super::files_card::{Card, Done, Job, Made, Tex, Upload, Worker};
 use super::files_tiles::{self as tiles, Key, Read, Rows};
 use super::handles::{self, Content, CpuImage, HANDLE, Kind, Loaded, Range};
+use super::lend::Ranks;
+use super::promise;
 
 /// Whether the engine has a handle where it had an address.
 pub(crate) use super::handles::is_handle;
 
 /// Frames after which no list reads a slot any more that belonged to a handle the engine gave up.
 const FRAMES: u64 = 6;
-/// Of the card's memory, what textures nobody shows leave to everybody else.
+/// Of the card's memory, what textures nobody shows leave to everybody else at the least.
 const RESERVE: u64 = 1 << 30;
+/// A card that has more than this leaves a third of what is beyond it, too.
+const PLENTY: u64 = 12 << 30;
 /// The same if Windows does not say how much there is: bytes of such textures.
 const UNTOLD: u64 = 1 << 30;
 /// Bytes of loaded textures that wait for a thread to lay them out. (Past it whoever brings one does it himself.)
@@ -290,6 +294,12 @@ impl Store {
     }
 }
 
+/// What textures nobody shows leave free of the `room` the game has on the card. (One card of 24 GB stood still for half a second every few seconds
+/// once it was filled up to its last gigabyte, and hardly ever while it had more room. Smaller ones did not, and have less to spare.)
+fn reserve(room: u64) -> u64 {
+    RESERVE.max(room.saturating_sub(PLENTY) / 3)
+}
+
 /// The levels a handle is to have next: from `first` on, of which `new` (from, up to) come with reads of their own.
 struct Change {
     id: u64,
@@ -326,7 +336,9 @@ struct Plain {
     /// The [`sum`] of what it was made from the last time, and another one that was seen in its memory since.
     sum: Option<u64>,
     seen: Option<u64>,
-    /// It was written while the one before was on its way.
+    /// The one on its way has begun to be read: what is written from now on may not be in it.
+    begun: bool,
+    /// It was written since then: it comes once more.
     again: bool,
     /// The object it belonged to is gone: what lies in the memory now may be anything.
     left: bool,
@@ -437,6 +449,12 @@ fn record(all: &mut [(u16, Option<Box<Record>>)], handle: u64) -> Option<&mut Re
     let (n, generation) = handles::parts(handle)?;
     let (is, r) = all.get_mut(n as usize)?;
     if *is == generation { r.as_deref_mut() } else { None }
+}
+
+/// Whose texture somebody stands still for: what a handle, or a slot, is to show.
+pub(crate) enum For {
+    Handle(u64),
+    Slot(u32),
 }
 
 impl Books {
@@ -551,6 +569,8 @@ pub(crate) struct Files {
     /// Goes up with every texture the card is through with.
     done: (Mutex<u64>, Condvar),
     loads: (Mutex<VecDeque<Load>>, Condvar),
+    /// The threads that bring textures ([`Files::work`], [`Files::work_loads`]).
+    ranks: Ranks,
     staged: AtomicUsize,
     /// When somebody looked after the textures in the title's memory, and where he stopped.
     round: Mutex<(Instant, usize)>,
@@ -633,6 +653,11 @@ impl Files {
         self.card.memory()
     }
 
+    /// Of that, textures nobody has any more, which stay while there is room ([`Files::trim`]).
+    pub(super) fn kept_for_later(&self) -> u64 {
+        self.books().store.kept_bytes
+    }
+
     pub(crate) fn new(device: &ID3D12Device) -> Result<Arc<Files>, String> {
         Ok(Arc::new(Files {
             card: Card::new(device)?,
@@ -644,6 +669,7 @@ impl Files {
             tell: OnceLock::new(),
             done: Default::default(),
             loads: Default::default(),
+            ranks: Ranks::default(),
             staged: AtomicUsize::new(0),
             round: Mutex::new((Instant::now(), 0)),
             frame: AtomicU64::new(0),
@@ -918,7 +944,7 @@ impl Files {
             Some(&handle) => handle,
             None => {
                 let mut r = Record::new(key, Some(layout), Kind::Whole);
-                r.own = Some(Plain { address, sum: None, seen: None, again: false, left: true, alone: None });
+                r.own = Some(Plain { address, sum: None, seen: None, begun: false, again: false, left: true, alone: None });
                 let handle = books.insert(r)?;
                 books.plain.insert((address, key), handle);
                 handle
@@ -938,14 +964,15 @@ impl Files {
         self.books().plain.get(&(address, tiles::key(desc))).copied()
     }
 
-    /// What lies in the title's memory now is on its way to the card: at once, or behind the one that is.
+    /// What lies in the title's memory now is on its way to the card: at once, or behind the one that is. (One nobody has begun to read yet takes
+    /// it along: whoever waits for the last write waits for one less then.)
     fn read_again(&self, handle: u64, r: &mut Record) {
         let (Some(p), Some(layout)) = (&mut r.own, &r.layout) else { return };
-        p.again = r.flying > 0;
-        if p.again {
+        p.again = r.flying > 0 && p.begun;
+        if r.flying > 0 {
             return;
         }
-        r.flying = 1;
+        (r.flying, p.begun) = (1, false);
         let load = Load { handle, tex: Tex::new(&self.card, &r.key, layout, 0), layout: layout.clone(), bytes: Bytes::At(p.address) };
         lock(&self.loads.0).push_back(load);
         self.loads.1.notify_one();
@@ -954,6 +981,10 @@ impl Files {
     /// Lays out what lies in the title's memory, if it is not what is shown already.
     fn load_plain(&self, l: &Load, address: u64) {
         self.counts.plain.fetch_add(1, Relaxed);
+        // (Before a byte of it is read.)
+        if let Some(p) = self.books().get(l.handle).and_then(|r| r.own.as_mut()) {
+            p.begun = true;
+        }
         with_copy(address, l.layout.size as usize, |copy| {
             let new = {
                 let mut books = self.books();
@@ -1107,6 +1138,7 @@ impl Files {
 
     /// Sends textures to the card and shows them when they are there, until the process ends.
     pub(crate) fn work(&self) {
+        self.ranks.join();
         let mut worker = Worker::default();
         loop {
             if worker.turn(&self.card, &mut |d| self.done(d)) {
@@ -1166,6 +1198,7 @@ impl Files {
 
     /// Lays loaded textures and those in the title's memory out, and looks after the latter, until the process ends.
     pub(crate) fn work_loads(&self) {
+        self.ranks.join();
         loop {
             let load = {
                 let mut all = lock(&self.loads.0);
@@ -1185,7 +1218,7 @@ impl Files {
         }
     }
 
-    /// Textures nobody shows go when the card has no room for them.
+    /// Textures nobody shows go when the card has no room for them, or Windows hardly any memory left to promise: what lies on the card counts there too.
     fn trim(&self) {
         let budget = self.card.budget();
         let (_, spare) = self.card.memory();
@@ -1195,8 +1228,9 @@ impl Files {
         let kept = books.store.kept_bytes;
         let most = budget.map_or(UNTOLD, |(budget, used)| {
             let others = used.saturating_sub(spare + kept);
-            budget.saturating_sub(RESERVE).saturating_sub(others).saturating_sub(beside)
+            budget.saturating_sub(reserve(budget)).saturating_sub(others).saturating_sub(beside)
         });
+        let most = most.min(promise::may_stay(kept, spare));
         let gone = books.store.trim(most);
         self.counts.trimmed.fetch_add(gone, Relaxed);
     }
@@ -1266,17 +1300,43 @@ impl Files {
             enough || r.flying == 0 || r.shown.as_ref().is_some_and(|t| !r.coming(words, t))
         };
         if !ready() {
-            self.wait(limit, ready);
+            self.wait(limit, &For::Handle(handle), ready);
         }
         let tex = self.books().get(handle)?.shown.clone()?;
         shown(&tex, words)
     }
 
-    /// Waits until something is so that textures which arrive make so. Whether it is.
-    pub(crate) fn wait(&self, limit: Duration, mut so: impl FnMut() -> bool) -> bool {
+    /// What somebody stands still for goes before the rest that is not on its way to the card yet.
+    fn first(&self, who: &For) {
+        let mut books = self.books();
+        let mut wanted = |handle: u64| match who {
+            For::Handle(h) => *h == handle,
+            For::Slot(slot) => books.get(handle).is_some_and(|r| r.slots.contains_key(slot)),
+        };
+        {
+            // (Those of a handle keep their order. Which handle's is laid out sooner is nobody's business.)
+            let mut loads = lock(&self.loads.0);
+            if let Some(l) = loads.iter().position(|l| wanted(l.handle)).and_then(|n| loads.remove(n)) {
+                loads.push_front(l);
+            }
+        }
+        self.card.first(wanted);
+    }
+
+    /// Waits until something is so that textures which arrive make so. Whether it is. What is waited for goes first, and so do those who bring it.
+    pub(crate) fn wait(&self, limit: Duration, who: &For, mut so: impl FnMut() -> bool) -> bool {
+        /// It is looked for again so often: its rows may still be being laid out, and one the title writes itself may be wanted twice.
+        const LOOK: Duration = Duration::from_millis(1);
         let end = Instant::now() + limit;
-        let mut done = lock(&self.done.0);
+        let _waits = self.card.waits();
+        let (mut looked, mut lent) = (None::<Instant>, None);
         loop {
+            // (Without the lock below: whoever brings a texture wants both.)
+            if looked.is_none_or(|l| l.elapsed() >= LOOK) {
+                self.first(who);
+                looked = Some(Instant::now());
+            }
+            let done = lock(&self.done.0);
             if so() {
                 return true;
             }
@@ -1284,7 +1344,10 @@ impl Files {
             if left.is_zero() {
                 return false;
             }
-            done = self.done.1.wait_timeout(done, left).unwrap_or_else(|e| e.into_inner()).0;
+            if lent.is_none() {
+                lent = Some(self.ranks.lend());
+            }
+            drop(self.done.1.wait_timeout(done, left.min(LOOK)).unwrap_or_else(|e| e.into_inner()));
         }
     }
 
@@ -1513,7 +1576,7 @@ impl Files {
 
     pub(super) fn level_image(&self, handle: u64, level: u32) -> Option<CpuImage> {
         self.counts.images.fetch_add(1, Relaxed);
-        self.wait(LOOK, || self.books().get(handle).is_none_or(|r| r.flying == 0));
+        self.wait(LOOK, &For::Handle(handle), || self.books().get(handle).is_none_or(|r| r.flying == 0));
         let (tex, layout) = {
             let mut books = self.books();
             // (One with an object may be another by now: the title draws and copies into those.)

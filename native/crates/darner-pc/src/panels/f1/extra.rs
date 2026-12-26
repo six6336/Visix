@@ -50,6 +50,104 @@ pub const PRELOAD_WORKERS: &[(&str, &str)] = &[
 ];
 const ON_OFF: &[(&str, &str)] = &[("1", "menu.choice.on"), ("0", "menu.choice.off")];
 
+/// How strong a DualSense's triggers are: 10 as on a PlayStation 5, 20 all the controller has.
+const TRIGGER_STRENGTHS: &[(&str, &str)] = &[
+    ("10", "10"), ("off", "menu.choice.off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8"), ("9", "9"),
+    ("11", "11"), ("12", "12"), ("13", "13"), ("14", "14"), ("15", "15"), ("16", "16"), ("17", "17"), ("18", "18"), ("19", "19"), ("20", "20"),
+];
+
+/// The same for one trigger in one place.
+const OWN_TRIGGER_STRENGTHS: &[(&str, &str)] = &[
+    ("same", "look.intensity.follows"), ("off", "menu.choice.off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"),
+    ("8", "8"), ("9", "9"), ("10", "10"), ("11", "11"), ("12", "12"), ("13", "13"), ("14", "14"), ("15", "15"), ("16", "16"), ("17", "17"), ("18", "18"),
+    ("19", "19"), ("20", "20"),
+];
+
+/// The light bar's colour while one of the two people is played.
+const OWN_LIGHTBARS: &[(&str, &str)] = &[
+    ("same", "look.lightbar.follows"),
+    ("blue", "look.lightbar.blue"),
+    ("red", "look.lightbar.red"),
+    ("amber", "look.lightbar.amber"),
+    ("magenta", "look.lightbar.magenta"),
+    ("green", "look.lightbar.green"),
+    ("purple", "look.lightbar.purple"),
+    ("white", "look.lightbar.white"),
+];
+
+/// What a swipe on the touchpad can press.
+const SWIPES: [(&str, &str); 17] = [
+    ("off", "menu.choice.off"),
+    ("up", "look.padbind.button.up"),
+    ("down", "look.padbind.button.down"),
+    ("left", "look.padbind.button.left"),
+    ("right", "look.padbind.button.right"),
+    ("cross", "look.padbind.button.a"),
+    ("circle", "look.padbind.button.b"),
+    ("square", "look.padbind.button.x"),
+    ("triangle", "look.padbind.button.y"),
+    ("l1", "look.padbind.button.lb"),
+    ("r1", "look.padbind.button.rb"),
+    ("l2", "look.padbind.button.lt"),
+    ("r2", "look.padbind.button.rt"),
+    ("l3", "look.padbind.button.ls"),
+    ("r3", "look.padbind.button.rs"),
+    ("options", "look.padbind.button.menu"),
+    ("touchpad", "look.padbind.button.touchpad"),
+];
+
+/// [`SWIPES`], what this one presses by itself first.
+const fn swipes(by_itself: &str) -> [(&'static str, &'static str); 17] {
+    let mut out = SWIPES;
+    let mut at = 0;
+    while !same(SWIPES[at].0, by_itself) {
+        at += 1;
+    }
+    out[0] = SWIPES[at];
+    let mut i = 0;
+    while i < at {
+        out[i + 1] = SWIPES[i];
+        i += 1;
+    }
+    out
+}
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// A row's text (`what`: "label" or "about"). Some rows share one, and where Darner's classic way has a row that means another thing here, there is a
+/// text for here.
+pub(super) fn words(row: &str, what: &str) -> &'static str {
+    let of = match (row, what) {
+        ("ds_aim_trigger" | "ds_shoot_trigger" | "ds_brake_trigger" | "ds_gas_trigger", "about") => "ds_own_trigger",
+        ("ds_lightbar_first" | "ds_lightbar_second", "about") => "ds_lightbar_own",
+        ("ds_swipe_up" | "ds_swipe_down" | "ds_swipe_left" | "ds_swipe_right", "about") => "ds_swipe",
+        ("ds_swipe_up_hold" | "ds_swipe_down_hold" | "ds_swipe_left_hold" | "ds_swipe_right_hold", "about") => "ds_swipe_hold",
+        _ => row,
+    };
+    let there = |end: &str| crate::panels::f1::base::core::i18n::lookup(&format!("look.start.{of}.{what}{end}"));
+    there(".native").or_else(|| there("")).unwrap_or("?")
+}
+
+/// Rows that only Expert shows, or the page of the controls would be a long one for everybody.
+pub(super) const FINE: &[&str] = &[
+    "ds_aim_trigger", "ds_shoot_trigger", "ds_brake_trigger", "ds_gas_trigger", "ds_stiffness", "ds_lightbar_first", "ds_lightbar_second", "ds_phone",
+    "ds_police_radio", "ds_touch_speed", "ds_touch_invert", "ds_swipe_up", "ds_swipe_down", "ds_swipe_left", "ds_swipe_right", "ds_swipe_up_hold",
+    "ds_swipe_down_hold", "ds_swipe_left_hold", "ds_swipe_right_hold",
+];
+
 /// A part of the stats panel: shown (the default) or hidden.
 const SHOWN_HIDDEN: &[(&str, &str)] = &[("1", "look.value.shown"), ("0", "look.value.hidden")];
 /// Darner's stages of a renderer switch (F1 > Advanced): 2 first, its default.
@@ -205,41 +303,13 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("auto", "menu.choice.auto"), ("1", "menu.choice.on"), ("0", "menu.choice.off")],
         first: Some("DARNER_DS_TRIGGERS"),
     },
-    Start {
-        key: "ds_trigger_strength",
-        store: Store::Menu,
-        values: &[
-            ("strong", "look.intensity.strong"),
-            ("medium", "look.intensity.medium"),
-            ("weak", "look.intensity.weak"),
-            ("off", "menu.choice.off"),
-        ],
-        first: Some("DARNER_DS_TRIGGER_STRENGTH"),
-    },
-    Start {
-        key: "ds_trigger_strength_left",
-        store: Store::Menu,
-        values: &[
-            ("same", "look.intensity.same"),
-            ("strong", "look.intensity.strong"),
-            ("medium", "look.intensity.medium"),
-            ("weak", "look.intensity.weak"),
-            ("off", "menu.choice.off"),
-        ],
-        first: Some("DARNER_DS_TRIGGER_STRENGTH_LEFT"),
-    },
-    Start {
-        key: "ds_trigger_strength_right",
-        store: Store::Menu,
-        values: &[
-            ("same", "look.intensity.same"),
-            ("strong", "look.intensity.strong"),
-            ("medium", "look.intensity.medium"),
-            ("weak", "look.intensity.weak"),
-            ("off", "menu.choice.off"),
-        ],
-        first: Some("DARNER_DS_TRIGGER_STRENGTH_RIGHT"),
-    },
+    Start { key: "ds_link", store: Store::Menu, values: &[("auto", "menu.choice.auto"), ("bluetooth", "Bluetooth"), ("usb", "USB")], first: Some("DARNER_DS_LINK") },
+    Start { key: "ds_trigger_strength", store: Store::Menu, values: TRIGGER_STRENGTHS, first: Some("DARNER_DS_TRIGGER_STRENGTH") },
+    Start { key: "ds_aim_trigger", store: Store::Menu, values: OWN_TRIGGER_STRENGTHS, first: None },
+    Start { key: "ds_shoot_trigger", store: Store::Menu, values: OWN_TRIGGER_STRENGTHS, first: None },
+    Start { key: "ds_brake_trigger", store: Store::Menu, values: OWN_TRIGGER_STRENGTHS, first: None },
+    Start { key: "ds_gas_trigger", store: Store::Menu, values: OWN_TRIGGER_STRENGTHS, first: None },
+    Start { key: "ds_stiffness", store: Store::Menu, values: &[("off", "menu.choice.off"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("5", "5"), ("6", "6"), ("7", "7"), ("8", "8"), ("9", "9"), ("10", "10")], first: None },
     Start {
         key: "ds_lightbar",
         store: Store::Menu,
@@ -250,10 +320,16 @@ pub(super) const STARTS: &[Start] = &[
             ("red", "look.lightbar.red"),
             ("amber", "look.lightbar.amber"),
             ("magenta", "look.lightbar.magenta"),
+            ("green", "look.lightbar.green"),
+            ("purple", "look.lightbar.purple"),
             ("white", "look.lightbar.white"),
         ],
         first: Some("DARNER_DS_LIGHTBAR"),
     },
+    Start { key: "ds_lightbar_first", store: Store::Menu, values: OWN_LIGHTBARS, first: None },
+    Start { key: "ds_lightbar_second", store: Store::Menu, values: OWN_LIGHTBARS, first: None },
+    Start { key: "ds_police_lights", store: Store::Menu, values: ON_OFF, first: None },
+    Start { key: "ds_wanted_stars", store: Store::Menu, values: OFF_ON, first: None },
     Start {
         key: "ds_haptics",
         store: Store::Menu,
@@ -261,23 +337,21 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("DARNER_DS_HAPTICS"),
     },
     Start {
-        key: "haptics_gain",
+        key: "ds_haptics_boost",
         store: Store::Menu,
         values: &[
-            ("8", "+8 dB"),
-            ("0", "0 dB"),
-            ("4", "+4 dB"),
-            ("6", "+6 dB"),
-            ("10", "+10 dB"),
-            ("12", "+12 dB"),
-            ("14", "+14 dB"),
+            ("off", "menu.choice.off"),
+            ("low", "menu.choice.low"),
+            ("medium", "menu.choice.medium"),
+            ("high", "menu.choice.high"),
+            ("max", "look.intensity.max"),
         ],
-        first: Some("DARNER_HAPTICS_GAIN_DB"),
+        first: None,
     },
     Start {
         key: "ds_speaker",
         store: Store::Menu,
-        values: &[("both", "look.speaker.both"), ("pad", "look.speaker.pad"), ("0", "look.speaker.main")],
+        values: &[("pad", "look.speaker.pad"), ("both", "look.speaker.both"), ("0", "look.speaker.main")],
         first: Some("DARNER_DS_SPEAKER"),
     },
     Start {
@@ -297,6 +371,20 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("DARNER_DS_SPEAKER_VOLUME"),
     },
+    Start { key: "ds_phone", store: Store::Menu, values: ON_OFF, first: None },
+    Start { key: "ds_police_radio", store: Store::Menu, values: ON_OFF, first: None },
+    Start { key: "ds_mute_button", store: Store::Menu, values: OFF_ON, first: None },
+    Start { key: "ds_touchpad", store: Store::Menu, values: &[("1", "look.touchpad.both"), ("map", "look.touchpad.map"), ("swipes", "look.touchpad.swipes"), ("0", "menu.choice.off")], first: Some("DARNER_DS_TOUCHPAD") },
+    Start { key: "ds_touch_speed", store: Store::Menu, values: &[("5", "5"), ("1", "1"), ("2", "2"), ("3", "3"), ("4", "4"), ("6", "6"), ("7", "7"), ("8", "8"), ("9", "9"), ("10", "10")], first: None },
+    Start { key: "ds_touch_invert", store: Store::Menu, values: OFF_ON, first: None },
+    Start { key: "ds_swipe_up", store: Store::Menu, values: &swipes("up"), first: None },
+    Start { key: "ds_swipe_down", store: Store::Menu, values: &swipes("down"), first: None },
+    Start { key: "ds_swipe_left", store: Store::Menu, values: &swipes("left"), first: None },
+    Start { key: "ds_swipe_right", store: Store::Menu, values: &swipes("right"), first: None },
+    Start { key: "ds_swipe_up_hold", store: Store::Menu, values: &swipes("off"), first: None },
+    Start { key: "ds_swipe_down_hold", store: Store::Menu, values: &swipes("off"), first: None },
+    Start { key: "ds_swipe_left_hold", store: Store::Menu, values: &swipes("off"), first: None },
+    Start { key: "ds_swipe_right_hold", store: Store::Menu, values: &swipes("off"), first: None },
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("DARNER_MFG_UNLOCKER") },
     // Automatic (nothing kept): `crate::panels::f1::base::gpu::slfg` picks, Streamline on Windows when its files
     // are complete, else Darner's own path. Darner's path is kept as `darner`, not as the
@@ -428,7 +516,16 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "card_budget",
         store: Store::Menu,
-        values: &[("", "menu.value.default"), ("4096", "4096 MB"), ("6144", "6144 MB"), ("8192", "8192 MB"), ("10240", "10240 MB"), ("12288", "12288 MB")],
+        values: &[
+            ("", "menu.value.default"),
+            ("4096", "4096 MB"),
+            ("6144", "6144 MB"),
+            ("8192", "8192 MB"),
+            ("10240", "10240 MB"),
+            ("12288", "12288 MB"),
+            ("16384", "16384 MB"),
+            ("20480", "20480 MB"),
+        ],
         first: Some("--card-budget"),
     },
     // Darner's F1 > Memory rows (CARRY.md row 2 and the Memory tab). Each
@@ -464,13 +561,6 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "audio_heap_lock", store: Store::Menu, values: OFF_ON, first: Some("DARNER_AUDIO_HEAP_LOCK") },
     // Darner's PRECOMPILE WORKERS (Tools): the workers of the next shader preload
     // (`darner preload`, `DARNER_PRELOAD_JOBS`); auto is each step's own default.
-    // Which program the game is at the next start: this one, or the console's in Darner. `darner` reads it before anything else.
-    Start {
-        key: "engine",
-        store: Store::Menu,
-        values: &[("native", "look.start.engine.native"), ("classic", "look.start.engine.classic")],
-        first: Some("DARNER_ENGINE"),
-    },
     // Whose controls the keyboard and the mouse have at the next start.
     Start {
         key: "pc_controls",
@@ -663,15 +753,6 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("game", "look.start.weather.game"), ("rain", "look.start.weather.rain"), ("classic", "look.start.weather.varied")],
         first: Some("DARNER_WEATHER"),
     },
-    Start {
-        key: "graphics_preset",
-        store: Store::Menu,
-        values: &[
-            ("performance", "menu.choice.performance"),
-            ("restore", "look.preset.performance.restore"),
-        ],
-        first: None,
-    },
     // Darner's F1 > Advanced (for tests), in its order; `super::advanced` says
     // which work in this build and which wait for their feature (dimmed).
     // The add-ons the player owns on their console (`xstore`): off by default.
@@ -760,9 +841,6 @@ pub fn start_rows() -> Vec<StartRow> {
 
 /// The index of a start option's value as kept (0, the default, when not kept).
 pub(super) fn current(s: &State, i: usize) -> usize {
-    if STARTS[i].key == "graphics_preset" {
-        return usize::from(performance_backup_available(s));
-    }
     let o = &STARTS[i];
     if o.key == "panel_shown" {
         // (What shows now: F9 changes it too.)
@@ -1090,6 +1168,22 @@ pub(super) fn follows_controller(i: usize) -> bool {
     STARTS[i].first.is_some_and(|v| SET_BY_CONTROLLER.lock().unwrap_or_else(|e| e.into_inner()).contains(&v))
 }
 
+/// [`set`] by the player's own hand on the row: what does nothing without another option takes that one with it.
+pub(super) fn pick(s: &mut State, i: usize, to: usize) {
+    set(s, i, to);
+    let turns_on = |i: usize, to: usize| STARTS[i].values[to].0 == "1";
+    if STARTS[i].key == "rr_raw"
+        && turns_on(i, to)
+        && let Some(rr) = start("ray_reconstruction")
+        && !fixed(rr)
+        && !super::lighting::locked("ray_reconstruction")
+        && !turns_on(rr, current(s, rr))
+        && let Some(on) = STARTS[rr].values.iter().position(|v| v.0 == "1")
+    {
+        set(s, rr, on);
+    }
+}
+
 /// A start option set to its value `to` and kept.
 pub(super) fn set(s: &mut State, i: usize, to: usize) {
     let o = &STARTS[i];
@@ -1203,31 +1297,12 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         crate::render::generate::rest_in_cutscenes(value == "1");
         return;
     }
-    if o.key == "engine" {
-        super::base::engine::choose(value);
+    if o.key == "fg_backend" && value == "streamline" {
+        crate::render::streamline::picked();
     }
     if live_row(o.key) {
         set_live_row(s, o, to);
         tracing::info!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
-        return;
-    }
-    if o.key == "ds_trigger_strength" {
-        crate::panels::f1::base::modules::gameinput::set_dualsense_trigger_intensity(value);
-        tracing::info!("settings       menu: ds_trigger_strength -> {}", name(o.values[to].1));
-        return;
-    }
-    if let Some(right) = match o.key {
-        "ds_trigger_strength_left" => Some(false),
-        "ds_trigger_strength_right" => Some(true),
-        _ => None,
-    } {
-        crate::panels::f1::base::modules::gameinput::set_dualsense_trigger_side_intensity(right, value);
-        tracing::info!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
-        return;
-    }
-    if o.key == "ds_lightbar" {
-        crate::panels::f1::base::modules::gameinput::set_dualsense_lightbar((value != "dynamic").then_some(value));
-        tracing::info!("settings       menu: ds_lightbar -> {}", name(o.values[to].1));
         return;
     }
     if o.key == "ds_haptics" {
@@ -1243,18 +1318,6 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
         // At once, as in Darner.
         crate::panels::f1::base::modules::gameinput::set_key_stick_menu(value);
         tracing::info!("settings       menu: map_key_speed -> {}", name(o.values[to].1));
-        return;
-    }
-    if matches!(o.key, "ds_speaker" | "ds_speaker_volume") {
-        crate::panels::f1::base::modules::gameinput::set_dualsense_speaker(o.key == "ds_speaker_volume", value);
-        tracing::info!("settings       menu: {} -> {}", o.key, name(o.values[to].1));
-        return;
-    }
-    if o.key == "haptics_gain" {
-        if let Ok(db) = value.parse::<f32>() {
-            crate::panels::f1::base::modules::gameinput::set_dualsense_haptics_gain_db(db);
-        }
-        tracing::info!("settings       menu: haptics_gain -> {}", name(o.values[to].1));
         return;
     }
     tracing::info!("settings       menu: {} at the next start -> {}", o.key, name(o.values[to].1));
@@ -1280,93 +1343,6 @@ pub(super) fn alt_enter_switched(s: &mut State, borderless: bool) {
     }
     menu::set_value(s, o.key, (to != 0).then_some(o.values[to].0));
     tracing::info!("settings       Alt+Enter: display_mode -> {} (kept for the next start)", name(o.values[to].1));
-}
-
-const PERFORMANCE_SETTINGS: &[(&str, &str)] = &[
-    ("upscaler_mode", "ultra performance"),
-    ("texture_detail", "2 levels down"),
-];
-const PERFORMANCE_BACKUP_MARKER: &str = "performance_preset_backup";
-
-fn performance_backup_key(key: &str) -> String {
-    format!("{PERFORMANCE_BACKUP_MARKER}_{key}")
-}
-
-pub(super) fn performance_backup_available(s: &State) -> bool {
-    menu::value(s, PERFORMANCE_BACKUP_MARKER).as_deref() == Some("1")
-}
-
-/// Apply only the two graphics options with a documented, direct performance
-/// trade-off. Save their previous values in menu_style.ini for later restore.
-pub(super) fn apply_performance_preset(s: &mut State) {
-    let had_backup = performance_backup_available(s);
-    let targets: Vec<(usize, &str, super::Pick)> = PERFORMANCE_SETTINGS
-        .iter()
-        .filter_map(|&(key, value)| {
-            let index = s.opts.iter().position(|o| o.def.key == key)?;
-            let opt = &s.opts[index];
-            if opt.env.is_some() {
-                return None;
-            }
-            Some((index, key, super::parse(opt.def, value)?))
-        })
-        .collect();
-
-    if targets.is_empty() {
-        s.menu.note = Some(crate::panels::f1::base::core::i18n::text("look.preset.performance.fixed").to_owned());
-        return;
-    }
-
-    if !had_backup {
-        for &(index, key, _) in &targets {
-            let opt = &s.opts[index];
-            let previous = opt.wanted.map_or_else(
-                || "default".to_owned(),
-                |i| opt.def.choices[i].text.to_owned(),
-            );
-            menu::set_value(s, &performance_backup_key(key), Some(&previous));
-        }
-        menu::set_value(s, PERFORMANCE_BACKUP_MARKER, Some("1"));
-    }
-
-    for (index, _, value) in targets {
-        menu::change(s, index, value);
-    }
-    s.menu.note = Some(crate::panels::f1::base::core::i18n::text("look.preset.performance.applied").to_owned());
-}
-
-/// Restore the exact values captured before the first preset application.
-pub(super) fn restore_performance_preset(s: &mut State) {
-    if !performance_backup_available(s) {
-        s.menu.note = Some(crate::panels::f1::base::core::i18n::text("look.preset.performance.no_backup").to_owned());
-        return;
-    }
-
-    let previous: Vec<(usize, super::Pick)> = PERFORMANCE_SETTINGS
-        .iter()
-        .filter_map(|&(key, _)| {
-            let value = menu::value(s, &performance_backup_key(key))?;
-            let index = s.opts.iter().position(|o| o.def.key == key)?;
-            Some((index, super::parse(s.opts[index].def, &value)?))
-        })
-        .collect();
-
-    for (index, value) in previous {
-        menu::change(s, index, value);
-    }
-    for &(key, _) in PERFORMANCE_SETTINGS {
-        menu::set_value(s, &performance_backup_key(key), None);
-    }
-    menu::set_value(s, PERFORMANCE_BACKUP_MARKER, None);
-    s.menu.note = Some(crate::panels::f1::base::core::i18n::text("look.preset.performance.restored").to_owned());
-}
-
-pub(super) fn toggle_performance_preset(s: &mut State) {
-    if performance_backup_available(s) {
-        restore_performance_preset(s);
-    } else {
-        apply_performance_preset(s);
-    }
 }
 
 // ---------------------------------------------------------------- restart
@@ -1415,8 +1391,7 @@ fn restart_with(switch: Option<&str>, forget: Option<&str>) -> bool {
 
 /// [`restart_with`], and with `profile` the new start plays as that profile.
 fn restart_full(switch: Option<&str>, forget: Option<&str>, profile: Option<&str>) -> bool {
-    let Ok(own) = std::env::current_exe() else { return false };
-    let exe = super::base::engine::program(own);
+    let Ok(exe) = std::env::current_exe() else { return false };
     let mut cmd = std::process::Command::new(exe);
     cmd.args(std::env::args_os().skip(1));
     if let Some(forget) = forget {
