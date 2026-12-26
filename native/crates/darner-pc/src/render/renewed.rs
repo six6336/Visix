@@ -18,6 +18,8 @@
 //! vkd3d-proton RADV can read old values between two rounds, which deforms faces; ours keeps the first 4096 words in group memory. Nobody
 //! has seen the fault on another PC, and the pack's stays there. Its source is beside it in `shaders/programs`.
 //!
+//! The two filters also hand a neighbour the value of a pixel that finished early (MaximiliumM, larp-more-better 683, by way of Suspect 2.3.0).
+//!
 //! They are made with `dxc -T cs_6_6 -E main -HV 2021 -O3 -Qstrip_reflect -Qstrip_debug -DDARNER_VIEW_HEAP_SIZE=1000000u -I shaders/replace`
 //! from `shaders/replace/<hash>.compute.hlsl`, those with `.tabled` with `-DDARNER_PACK_TABLES` too, as `crates/darner-pack/build.rs` makes them.
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};

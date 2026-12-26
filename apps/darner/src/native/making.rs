@@ -56,7 +56,8 @@ pub(super) const STEPS: [Step; 1] = [
     // word for the kind of card, which got a second half: with another word everything is made again, and nothing is taken from the file before.)
     // (Visix Hustler: 6 for both. The projected decals' tiles by our own programs, and lamps past the sixteenth of a tile. Not 5: a file of VisixNative's
     // version 4 is not one this may take programs from.)
-    Step { file: "render.pack", tag: b"HUSTLER2", version: 6, nvidia: 6, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
+    // (7 for both: the six programs that cull far trees and plants, whose halves of a group did not wait for each other. All else is taken from 6's.)
+    Step { file: "render.pack", tag: b"HUSTLER2", version: 7, nvidia: 7, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
 /// The raw forms of the programs behind the reflections, for players who want those (`rr_raw`): the program does without. The other pack stays as it

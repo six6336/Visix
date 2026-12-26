@@ -1,6 +1,7 @@
-//! Three small mistakes of the engine's, put right where they are made: a crash, black glass under water, and hair the sun shines through.
+//! Small mistakes of the engine's, put right where they are made: three crashes, black glass under water, hair the sun shines through, and shadows of still
+//! things that show dots.
 //!
-//! All came here from Visix, where players had them (GPL-3.0-or-later). Each compares the code it changes, and that around it which it relies on; one that
+//! The first three came here from Visix, where players had them (GPL-3.0-or-later). Each compares the code it changes, and that around it which it relies on; one that
 //! does not fit is left out with a line in the log, for the game runs without any of them.
 //!
 //! **A child that is gone** (`DARNER_CHILD_GUARD=0`: as the engine has it). An entity made of others passes its state on to each of them by a virtual call,
@@ -14,6 +15,20 @@
 //! **Hair in the sun's shadows** (`DARNER_HAIR_SUN_SHADOWS=0`). The sun's shadows of hair are only worked out in boxes around it, and those are only made
 //! while the shadows of other lights are above the lowest quality. At the lowest, hair with the sun behind it glows. Now they are always made; the shadows of
 //! the other lights are as they were. (LARPing Man Bad 0.8.1, `hair.rs`, by way of Visix.)
+//!
+//! **The first speed** (`DARNER_FIRST_SPEED=0`). A drawable keeps how far it moved since the frame before, which the ray traced passes read. One just made, as when
+//! an object changes to its next level of detail, has no place before, so its whole position on the map is taken for its speed, and as a still thing is not looked
+//! at again it stays: the sun's shadow of a fence is dots for as long as the camera moves. Such a one gets nought, and so does a move of 64 m or more in one frame.
+//! (manupa14, larp-more-better 578, by way of Suspect 2.3.0.)
+//!
+//! **A type that is not found** (`DARNER_KIND_LOOKUP_GUARD=0`). Three tables are asked in turn, and of the third a byte is read even where it had no answer. No answer
+//! is an entry with 255 there now, the engine's own word for no type. (tomk134's Polka, by way of Suspect 2.3.0.)
+//!
+//! **The handle of no model** (`DARNER_MODEL_NONE_GUARD=0`). Asked whether that one is loaded, the engine reads 16 GB behind its table. Now it says no, as for a model
+//! that has not come yet. (The Kelvaroq contributors, by way of Suspect 2.3.0.)
+//!
+//! (All of these GPL-3.0-or-later.)
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
 
 /// `mov rax, [r15]`, `call [rax+0x28]`: state is passed on.
 const PASS_ON: usize = 0xDA_B0EE;
@@ -46,6 +61,39 @@ const HAIR_OLD: [u8; 35] = [
 ];
 /// `mov eax, [rbp-0x10]; mov ecx, 0x10000000; jmp <behind the block>; nop`, over its first three instructions: the rest is not reached any more.
 const HAIR_NEW: [u8; 15] = [0x8B, 0x45, 0xF0, 0xB9, 0x00, 0x00, 0x00, 0x10, 0xEB, 0x1E, 0x0F, 0x1F, 0x44, 0x00, 0x00];
+
+/// `mov [rdi+0xF4], eax`: how far a drawable moved goes into it, three signed parts of nine bits and their exponent in the top five. `rsi` is its old matrix,
+/// whose place stands at +0x30. The engine needs neither `eax`, `ecx` nor the flags behind it.
+const SPEED: usize = 0x8_FBD8;
+const SPEED_OLD: [u8; 6] = [0x89, 0x87, 0xF4, 0x00, 0x00, 0x00];
+/// `mov ecx, [rsi+0x30]; or ecx, [rsi+0x34]; or ecx, [rsi+0x38]; jz none; cmp eax, 22 << 27; jb keep; none: xor eax, eax; keep: mov [rdi+0xF4], eax; ret`.
+const SPEED_STUB: [u8; 27] = [
+    0x8B, 0x4E, 0x30, 0x0B, 0x4E, 0x34, 0x0B, 0x4E, 0x38, 0x74, 0x07, 0x3D, 0x00, 0x00, 0x00, 0xB0, 0x72, 0x02, 0x31, 0xC0, 0x89, 0x87, 0xF4, 0x00, 0x00, 0x00, 0xC3,
+];
+
+/// The call of the third table's search; behind it `mov al, [rax+0x0E]`.
+const KIND: usize = 0x56_EDA6;
+const KIND_OLD: [u8; 5] = [0xE8, 0x75, 0xE4, 0x35, 0x02];
+const KIND_BEHIND: [u8; 3] = [0x8A, 0x40, 0x0E];
+const THIRD: usize = 0x28C_D220;
+static NO_KIND: [u8; 16] = [0xFF; 16];
+static SEARCH: AtomicUsize = AtomicUsize::new(0);
+
+/// From its entry to its read of the table: the low 28 bits of the handle, all set for no model, lead to [`NO_MODEL`].
+const LOADED: usize = 0x4E6_8560;
+const LOADED_IS: [u8; 38] = [
+    0x56, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x89, 0xC8, 0x89, 0xCE, 0x25, 0xFF, 0xFF, 0xFF, 0x0F, 0x3D, 0xFF, 0xFF, 0xFF, 0x0F, 0x74, 0x4B, 0x48, 0x8B, 0x0D, 0x1B, 0x40,
+    0xD6, 0x05, 0x89, 0xC0, 0xB3, 0x01, 0x66, 0x83, 0x3C, 0x81, 0xFF,
+];
+/// Its way out: `mov eax, ebx; add rsp, 0x28; pop rbx; pop rsi; ret`.
+const LEAVE: usize = 0x4E6_8593;
+const LEAVE_IS: [u8; 9] = [0x89, 0xD8, 0x48, 0x83, 0xC4, 0x28, 0x5B, 0x5E, 0xC3];
+/// `mov eax, -1; jmp` back to the read.
+const NO_MODEL: usize = 0x4E6_85C1;
+const NO_MODEL_OLD: [u8; 7] = [0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xEB, 0xAE];
+/// How often that was asked, and the count at which the log says it next.
+static NO_MODEL_ASKED: AtomicU64 = AtomicU64::new(0);
+static SAY_AT: AtomicU64 = AtomicU64::new(1);
 
 /// Whether these bytes are there.
 ///
@@ -87,6 +135,59 @@ unsafe fn hair(base: usize) -> Result<(), String> {
     }
 }
 
+/// # Safety
+/// See [`children`].
+unsafe fn first_speed(base: usize) -> Result<(), String> {
+    // SAFETY: the caller's; a whole instruction, entered at its start only.
+    unsafe { darner_loader::call_stub(base + SPEED, &SPEED_OLD, &SPEED_STUB) }.map_err(|e| e.to_string())
+}
+
+extern "system" fn third_table(list: usize, which: u32) -> *const u8 {
+    // SAFETY: the engine's own search, stored before the call came here, with its own arguments.
+    let search: extern "system" fn(usize, u32) -> *const u8 = unsafe { std::mem::transmute(SEARCH.load(Acquire)) };
+    let found = search(list, which);
+    if found.is_null() { NO_KIND.as_ptr() } else { found }
+}
+
+/// # Safety
+/// See [`children`].
+unsafe fn kind(base: usize) -> Result<(), String> {
+    // SAFETY: the caller's; the function has the signature of the one called.
+    unsafe {
+        is_there(base, KIND + KIND_OLD.len(), &KIND_BEHIND)?;
+        SEARCH.store(base + THIRD, Release);
+        darner_loader::call_site(base + KIND, &KIND_OLD, third_table as *const () as usize).map_err(|e| e.to_string())
+    }
+}
+
+/// `mov rax, asked; lock inc qword [rax]; xor eax, eax; add rsp, 0x30; pop rbx; pop rsi; ret`: not loaded, and out of the check, the call here dropped with its frame.
+fn no_model_stub(asked: usize) -> Vec<u8> {
+    let mut code = vec![0x48, 0xB8];
+    code.extend((asked as u64).to_le_bytes());
+    code.extend([0xF0, 0x48, 0xFF, 0x00, 0x31, 0xC0, 0x48, 0x83, 0xC4, 0x30, 0x5B, 0x5E, 0xC3]);
+    code
+}
+
+/// # Safety
+/// See [`children`].
+unsafe fn no_model(base: usize) -> Result<(), String> {
+    // SAFETY: the caller's; two whole instructions, entered at the first by the check's own branch only. The stub leaves for the check's caller.
+    unsafe {
+        is_there(base, LOADED, &LOADED_IS)?;
+        is_there(base, LEAVE, &LEAVE_IS)?;
+        darner_loader::call_stub(base + NO_MODEL, &NO_MODEL_OLD, &no_model_stub(NO_MODEL_ASKED.as_ptr() as usize)).map_err(|e| e.to_string())
+    }
+}
+
+/// Once a frame: says how often a crash was kept from happening, the first time and whenever that has doubled.
+pub(crate) fn frame() {
+    let asked = NO_MODEL_ASKED.load(Relaxed);
+    if asked >= SAY_AT.load(Relaxed) {
+        SAY_AT.store(asked.saturating_mul(2), Relaxed);
+        tracing::warn!("the engine: asked {asked} times so far whether no model is loaded; each would have ended the game at +0x4e68581");
+    }
+}
+
 fn wanted(said: Option<&str>) -> bool {
     said.is_none_or(|v| v.trim() != "0")
 }
@@ -94,10 +195,13 @@ fn wanted(said: Option<&str>) -> bool {
 /// # Safety
 /// See [`super::install`].
 pub(super) unsafe fn install(base: usize) {
-    let all: [(&str, &str, unsafe fn(usize) -> Result<(), String>); 3] = [
+    let all: [(&str, &str, unsafe fn(usize) -> Result<(), String>); 6] = [
         ("DARNER_CHILD_GUARD", "a child entity that is gone is passed over", children),
         ("DARNER_WATER_GLASS", "glass seen from under water shows what is behind it", glass),
         ("DARNER_HAIR_SUN_SHADOWS", "hair is in the sun's own shadows whatever the other lights' are", hair),
+        ("DARNER_FIRST_SPEED", "an object that had no place the frame before stands still", first_speed),
+        ("DARNER_KIND_LOOKUP_GUARD", "a type that is not found is no type", kind),
+        ("DARNER_MODEL_NONE_GUARD", "no model is a model that is not loaded", no_model),
     ];
     for (name, what, fix) in all {
         if !wanted(std::env::var(name).ok().as_deref()) {
@@ -217,5 +321,82 @@ mod tests {
     #[test]
     fn what_is_passed_over_ends_at_the_loops_ends() {
         assert_eq!((PASS_ON + 5 + PASS_ON_STUB[15] as usize, ASK + 5 + ASK_STUB[16] as usize), (0xDA_B11F, 0xDA_B196));
+    }
+
+    /// The stand-in on the processor: what it keeps for a drawable that was at `old`. (The engine's word: three parts of nine bits, their exponent on top.)
+    fn kept(old: [f32; 3], word: u32) -> u32 {
+        // push rsi; push rdi; mov rsi, rcx; mov rdi, rdx; mov eax, [rcx+0x40]; call stub; pop rdi; pop rsi; ret; stub.
+        let code = [&[0x56, 0x57, 0x48, 0x89, 0xCE, 0x48, 0x89, 0xD7, 0x8B, 0x41, 0x40, 0xE8, 3, 0, 0, 0, 0x5F, 0x5E, 0xC3][..], &SPEED_STUB].concat();
+        let mut matrix = [0u32; 17];
+        old.iter().zip(&mut matrix[12..15]).for_each(|(v, m)| *m = v.to_bits());
+        (matrix[15], matrix[16]) = (0x1234, word);
+        let mut drawable = [u32::MAX; 0x100 / 4];
+        run(&code, matrix.as_ptr() as usize, drawable.as_mut_ptr() as usize);
+        assert!(drawable.iter().enumerate().all(|(i, w)| i == 0xF4 / 4 || *w == u32::MAX));
+        drawable[0xF4 / 4]
+    }
+
+    #[test]
+    fn a_first_place_is_no_move_and_real_moves_stay() {
+        // A fence by the motel, as read from the engine's table: its place, not a speed.
+        assert_eq!(kept([0.0; 3], 0xE011_B54F), 0);
+        assert_eq!(kept([-5332.0, 3505.0, 66.0], 0xE011_B54F), 0);
+        assert_eq!(kept([0.0; 3], 0x9000_0100), 0);
+        for word in [0, 1, 0x5011_B54F, 0xAFFF_FFFF] {
+            assert_eq!(kept([-5332.0, 3505.0, 66.0], word), word);
+            assert_eq!(kept([0.0, 0.0, -7.0], word), word);
+        }
+        assert_eq!(kept([5.0; 3], 22 << 27), 0);
+        assert_eq!(SPEED_STUB[20..26], SPEED_OLD);
+    }
+
+    #[test]
+    fn no_answer_is_an_entry_of_no_type() {
+        extern "system" fn search(list: usize, which: u32) -> *const u8 {
+            if which == 7 { list as *const u8 } else { std::ptr::null() }
+        }
+        SEARCH.store(search as *const () as usize, Release);
+        let entry = [3u8; 16];
+        let at = entry.as_ptr() as usize;
+        assert_eq!(third_table(at, 7), entry.as_ptr());
+        // SAFETY: both have sixteen bytes.
+        assert_eq!(unsafe { [*third_table(at, 7).add(0xE), *third_table(at, 8).add(0xE)] }, [3, 0xFF]);
+        assert_eq!(KIND + 5 + i32::from_le_bytes(KIND_OLD[1..].try_into().unwrap()) as usize, THIRD);
+    }
+
+    /// The check with its three pieces where the engine has them: every handle is answered as before but that of no model, which read far behind the table.
+    #[test]
+    fn no_model_is_not_loaded_and_every_other_handle_is_asked_as_before() {
+        const TABLE: usize = 0xABC_C598;
+        const PAGE: usize = 4096;
+        let table: [u32; 4] = [0x0003_0001, 0x0007_FFFF, 0, 0xFFFF_FFFF];
+        let (first, last) = (LOADED & !(PAGE - 1), TABLE & !(PAGE - 1));
+        // SAFETY: addresses kept for this test, two pages of them made; whole instructions, run on this thread alone.
+        unsafe {
+            let pages = VirtualAlloc(None, last + PAGE - first, MEM_RESERVE, PAGE_EXECUTE_READWRITE) as usize;
+            assert_ne!(pages, 0);
+            let base = pages.wrapping_sub(first);
+            for page in [first, last] {
+                assert!(!VirtualAlloc(Some(base.wrapping_add(page) as *const _), PAGE, MEM_COMMIT, PAGE_EXECUTE_READWRITE).is_null());
+            }
+            let write = |rva: usize, bytes: &[u8]| std::ptr::copy_nonoverlapping(bytes.as_ptr(), base.wrapping_add(rva) as *mut u8, bytes.len());
+            write(LOADED, &[0x90; NO_MODEL - LOADED]);
+            write(LOADED, &LOADED_IS);
+            // (Behind the read, which is not looked at: setne bl.)
+            write(LOADED + LOADED_IS.len(), &[0x0F, 0x95, 0xC3]);
+            write(LEAVE, &LEAVE_IS);
+            write(NO_MODEL, &NO_MODEL_OLD);
+            write(TABLE, &(table.as_ptr() as u64).to_le_bytes());
+            let ask = std::mem::transmute::<usize, extern "system" fn(u32) -> u8>(base.wrapping_add(LOADED));
+            let all = || (0..4u32).map(|n| ask(n | 0x5000_0000)).collect::<Vec<_>>();
+            assert_eq!(all(), [1, 0, 1, 0]);
+            no_model(base).unwrap();
+            assert_eq!(all(), [1, 0, 1, 0]);
+            assert_eq!(NO_MODEL_ASKED.load(Relaxed), 0);
+            assert_eq!([0x0FFF_FFFFu32, 0xFFFF_FFFF].map(|handle| ask(handle)), [0, 0]);
+            assert_eq!(NO_MODEL_ASKED.load(Relaxed), 2);
+            assert!(no_model(base).is_err(), "not twice");
+            VirtualFree(pages as *mut _, 0, MEM_RELEASE).expect("freed");
+        }
     }
 }

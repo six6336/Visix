@@ -25,7 +25,7 @@ mod record_room;
 mod reflection_tiles;
 pub mod shapes;
 mod small;
-mod small_fixes;
+pub(crate) mod small_fixes;
 mod tables;
 mod textures;
 pub mod threads;

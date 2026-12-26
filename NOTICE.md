@@ -131,6 +131,10 @@ half of its name. The menu and the counter are Darner's; only their logo, name a
   number, its parameter names and the order of its two cameras follow reflex2-framewarp-reshade
   by chasmlol (`github.com/chasmlol/reflex2-framewarp-reshade`, MIT, Copyright (c) 2026
   chasmlol). No code was copied; Darner's pass is its own.
+- **From Suspect 2.3.0** (`github.com/DKSus17/Suspect`, GPL-3.0-or-later), changed on 2026-12-26: far trees and plants counted after both
+  halves of a group (manupa14, larp-more-better 571), no speed for a thing just made (manupa14, larp-more-better 578), the search for a type
+  that finds nothing (tomk134's Polka), the handle of no model (the Kelvaroq contributors, Kelvaroq-Resurrectum 0.4.0), and what a pixel that
+  finishes early hands on in the filters of lamps' shadows (MaximiliumM, larp-more-better 683). All GPL-3.0-or-later.
 
 Darner's own contributors are in the git history.
 
