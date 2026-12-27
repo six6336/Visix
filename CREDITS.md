@@ -302,7 +302,7 @@ From **tequila** by **Ememas07** (`Ememas07/tequila`, GPL-3.0), adapted for Visi
 - Ray-tracing field memory allocated atomically and released-before-allocation file textures not kept at zero bytes (`render/field.rs`, `render/files.rs`): **Fidelity** by **808squigg** (GPL-3.0-or-later), via Ememas07/tequila (`0eb78745`, `b89a9110`).
 - Moving objects (cars, people) entering ray-traced reflections from 1 degree at every quality (`engine/far_objects.rs`): **Ememas07/tequila** (`35d7f501`, GPL-3.0).
 - Compacting nearly empty buffer heaps when card memory is tight (`render/space/together.rs`, `space.rs`, `mapper.rs`, `recorder.rs`, `submit.rs`, `hooks.rs`): **Ememas07/tequila** (`df9a9679`, `547263fb`, GPL-3.0).
-- CPU overhead and renderer fixes (`render/views.rs`, `render/transfer.rs` and related modules): **albiiced**, via **Ememas07/tequila** (GPL-3.0; `d0448716`, `e18fc122`).
+- CPU overhead and renderer fixes (`render/views.rs`, `render/transfer.rs`, `render/mapper.rs`, `render/submit.rs` and related modules): **albiiced**, via **Ememas07/tequila** (GPL-3.0; `d0448716`, `e18fc122`, `a918dc47`).
 
 ## The PS5 Pro preset
 

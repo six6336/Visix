@@ -73,6 +73,10 @@ pub(crate) struct Mapper {
     works: AtomicBool,
     /// The last value the queue was asked for.
     told: AtomicU64,
+    /// Published before map returns, including rows detached by the worker
+    /// but not yet signalled. Never infer readiness from an empty rows list.
+    requested: AtomicU64,
+    reused: AtomicU64,
     calls: AtomicU64,
     asked: AtomicU64,
     waits: AtomicU64,
@@ -130,6 +134,8 @@ impl Mapper {
             telling: Mutex::new(()),
             works: AtomicBool::new(false),
             told: AtomicU64::new(0),
+            requested: AtomicU64::new(0),
+            reused: AtomicU64::new(0),
             calls: AtomicU64::new(0),
             asked: AtomicU64::new(0),
             waits: AtomicU64::new(0),
@@ -152,6 +158,7 @@ impl Mapper {
         }
         let mut p = self.pending();
         p.rows.extend(rows.iter().map(|&row| Asked { buffer: buffer.clone(), heap: heap.cloned(), row }));
+        self.requested.store(p.value, Release);
         let asleep = std::mem::take(&mut p.asleep);
         drop(p);
         self.asked.fetch_add(rows.len() as u64, Relaxed);
@@ -178,18 +185,50 @@ impl Mapper {
             p.wanted = false;
             (std::mem::take(&mut p.rows), p.value - 1)
         };
-        let heap = |a: &Asked| a.heap.as_ref().map_or(0, |h| h.as_raw() as usize);
-        let rows: Vec<_> = asked.iter().map(|a| (a.buffer.as_raw() as usize, heap(a), a.row)).collect();
-        for (n, rows) in calls(&rows) {
-            self.call(&asked[n].buffer, asked[n].heap.as_ref(), &rows);
+        // The common case is a contiguous region, sometimes thousands of
+        // tiles long. No conflict resolution, tile expansion or sorting needed.
+        if let [a] = asked.as_slice() {
+            if a.row.tiles != 0 {
+                self.call(&a.buffer, a.heap.as_ref(), std::slice::from_ref(&a.row));
+            }
+        } else {
+            let heap = |a: &Asked| a.heap.as_ref().map_or(0, |h| h.as_raw() as usize);
+            let rows: Vec<_> = asked.iter().map(|a| (a.buffer.as_raw() as usize, heap(a), a.row)).collect();
+            for (n, rows) in calls(&rows) {
+                self.call(&asked[n].buffer, asked[n].heap.as_ref(), &rows);
+            }
         }
         // SAFETY: our queue and fence.
-        let done = unsafe { self.queue.Signal(&self.fence, value) }.map_err(err("the mapping's signal"));
+        unsafe { self.queue.Signal(&self.fence, value) }.map_err(err("the mapping's signal"))?;
         self.told.store(value, Release);
-        done
+        Ok(())
     }
 
     fn call(&self, buffer: &ID3D12Resource, heap: Option<&ID3D12Heap>, rows: &[Row]) {
+        if let [row] = rows {
+            let start = D3D12_TILED_RESOURCE_COORDINATE { X: row.to, ..Default::default() };
+            let size = D3D12_TILE_REGION_SIZE { NumTiles: row.tiles, ..Default::default() };
+            let null = D3D12_TILE_RANGE_FLAG_NULL;
+            let flags = heap.is_none().then_some(&raw const null);
+            let from = heap.is_some().then_some(&raw const row.from);
+            // SAFETY: exactly one region and one range. All arguments live for the call.
+            unsafe {
+                self.queue.UpdateTileMappings(
+                    buffer,
+                    1,
+                    Some(&start),
+                    Some(&size),
+                    heap,
+                    1,
+                    flags,
+                    from,
+                    Some(&row.tiles),
+                    D3D12_TILE_MAPPING_FLAG_NONE,
+                )
+            };
+            self.calls.fetch_add(1, Relaxed);
+            return;
+        }
         let starts: Vec<_> = rows.iter().map(|r| D3D12_TILED_RESOURCE_COORDINATE { X: r.to, ..Default::default() }).collect();
         let sizes: Vec<_> = rows.iter().map(|r| D3D12_TILE_REGION_SIZE { NumTiles: r.tiles, ..Default::default() }).collect();
         let (from, tiles): (Vec<u32>, Vec<u32>) = rows.iter().map(|r| (r.from, r.tiles)).unzip();
@@ -290,6 +329,7 @@ impl Mapper {
                 let mut p = self.pending();
                 let v = p.value;
                 p.value += 1;
+                self.requested.store(v, Release);
                 v
             };
             self.queue.Signal(&self.fence, value).map_err(err("the moving tiles' signal"))?;
@@ -321,10 +361,16 @@ impl Mapper {
 
     /// Lists sent to `queue` from now on find all memory that was asked for before, and in it what the processor wrote.
     pub(crate) fn before(&self, queue: &ID3D12CommandQueue) -> Result<(), String> {
+        self.before_known(queue, &mut 0)
+    }
+
+    /// The caller serializes submissions to a single physical queue. A value
+    /// may be reused only on that queue, after a successful Wait or completion.
+    pub(crate) fn before_known(&self, queue: &ID3D12CommandQueue, known: &mut u64) -> Result<(), String> {
         if let Some(c) = &self.carrier {
             c.before(queue, |own| self.mapped(own))?;
         }
-        self.mapped(queue)
+        self.mapped_known(queue, known)
     }
 
     /// The bytes at `from` are copied to byte `at` of `to`, which is title address `address`: lists that are submitted from now on find them there.
@@ -355,19 +401,52 @@ impl Mapper {
 
     /// Lets `queue` wait for the memory alone.
     fn mapped(&self, queue: &ID3D12CommandQueue) -> Result<(), String> {
-        let n = self.hurried()?;
-        if self.done() >= n {
+        self.mapped_known(queue, &mut 0)
+    }
+
+    fn mapped_known(&self, queue: &ID3D12CommandQueue, known: &mut u64) -> Result<(), String> {
+        let target = self.requested.load(Acquire);
+        if *known >= target {
+            self.reused.fetch_add(1, Relaxed);
             return Ok(());
         }
-        self.waits.fetch_add(1, Relaxed);
-        // SAFETY: a queue of the same device; the signal for the value is on ours already, or the thread that puts it there is on its way. (A device that
-        // is gone lets nobody wait.)
-        unsafe { queue.Wait(&self.fence, n) }.map_err(err("a wait for mappings"))
+        let target = if self.works.load(Acquire) {
+            let n = self.hurried()?;
+            if *known >= n {
+                self.reused.fetch_add(1, Relaxed);
+                return Ok(());
+            }
+            n
+        } else {
+            if self.told.load(Acquire) < target {
+                self.tell()?;
+                if self.told.load(Acquire) < target {
+                    return Err("unpublished mapping fence".into());
+                }
+            }
+            target
+        };
+        // Later requests may belong to unrelated lists. Only depend on the
+        // epoch covering every mapping published at the start of this call.
+        if self.done() < target {
+            // SAFETY: a queue of the same device; the signal for the value is on ours already, or the thread that puts it there is on its way.
+            unsafe { queue.Wait(&self.fence, target) }.map_err(err("a wait for mappings"))?;
+            self.waits.fetch_add(1, Relaxed);
+        }
+        *known = target;
+        Ok(())
     }
 
     pub(crate) fn line(&self) -> String {
         let n = |v: &AtomicU64| v.load(Relaxed);
-        format!("mappings: {} rows in {} calls behind {} signals; a queue waited for them {} times", n(&self.asked), n(&self.calls), n(&self.told), n(&self.waits))
+        format!(
+            "mappings: {} rows in {} calls behind {} signals; a queue waited for them {} times, {} dependencies reused",
+            n(&self.asked),
+            n(&self.calls),
+            n(&self.told),
+            n(&self.waits),
+            n(&self.reused)
+        )
             + &self.carrier.as_ref().map_or(String::new(), |c| format!("; {}", c.line()))
     }
 }
@@ -390,6 +469,37 @@ pub(super) mod tests {
         for m in all.iter().filter(|(d, _)| *d == device.as_raw() as usize).filter_map(|(_, m)| m.upgrade()) {
             m.before(queue).expect("a wait");
         }
+    }
+
+    #[test]
+    fn same_queue_reuses_mapping_wait_only_until_next_publication() {
+        let Some(gpu) = Gpu::get() else { return };
+        let m = Mapper::new(&gpu.device).unwrap();
+        // This synthetic timeline must not be visible to concurrent tests
+        // using another queue on the same D3D12 device.
+        ALL.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, w)| !w.ptr_eq(&Arc::downgrade(&m)));
+        // SAFETY: fresh test queue owned until the test finishes.
+        let other: ID3D12CommandQueue =
+            unsafe { gpu.device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_COMPUTE, ..Default::default() }) }
+                .unwrap();
+        // Keep the fence pending until all waits are enqueued, then release
+        // before any assertion. Same fence on another queue requires its own wait.
+        let (mut a, mut b) = (0, 0);
+        let mut results = Vec::new();
+        for epoch in 1..=2 {
+            m.requested.store(epoch, Release);
+            m.told.store(epoch, Release);
+            results.push(m.before_known(&gpu.queue, &mut a));
+            results.push(m.before_known(&gpu.queue, &mut a));
+            results.push(m.before_known(&other, &mut b));
+        }
+        // SAFETY: no mapper worker in this test, only this CPU writer.
+        unsafe { m.fence.Signal(2) }.unwrap();
+        assert!(results.into_iter().all(|v| v.is_ok()));
+        assert_eq!((a, b, m.reused.load(Relaxed), m.waits.load(Relaxed)), (2, 2, 2, 4));
+        m.requested.store(3, Release);
+        assert!(m.before_known(&other, &mut b).is_err());
+        assert_eq!(b, 2);
     }
 
     #[test]
