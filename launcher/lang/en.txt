@@ -67,6 +67,7 @@ heap.done = Crash guard applied ({0} MB).
 heap.failed = Crash guard could not be applied (code {0}).
 vc.ask = The Microsoft Visual C++ runtime is missing on this computer; the game cannot start without it.\n\nOpen Microsoft's installer in the browser?\n{0}\n\nAfter installing it, press PLAY again.
 write.failed = Could not write to the Visix folder. Move it to a simple place such as C:\\Visix.
+in.source = Visix is inside its own source code folder ({0}) and cannot run there. Move the Visix folder outside it, to a simple place such as C:\\Visix, and start it from there.
 start.failed = The game could not be started.
 starting = The game is starting. The first start takes long: shaders are being prepared and the computer may seem frozen. Do not close it, wait.
 crashed = The game closed unexpectedly (code {0}).

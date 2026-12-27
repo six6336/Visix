@@ -67,6 +67,7 @@ heap.done = Çökme önlemi uygulandı ({0} MB).
 heap.failed = Çökme önlemi uygulanamadı (kod {0}).
 vc.ask = Bu bilgisayarda Microsoft Visual C++ çalışma dosyaları eksik; oyun onlarsız açılmaz.\n\nMicrosoft'un kurulum dosyası tarayıcıda açılsın mı?\n{0}\n\nKurduktan sonra OYNA'ya yeniden basın.
 write.failed = Visix klasörüne yazılamadı. Klasörü C:\\Visix gibi basit bir yere taşıyın.
+in.source = Visix, kendi kaynak kodu klasörünün içinde duruyor ({0}) ve orada çalışamaz. Visix klasörünü oradan çıkarıp C:\\Visix gibi basit bir yere taşıyın ve oradan açın.
 start.failed = Oyun başlatılamadı.
 starting = Oyun açılıyor. İlk açılış uzun sürer: gölgelendiriciler hazırlanır, bilgisayar donmuş gibi görünebilir. Kapatmayın, bekleyin.
 crashed = Oyun beklenmedik şekilde kapandı (kod {0}).

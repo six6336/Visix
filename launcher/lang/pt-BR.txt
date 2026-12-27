@@ -67,6 +67,7 @@ heap.done = Antitravamento aplicado ({0} MB).
 heap.failed = Não foi possível aplicar o antitravamento (código {0}).
 vc.ask = Falta o Microsoft Visual C++ neste computador; sem ele o jogo não abre.\n\nAbrir o instalador da Microsoft no navegador?\n{0}\n\nDepois de instalar, aperte JOGAR de novo.
 write.failed = Não foi possível gravar na pasta do Visix. Mova-a para um lugar simples, como C:\\Visix.
+in.source = O Visix está dentro da pasta do seu próprio código-fonte ({0}) e não pode ser executado ali. Mova a pasta Visix para fora dela, para um lugar simples, como C:\\Visix, e abra-o de lá.
 start.failed = Não foi possível iniciar o jogo.
 starting = O jogo está abrindo. A primeira vez demora: os shaders são preparados e o computador pode parecer travado. Não feche, aguarde.
 crashed = O jogo fechou inesperadamente (código {0}).
