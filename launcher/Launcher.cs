@@ -2170,7 +2170,16 @@ namespace Visix
             return Consoles.Active(options, Picked(console), Kept, delegate(Option o) { return o.Fixed(env); });
         }
 
-        void ShowPreset() { Pick(preset, ActivePreset(), "custom"); }
+        /// The preset the options are, and its note: the PS5 Pro one's says what to do about flicker.
+        void ShowPreset()
+        {
+            string now = ActivePreset();
+            Pick(preset, now, "custom");
+            bool pro = now == "ps5-pro";
+            note.Text = pro ? Say.Menu("look.preset.soft") : Say.S("preset.note");
+            note.ForeColor = pro ? Theme.Warn : Theme.Dim;
+            tips.SetToolTip(note, pro ? note.Text + "\n\n" + Say.S("preset.note") : note.Text);
+        }
 
         /// Every option as the console chosen has it, or as the player had them.
         void Preset()
@@ -2863,7 +2872,7 @@ namespace Visix
                 if (v.Key == "console") advisedConsole = Option.Console = v.Value;
                 else if (ByKey().TryGetValue(v.Key, out o) && !Fixed(o)) changed[o] = v.Value == "default" && o.Usual != null ? o.Usual : v.Value;
             Show(shown);
-            about.Text = Say.Menu("look.preset.set").Replace("{}", Consoles.Name(to));
+            about.Text = Say.Menu("look.preset.set").Replace("{}", Consoles.Name(to)) + (to == "ps5-pro" ? "\n" + Say.Menu("look.preset.soft") : "");
         }
 
         void AddRow(Option o, int y)

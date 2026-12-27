@@ -88,6 +88,7 @@
         "look.preset.performance.restore": "Restore previous",
         "look.preset.performance.restored": "Previous graphics settings restored.",
         "look.preset.set": "Set: {0}",
+        "look.preset.soft": "PS5 Pro: if the picture flickers or looks grainy indoors, set \"Soft shadows\" to \"high\".",
         "look.prompts.keys": "Keyboard",
         "look.res.needs_upscaler": "Only used with DLSS or FSR on; otherwise the game renders at 2/3 of the output.",
         "look.res.output": "Output: {0}. Each value shows the render size it gives.",

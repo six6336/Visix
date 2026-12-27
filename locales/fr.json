@@ -91,6 +91,7 @@
         "look.preset.performance.restore": "Restaurer les valeurs précédentes",
         "look.preset.performance.restored": "Les réglages graphiques précédents ont été restaurés.",
         "look.preset.set": "Appliqué : {0}",
+        "look.preset.soft": "PS5 Pro : si l'image scintille ou a du grain en intérieur, réglez \"Ombres douces\" sur \"élevé\".",
         "look.prompts.keys": "Clavier",
         "look.res.needs_upscaler": "Utilisé seulement avec DLSS ou FSR actif ; sinon le jeu fait son rendu à 2/3 de la sortie.",
         "look.res.output": "Sortie : {0}. Chaque valeur montre la taille de rendu obtenue.",

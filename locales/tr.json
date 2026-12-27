@@ -88,6 +88,7 @@
         "look.preset.performance.restore": "Öncekileri geri yükle",
         "look.preset.performance.restored": "Önceki grafik ayarları geri yüklendi.",
         "look.preset.set": "Uygulandı: {0}",
+        "look.preset.soft": "PS5 Pro: bina içinde titreme ya da kumlanma görürseniz \"Yumuşak gölgeler\" ayarını \"yüksek\" yapın.",
         "look.prompts.keys": "Klavye",
         "look.res.needs_upscaler": "Yalnızca DLSS veya FSR açıkken kullanılır; aksi halde oyun çıkışın 2/3'ünde işlenir.",
         "look.res.output": "Çıkış: {0}. Her değer verdiği işleme boyutunu gösterir.",

@@ -91,6 +91,7 @@
         "look.preset.performance.restore": "恢复之前的设置",
         "look.preset.performance.restored": "已恢复之前的图形设置。",
         "look.preset.set": "已应用：{0}",
+        "look.preset.soft": "PS5 Pro：如果室内画面闪烁或有噪点，请将\"软阴影\"设为\"高\"。",
         "look.prompts.keys": "键盘",
         "look.res.needs_upscaler": "仅在开启 DLSS 或 FSR 时使用；否则游戏按输出的 2/3 渲染。",
         "look.res.output": "输出：{0}。每个值显示对应的渲染分辨率。",

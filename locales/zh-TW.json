@@ -90,6 +90,7 @@
         "look.preset.performance.restore": "還原先前設定",
         "look.preset.performance.restored": "已還原先前的圖形設定。",
         "look.preset.set": "已套用：{0}",
+        "look.preset.soft": "PS5 Pro：如果室內畫面閃爍或有雜訊，請將\"柔陰影\"設為\"高\"。",
         "look.prompts.keys": "鍵盤",
         "look.res.needs_upscaler": "僅在開啟 DLSS 或 FSR 時使用；否則遊戲按輸出的 2/3 算圖。",
         "look.res.output": "輸出：{0}。每個值顯示對應的渲染解析度。",

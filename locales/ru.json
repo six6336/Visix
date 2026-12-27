@@ -85,6 +85,7 @@
     "look.preset.performance.restore": "Вернуть прежние",
     "look.preset.performance.restored": "Прежние настройки графики восстановлены.",
     "look.preset.set": "Установлено: {0}",
+    "look.preset.soft": "PS5 Pro: при мерцании или зерне в помещениях поставьте \"Мягкие тени\" на \"высокое\".",
     "look.prompts.keys": "Клавиатура",
     "look.res.needs_upscaler": "Используется только при включённом DLSS или FSR; иначе игра рендерит в 2/3 вывода.",
     "look.res.output": "Вывод: {0}. Рядом указан фактический размер рендера.",
