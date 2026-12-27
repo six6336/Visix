@@ -375,7 +375,7 @@
         "setting.ped_prop_max_texture_quality.label": "People props texture limit",
         "setting.pom_quality.about": "Quality of parallax occlusion mapping.",
         "setting.pom_quality.label": "Parallax occlusion quality",
-        "setting.present_queue.about": "The picture is shown from a queue of its own, so frame generation does not hold the card's main queue at each present: the next frame starts sooner. Off shows it from the main queue, as before. Takes effect at the next start.",
+        "setting.present_queue.about": "Shows the picture from a queue of its own, so frame generation does not hold the card's main queue at each present: the next frame starts sooner. auto: only with DLSS frame generation (Skodar) on at the start; nothing else gains from it, and on some cards it ends the game with 0x887A002B. Takes effect at the next start.",
         "setting.present_queue.label": "Separate present queue",
         "setting.rain_fix.about": "Rain that falls: most of the game's rain weathers bring the clouds and no drops, and this gives them the game's own rain of their kind. Story missions keep the game's weather. Rain takes some of the card's time while it falls. Game build 1.0.2.1 only.",
         "setting.rain_fix.label": "Rain fix",

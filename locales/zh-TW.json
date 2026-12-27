@@ -377,7 +377,7 @@
         "setting.ped_prop_max_texture_quality.label": "行人配件紋理",
         "setting.pom_quality.about": "視差遮蔽貼圖品質。",
         "setting.pom_quality.label": "視差遮蔽品質",
-        "setting.present_queue.about": "畫面從獨立佇列呈現，影格生成不會在每次呈現時佔住顯示卡主佇列：下一個影格更早開始。關閉則像以前一樣從主佇列呈現。下次啟動生效。",
+        "setting.present_queue.about": "畫面從獨立佇列呈現，影格生成不會在每次呈現時佔住顯示卡主佇列：下一個影格更早開始。自動：僅在啟動時已開啟 DLSS 影格生成（Skodar）時使用；其他情況沒有好處，而且在某些顯示卡上會以 0x887A002B 錯誤結束遊戲。下次啟動生效。",
         "setting.present_queue.label": "獨立呈現佇列",
         "setting.rain_fix.about": "讓雨真正落下：遊戲中大多數雨天只有烏雲而沒有雨滴，此選項為其使用遊戲內建的對應降雨。劇情任務保留遊戲原本的天氣。下雨時會占用一些顯示卡效能。僅限遊戲版本 1.0.2.1。",
         "setting.rain_fix.label": "降雨修正",

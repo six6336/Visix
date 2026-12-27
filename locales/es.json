@@ -376,7 +376,7 @@
         "setting.ped_prop_max_texture_quality.label": "Límite de textura de accesorios",
         "setting.pom_quality.about": "Calidad del mapeado de oclusión por paralaje.",
         "setting.pom_quality.label": "Calidad de oclusión por paralaje",
-        "setting.present_queue.about": "La imagen se muestra desde una cola propia, así la generación de fotogramas no retiene la cola principal en cada presentación: el siguiente fotograma empieza antes. Desactivado la muestra desde la cola principal, como antes. Se aplica en el siguiente inicio.",
+        "setting.present_queue.about": "Muestra la imagen desde una cola propia, así la generación de fotogramas no retiene la cola principal en cada presentación: el siguiente fotograma empieza antes. auto: solo si la generación de fotogramas DLSS (Skodar) está activada al iniciar; en otro caso no aporta nada y en algunas tarjetas cierra el juego con 0x887A002B. Se aplica en el siguiente inicio.",
         "setting.present_queue.label": "Cola de presentación propia",
         "setting.rain_fix.about": "Lluvia que cae: la mayoría de los climas lluviosos del juego traen nubes sin gotas; esto les da la lluvia propia del juego. Las misiones conservan el clima del juego. La lluvia ocupa algo de la tarjeta gráfica mientras cae. Solo versión 1.0.2.1 del juego.",
         "setting.rain_fix.label": "Corrección de la lluvia",

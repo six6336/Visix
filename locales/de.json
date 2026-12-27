@@ -378,7 +378,7 @@
         "setting.ped_prop_max_texture_quality.label": "Accessoire-Texturen",
         "setting.pom_quality.about": "Qualität des Parallax Occlusion Mapping.",
         "setting.pom_quality.label": "POM-Qualität",
-        "setting.present_queue.about": "Das Bild wird aus einer eigenen Warteschlange gezeigt, damit die Bildgenerierung die Hauptwarteschlange nicht bei jedem Present aufhält: Das nächste Bild beginnt früher. Aus zeigt es wie bisher aus der Hauptwarteschlange. Wirkt beim nächsten Start.",
+        "setting.present_queue.about": "Zeigt das Bild aus einer eigenen Warteschlange, damit die Bildgenerierung die Hauptwarteschlange nicht bei jedem Present aufhält: Das nächste Bild beginnt früher. auto: nur wenn beim Start die DLSS-Bildgenerierung (Skodar) an ist; sonst bringt es nichts, und auf manchen Karten beendet es das Spiel mit 0x887A002B. Wirkt beim nächsten Start.",
         "setting.present_queue.label": "Eigene Present-Warteschlange",
         "setting.rain_fix.about": "Regen, der fällt: Die meisten Regenwetter des Spiels bringen Wolken, aber keine Tropfen; dies gibt ihnen den passenden Regen des Spiels. Story-Missionen behalten das Wetter des Spiels. Fallender Regen belastet die Grafikkarte etwas. Nur Spielversion 1.0.2.1.",
         "setting.rain_fix.label": "Regen-Korrektur",
