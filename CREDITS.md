@@ -8,7 +8,8 @@ support it. Almost all of the work in it is theirs.
 
 ## What Visix is built on
 
-- **LarpCeption** (codyrainy-bit): the direct base.
+- **LarpCeption** by **larpalpatin** (`github.com/larpalpatin/LarpCeption`), GPL-3.0-or-later: the direct base, by way of the copy of its
+  version 2 that **codyrainy-bit** published with some ports of their own (11 and 12 December 2026).
 - **larp** (CNF, and the community fork gamingwithhomie/larp), GPL-3.0-or-later.
 - **VIctory** by Marvisak and contributors, GPL-3.0-or-later: what larp is a
   modified version of.
