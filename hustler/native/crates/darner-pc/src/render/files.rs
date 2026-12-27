@@ -289,8 +289,15 @@ impl Store {
         let Some(s) = self.named.get_mut(&name).filter(|s| Arc::ptr_eq(&s.tex, tex)) else { return };
         s.users -= 1;
         if s.users == 0 {
+            // The last handle can go before there is a texture on the card, or there never is one. Kept with no bytes, what it takes later would count for
+            // nothing. (Whoever still fills it has it by itself.)
+            let bytes = tex.bytes();
+            if bytes == 0 {
+                self.named.remove(&name);
+                return;
+            }
             self.times += 1;
-            (s.since, s.bytes) = (self.times, tex.bytes());
+            (s.since, s.bytes) = (self.times, bytes);
             self.kept.insert(s.since, name);
             self.kept_bytes += s.bytes;
         }

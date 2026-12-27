@@ -297,6 +297,10 @@ From **Darner** (GPL-3.0-or-later):
   **tikD1337**, **CarpetHead**, **vimm**, **iWhacko**, **XBytez32**, **Voryn**, **OZeT**, **LooN** and **LazyRedCat**.
   Everybody else is named in `VisixHustler\NOTICE.md` and `CREDITS.md`.
 
+From **tequila** by **Ememas07** (`Ememas07/tequila`, GPL-3.0), adapted for Visix Hustler:
+
+- Ray-tracing field memory allocated atomically and released-before-allocation file textures not kept at zero bytes (`render/field.rs`, `render/files.rs`): **Fidelity** by **808squigg** (GPL-3.0-or-later), via Ememas07/tequila (`0eb78745`, `b89a9110`).
+
 ## The PS5 Pro preset
 
 The "PS5 Pro (by feroz)" graphics preset, in the launcher and in the F10 menu, has the values of the

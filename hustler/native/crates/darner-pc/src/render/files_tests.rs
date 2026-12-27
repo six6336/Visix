@@ -249,6 +249,41 @@ fn a_texture_gets_finer_and_coarser_in_its_place() {
     b.quiet();
 }
 
+/// The reads can finish and the handle go before the worker gets to its upload.
+#[test]
+fn a_texture_released_before_allocation_does_not_stay_cached_at_zero_bytes() {
+    let Some(b) = Bench::new() else { return };
+    let p = &b.port;
+    let file = File::new(described(3, 512, 512, 1, 10, 71), 4);
+    let range = file.range(Kind::InPlace, 2, Some(3));
+    let request = || {
+        let h = p.hand_out(&range);
+        assert!(p.wants_reads(h));
+        b.read(h, 0, &file.tiled[..file.layout.bytes_from(2) as usize], true);
+        p.issued(h);
+        assert!(!p.reads_pending(h));
+        h
+    };
+    let first = request();
+    assert_eq!(p.books().store.named.len(), 1);
+    p.release(first);
+    // The old job can finish after the same name is requested again.
+    let next = request();
+    p.settle();
+    b.holds(next, &file, 2);
+    p.release(next);
+    {
+        let mut books = p.books();
+        assert!(books.store.kept_bytes > 0);
+        assert_eq!(books.store.trim(0), 1);
+        assert!(books.store.named.is_empty() && books.store.kept.is_empty());
+    }
+    p.settle();
+    let (all, free) = p.card.memory();
+    assert_eq!(all, free);
+    b.quiet();
+}
+
 #[test]
 fn reads_that_fail_leave_what_was_there() {
     let Some(b) = Bench::new() else { return };

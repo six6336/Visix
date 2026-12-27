@@ -29,6 +29,7 @@ commands are translated. The base is Darner v2026.12.26.01 (`152ae6a2`, 2026-12-
 | The menu (F1 or F10) and the counter (F3 or F9) have Visix's logo, name and colours; the entry in the game's pause menu is "Visix Menu". Screenshots for the pictures folder go to `Pictures\Visix` | `panels/`, `locales/` | |
 | The launcher's detailed settings have this menu's rows: a test writes their list, `launcher/hustler-settings.txt` | `panels/f1/launcher_list.rs` | |
 | The renderer's tests take the fast card of a laptop, not the processor's | `render/testgpu.rs` | |
+| Ray-tracing field memory is backed all-or-nothing so a mid-allocation failure leaves no orphaned heaps, and file textures released before card allocation are not kept cached at zero bytes (Fidelity / 808squigg, via Ememas07/tequila) | `render/field.rs`, `render/files.rs` | |
 
 ## Left out, and why
 

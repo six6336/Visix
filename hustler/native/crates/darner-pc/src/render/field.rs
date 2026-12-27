@@ -159,34 +159,41 @@ impl Field {
         let bytes = Self::whole(bytes);
         let mut b = self.lock();
         let at = b.addresses(bytes).ok_or("a field has no piece that long")?;
-        self.put_memory(&mut b, at, bytes).inspect_err(|_| b.join(at, bytes))?;
+        self.put_memory(&mut b, at, bytes, || self.heap()).inspect_err(|_| b.join(at, bytes))?;
         Ok(at)
     }
 
     /// Memory stands behind these bytes until it is given back ([`Self::leave_memory`], once for each time).
     pub(super) fn back(&self, at: u64, bytes: u64) -> Result<(), String> {
-        self.put_memory(&mut self.lock(), at, bytes)
+        self.put_memory(&mut self.lock(), at, bytes, || self.heap())
     }
 
-    fn put_memory(&self, b: &mut Books, at: u64, bytes: u64) -> Result<(), String> {
+    fn heap(&self) -> Result<ID3D12Heap, String> {
+        let desc = D3D12_HEAP_DESC {
+            SizeInBytes: BLOCK,
+            Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+            Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED,
+            ..Default::default()
+        };
+        let mut heap: Option<ID3D12Heap> = None;
+        // SAFETY: a plain creation.
+        unsafe { self.device.CreateHeap(&desc, &mut heap) }.map_err(err("a field's memory"))?;
+        heap.ok_or_else(|| "no memory for a field".into())
+    }
+
+    /// Either all of it has memory then or nothing new has: nobody gives back what stands behind a piece that did not come to be.
+    fn put_memory(&self, b: &mut Books, at: u64, bytes: u64, mut make: impl FnMut() -> Result<ID3D12Heap, String>) -> Result<(), String> {
         let blocks = blocks_of(at, bytes);
         if blocks.end > b.blocks.len() {
             return Err("past the end of a field".into());
         }
+        let mut new = Vec::new();
         for n in blocks.clone() {
-            if b.blocks[n].heap.is_some() {
-                continue;
+            if b.blocks[n].heap.is_none() {
+                new.push((n, make()?));
             }
-            let desc = D3D12_HEAP_DESC {
-                SizeInBytes: BLOCK,
-                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
-                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED,
-                ..Default::default()
-            };
-            let mut heap: Option<ID3D12Heap> = None;
-            // SAFETY: a plain creation.
-            unsafe { self.device.CreateHeap(&desc, &mut heap) }.map_err(err("a field's memory"))?;
-            let heap = heap.ok_or("no memory for a field")?;
+        }
+        for (n, heap) in new {
             card::stays(&self.device, &heap, true);
             self.map(n, Some(&heap));
             b.blocks[n].heap = Some(heap);
@@ -276,6 +283,27 @@ impl Field {
 mod tests {
     use super::*;
     use crate::render::testgpu::Gpu;
+
+    #[test]
+    fn a_failed_piece_leaves_no_new_mapping() {
+        let Some(gpu) = Gpu::get() else { return };
+        let mapper = Mapper::new(&gpu.device).unwrap();
+        let f = Field::new(&gpu.device, &mapper, 4 * BLOCK, false).unwrap();
+        let at = f.take_bare(3 * BLOCK).unwrap();
+        f.back(at + BLOCK, BLOCK).unwrap();
+        mapper.settle();
+        let sent = mapper.sent();
+        // The middle block already has a user. The first new heap succeeds and the last fails.
+        let mut first = Some(f.heap().unwrap());
+        let failed = f.put_memory(&mut f.lock(), at, 3 * BLOCK, || first.take().ok_or_else(|| "out of memory".into()));
+        assert!(failed.is_err() && first.is_none());
+        assert_eq!(mapper.sent(), sent);
+        assert_eq!(f.bytes(), (3 * BLOCK, BLOCK));
+        assert_eq!(f.lock().blocks[1].pieces, 1);
+        f.back(at, 3 * BLOCK).unwrap();
+        assert_eq!(f.bytes(), (3 * BLOCK, 3 * BLOCK));
+        assert_eq!(f.lock().blocks[1].pieces, 2);
+    }
 
     #[test]
     fn pieces_have_memory_and_are_dealt_out_again_later() {
