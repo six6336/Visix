@@ -23,7 +23,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Visix")]
 [assembly: AssemblyProduct("Visix")]
 [assembly: AssemblyDescription("Visix launcher")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
 
 namespace Visix
 {

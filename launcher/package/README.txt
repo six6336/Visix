@@ -151,7 +151,14 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person you got the package from for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-1.0.0.zip
+    In PowerShell:  Get-FileHash .\Visix-1.0.1.zip
+
+Updating from an earlier version
+  1. Close the game and the launcher.
+  2. Copy bin\visix.env somewhere else: it holds the DLSS model chosen and any line you changed.
+  3. Extract the new zip over the same folder and let it replace the files.
+  4. Put your visix.env back into bin.
+  Your saves and settings (the data folder), the NVIDIA files and the prepared shaders stay.
 
 If something goes wrong
   Press "Make a problem report" in the launcher and send the ...-logs-....zip file in the logs
