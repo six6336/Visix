@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use darner_formats::texture::Layout;
@@ -21,6 +21,7 @@ use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleO
 use windows::core::Interface;
 
 use super::decode::{self, family, members, pc_format, typeless};
+use super::fast::Map;
 use super::files_tiles::{self as tiles, Key, Read, Rows};
 use super::limit;
 use super::slow::{self, On};
@@ -63,6 +64,51 @@ const TIDY: Duration = Duration::from_millis(250);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// Reuse only the device's answer to the allocation query. Each texture still
+// gets a fresh placement and resource. Compare the entire descriptor on hits,
+// even the fields that are constant in Tex::new. No driver call under a lock.
+const SIZE_LIMIT: usize = 2048;
+type SizeKey = (i32, u64, u32, u16, u16, i32, bool);
+
+#[derive(Default)]
+struct Sizes {
+    entries: RwLock<Map<SizeKey, (D3D12_RESOURCE_DESC1, usize, u64)>>,
+    hits: AtomicU64,
+}
+
+impl Sizes {
+    fn query(
+        &self,
+        d: D3D12_RESOURCE_DESC1,
+        try_small: bool,
+        ask: impl Fn(&D3D12_RESOURCE_DESC1) -> D3D12_RESOURCE_ALLOCATION_INFO,
+    ) -> (usize, u64, D3D12_RESOURCE_DESC1) {
+        let key = (d.Dimension.0, d.Width, d.Height, d.DepthOrArraySize, d.MipLevels, d.Format.0, try_small);
+        if let Ok(entries) = self.entries.try_read()
+            && let Some(&(original, kind, bytes)) = entries.get(&key)
+            && original == d
+        {
+            self.hits.fetch_add(1, Relaxed);
+            return (kind, bytes, D3D12_RESOURCE_DESC1 { Alignment: if kind == 0 { STEP[0] } else { 0 }, ..d });
+        }
+
+        let small = D3D12_RESOURCE_DESC1 { Alignment: STEP[0], ..d };
+        let regular = D3D12_RESOURCE_DESC1 { Alignment: 0, ..d };
+        let (kind, bytes, desc) = match try_small.then(|| ask(&small)) {
+            Some(info) if info.Alignment == STEP[0] && info.SizeInBytes < HEAP[0] => (0, info.SizeInBytes, small),
+            _ => (1, ask(&regular).SizeInBytes, regular),
+        };
+        if bytes != u64::MAX
+            && bytes != 0
+            && let Ok(mut entries) = self.entries.try_write()
+            && entries.len() < SIZE_LIMIT
+        {
+            entries.insert(key, (d, kind, bytes));
+        }
+        (kind, bytes, desc)
+    }
 }
 
 /// What nobody has of a heap (or of other things in a row), in stretches that do not touch.
@@ -272,18 +318,14 @@ impl Tex {
 
     fn placed(&self) -> Result<Made, String> {
         let device = &self.card.device;
-        let ask = |alignment: u64| {
-            let desc = D3D12_RESOURCE_DESC1 { Alignment: alignment, ..self.desc };
-            // SAFETY: a plain query.
-            (unsafe { device.GetResourceAllocationInfo2(0, 1, &desc, None) }, desc)
-        };
-        let small = (self.finest <= STEP[1]).then(|| ask(STEP[0])).filter(|(i, _)| i.Alignment == STEP[0] && i.SizeInBytes < HEAP[0]);
-        let kind = usize::from(small.is_none());
-        let (info, desc) = small.unwrap_or_else(|| ask(0));
-        if info.SizeInBytes == u64::MAX {
+        let (kind, bytes, desc) = self.card.sizes.query(self.desc, self.finest <= STEP[1], |desc| {
+            // SAFETY: one live description for the duration of the query.
+            unsafe { device.GetResourceAllocationInfo2(0, 1, desc, None) }
+        });
+        if bytes == u64::MAX {
             return Err(format!("{:?}: no texture of a card's", self.desc));
         }
-        let (heap, place) = self.card.take(kind, info.SizeInBytes, &self.me)?;
+        let (heap, place) = self.card.take(kind, bytes, &self.me)?;
         let mut made: Option<ID3D12Resource> = None;
         let casts = (!self.casts.is_empty()).then_some(&self.casts[..]);
         // SAFETY: a stretch of a heap of ours that nobody else has; the description and the list live for the call.
@@ -440,6 +482,7 @@ pub(super) struct Card {
     sent: Mutex<u64>,
     /// Textures in blocks may begin with a level that ends within one.
     broken_blocks: bool,
+    sizes: Sizes,
     heaps: Mutex<[Vec<Option<Heap>>; 2]>,
     graves: Mutex<Vec<(ID3D12Resource, Place)>>,
     /// Textures that are to lie elsewhere.
@@ -485,6 +528,7 @@ impl Card {
                 fence: device.CreateFence(0, D3D12_FENCE_FLAG_NONE).map_err(err("the files' fence"))?,
                 sent: Mutex::new(0),
                 broken_blocks: asked.is_ok() && o.UnalignedBlockTexturesSupported.as_bool(),
+                sizes: Sizes::default(),
                 heaps: Mutex::default(),
                 graves: Mutex::default(),
                 moves: Mutex::default(),
@@ -921,7 +965,7 @@ impl Card {
         let room = lock(&self.room).all.len();
         format!(
             "{} textures there with {} MiB in {heaps} heaps and {small} small ones ({} MiB, {} free); {} made in {:.0} ms ({} failed); {} lists copied {} MiB in {} parts and {} \
-             from older textures; {room} buffers for rows, {} waits for room; {} read back; {} moved with {} MiB, {} heaps emptied so, {} not; {} MiB of heaps beside the card{}",
+             from older textures; {room} buffers for rows, {} waits for room; {} read back; {} moved with {} MiB, {} heaps emptied so, {} not; {} MiB of heaps beside the card; {} allocation queries reused{}",
             n(&c.alive),
             n(&c.alive_bytes) >> 20,
             all >> 20,
@@ -940,6 +984,7 @@ impl Card {
             n(&c.emptied),
             n(&c.stubborn),
             beside >> 20,
+            n(&self.sizes.hits),
             limit::refused(),
         )
     }
@@ -1180,6 +1225,51 @@ mod tests {
     use super::super::files_tiles::tests::{described, painted};
     use super::super::testgpu::Gpu;
     use super::*;
+
+    #[test]
+    fn allocation_answers_match_the_device_descriptor_and_alignment_policy() {
+        let sizes = Sizes::default();
+        let d = D3D12_RESOURCE_DESC1 { Width: 32, Height: 32, ..Default::default() };
+        let small = |desc: &D3D12_RESOURCE_DESC1| {
+            assert_eq!(desc.Alignment, STEP[0]);
+            D3D12_RESOURCE_ALLOCATION_INFO { SizeInBytes: 8192, Alignment: STEP[0] }
+        };
+        let first = sizes.query(d, true, small);
+        assert_eq!((first.0, first.1, first.2.Alignment), (0, 8192, STEP[0]));
+        assert_eq!(sizes.query(d, true, |_| panic!("duplicate query")), first);
+
+        let regular = |desc: &D3D12_RESOURCE_DESC1| {
+            assert_eq!(desc.Alignment, 0);
+            D3D12_RESOURCE_ALLOCATION_INFO { SizeInBytes: STEP[1], Alignment: STEP[1] }
+        };
+        assert_eq!(sizes.query(d, false, regular), (1, STEP[1], d));
+        let other = D3D12_RESOURCE_DESC1 { Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, ..d };
+        assert_eq!(
+            sizes.query(other, true, |desc| {
+                if desc.Alignment == STEP[0] { D3D12_RESOURCE_ALLOCATION_INFO { SizeInBytes: u64::MAX, Alignment: STEP[1] } } else { regular(desc) }
+            }),
+            (1, STEP[1], other)
+        );
+        assert_eq!(sizes.query(other, true, |_| panic!("duplicate fallback")), (1, STEP[1], other));
+        assert_eq!(sizes.hits.load(Relaxed), 2);
+    }
+
+    #[test]
+    fn allocation_failures_and_busy_cache_do_not_block_or_poison_later_queries() {
+        let sizes = Sizes::default();
+        let d = D3D12_RESOURCE_DESC1::default();
+        let answer = |bytes| D3D12_RESOURCE_ALLOCATION_INFO { SizeInBytes: bytes, Alignment: STEP[1] };
+        assert_eq!(sizes.query(d, false, |_| answer(u64::MAX)).1, u64::MAX);
+        let write = sizes.entries.write().unwrap();
+        assert!(write.is_empty());
+        assert_eq!(sizes.query(d, false, |_| answer(STEP[1])).1, STEP[1]);
+        drop(write);
+        for width in 0..=SIZE_LIMIT {
+            sizes.query(D3D12_RESOURCE_DESC1 { Width: width as u64, ..d }, false, |_| answer(STEP[1]));
+        }
+        assert_eq!(sizes.entries.read().unwrap().len(), SIZE_LIMIT);
+        assert_eq!(sizes.hits.load(Relaxed), 0);
+    }
 
     #[test]
     fn stretches_are_dealt_out_the_shortest_first_and_join_again() {
