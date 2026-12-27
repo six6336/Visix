@@ -23,7 +23,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Visix")]
 [assembly: AssemblyProduct("Visix")]
 [assembly: AssemblyDescription("Visix launcher")]
-[assembly: AssemblyVersion("1.0.2.0")]
+[assembly: AssemblyVersion("1.0.3.0")]
 
 namespace Visix
 {
@@ -54,6 +54,16 @@ namespace Visix
             }
         }
         public static string SettingsIni { get { return Path.Combine(Data, TitleId, "settings.ini"); } }
+        /// The folder of a copy of the source this one is in, where the program refuses to keep what it makes; else null.
+        public static string Source
+        {
+            get
+            {
+                for (string d = Root; !string.IsNullOrEmpty(d); d = Path.GetDirectoryName(d))
+                    if (File.Exists(Path.Combine(d, ".larp-root"))) return d;
+                return null;
+            }
+        }
     }
 
     /// The graphics card and memory of this computer.
@@ -2465,6 +2475,11 @@ namespace Visix
         void Play()
         {
             if (GameOpen()) { SetPlay(); return; }
+            if (Paths.Source != null)
+            {
+                MessageBox.Show(this, Say.S("in.source", Paths.Source), "Visix", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             if (!Machine.VcRuntime()) { AskRuntime(); return; }
             try
             {

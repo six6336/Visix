@@ -1332,6 +1332,7 @@ fn show_controls(s: &State) {
         .get(at)
         .map(|&item| control_row_info(item).3)
         .unwrap_or("");
+    let selected_about = if mouse::truekeys_active() { larp_core::i18n::text("look.truekeys") } else { selected_about };
     let mut about = wrap(selected_about, (COLUMNS - 2) as usize);
     about.resize(ABOUT_ROWS, String::new());
     for line in about.into_iter().take(ABOUT_ROWS) {

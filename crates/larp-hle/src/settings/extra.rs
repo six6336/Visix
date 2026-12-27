@@ -137,6 +137,7 @@ pub(super) const STARTS: &[Start] = &[
         values: &[("windowed", "look.display.windowed"), ("borderless", "look.display.borderless")],
         first: Some("LARP_DISPLAY_MODE"),
     },
+    Start { key: "no_tearing", store: Store::Menu, values: OFF_ON, first: Some("LARP_NO_TEARING") },
     Start {
         key: "background_fps",
         store: Store::Menu,

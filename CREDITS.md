@@ -82,7 +82,7 @@ window's caption.
 | NVIDIA Image Scaling | `crates/larp-gpu/src/nis` | `LICENSE.txt` there |
 | libdeflate | `third-party/libdeflate-1.27` | `COPYING` there |
 | Opus | `crates/larp-hle/lib/opus.lib` | in the package, `lisanslar/opus.txt` |
-| Direct3D 12 Agility SDK (Microsoft), `D3D12Core.dll` | only in the package, `VisixHustler/D3D12` | in the package, `VisixHustler/D3D12/microsoft-d3d12-license.txt` |
+| Direct3D 12 Agility SDK (Microsoft), `D3D12Core.dll` | only in the package, `VisixHustler/D3D12` (Visix uses it too, on Windows 10) | in the package, `VisixHustler/D3D12/microsoft-d3d12-license.txt` |
 | AMD FidelityFX DLLs | only in the package, `bin/fsr` | in the package, `lisanslar/AMD-FidelityFX.md` |
 
 Not part of Visix, and not in its source or package. The launcher downloads them from their owners' own pages when the
@@ -251,6 +251,8 @@ The notes below are that contribution's own, kept as written.
   Settings row is copied and how a confirm on the copy is seen; by way of **Darner** and **Hustler** (GPL-3.0-or-later).
 - The Darner controls profile, the mouse wheel, quick throw and shoulder as the game's own actions
   (`crates/larp-hle/src/gameactions.rs`, `gameinput/mouse.rs`): **Darner** and its native build (GPL-3.0-or-later).
+- Standing back when TrueKeys is in the game's folder, and by which files it is known (`truekeys_active` in
+  `gameinput/mouse.rs`): **Beer** (GPL-3.0-or-later). Nothing of TrueKeys itself is in Visix.
 - Several keys for each control (`MoreKeys` in `gameinput/mouse.rs`): **Beer** 0.15.1 (GPL-3.0-or-later).
 
 ## Frame clock (25 December 2026)

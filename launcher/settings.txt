@@ -4,6 +4,7 @@ section	look.section.output
 menu	display_mode	look.start.display_mode.label	look.start.display_mode.about	=windowed	start	LARP_DISPLAY_MODE	windowed=look.display.windowed|borderless=look.display.borderless
 picture	resolution	setting.resolution.label	setting.resolution.about	game	start	LARP_RESOLUTION	3840x2160=3840x2160|5120x1440=5120x1440|3440x1440=3440x1440|2560x1440=2560x1440|1920x1080=1920x1080|1664x936=1664x936|1280x720=1280x720
 picture	frame_rate	setting.frame_rate.label	setting.frame_rate.about	game	now	LARP_FRAME_RATE	25=25|30=30|40=40|60=60|120=120|240=240|unlimited=menu.choice.unlimited
+menu	no_tearing	look.start.no_tearing.label	look.start.no_tearing.about	=0	start	LARP_NO_TEARING	0=menu.choice.off|1=menu.choice.on
 picture	sync_interval	setting.sync_interval.label	setting.sync_interval.about	game	reset		1=1|2=2|3=3|4=4
 menu	frame_pacing	look.start.frame_pacing.label	look.start.frame_pacing.about	=even	start	LARP_FRAME_PACING	even=look.pacing.even|cap=look.pacing.cap|smooth=look.pacing.smooth|static=look.pacing.static
 menu	background_fps	look.start.background_fps.label	look.start.background_fps.about	=0	start	LARP_UNFOCUSED_FPS	0=menu.choice.off|10=10|15=15|20=20|30=30|45=45|60=60|90=90|120=120
@@ -70,7 +71,7 @@ menu	card_budget	look.start.card_budget.label	look.start.card_budget.about	=	sta
 picture	nvapi_cvv	setting.nvapi_cvv.label	setting.nvapi_cvv.about	*off	start	LARP_CVV	off=menu.choice.off|on=menu.choice.on
 tab	look.tab.upscaling
 section	look.section.upscaler
-picture	upscaler	setting.upscaler.label	setting.upscaler.about	*card	reset	LARP_UPSCALER	off=menu.choice.off|dlss=dlss|fsr=fsr|dittosr=dittosr|xess=xess
+picture	upscaler	setting.upscaler.label	setting.upscaler.about	*card	reset	LARP_UPSCALER	off=menu.choice.upscaler_off|dlss=dlss|fsr=fsr|dittosr=dittosr|xess=xess
 picture	scaling_mode	setting.scaling_mode.label	setting.scaling_mode.about	game	reset		1/1=1/1|1/2=1/2|2/3=2/3|3/4=3/4|4/5=4/5|5/6=5/6|7/8=7/8|9/10=9/10|11/12=11/12|14/15=14/15|29/30=29/30
 picture	upscaler_mode	setting.upscaler_mode.label	setting.upscaler_mode.about	*performance	reset	LARP_UPSCALER_SCALE	native=menu.choice.native|ultra quality=menu.choice.ultra_quality|quality=menu.choice.quality|balanced=menu.choice.balanced|performance=menu.choice.performance|ultra performance=menu.choice.ultra_performance
 picture	upscaler_stabilise	setting.upscaler_stabilise.label	setting.upscaler_stabilise.about	*on	now	LARP_DLSS_STABILISE	off=menu.choice.off|notch=notch|temporal=temporal|on=menu.choice.on|strong=strong

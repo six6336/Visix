@@ -357,7 +357,9 @@ extern "system" fn window_proc(
     }
     // Alt+Shift and Ctrl+Shift change Windows' keyboard layout, for a player who has two; in the
     // game those are keys held together. Not passed on, the request is refused.
-    if message == wm::WM_INPUTLANGCHANGEREQUEST && super::gameinput::mouse::mnk_enabled() {
+    if message == wm::WM_INPUTLANGCHANGEREQUEST
+        && (super::gameinput::mouse::mnk_enabled() || super::gameinput::mouse::truekeys_active())
+    {
         return 0;
     }
     // Alt+Enter is the layer's (a console title has no such key): the

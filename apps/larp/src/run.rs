@@ -152,6 +152,8 @@ pub fn run(
             Some("xbox") => None,
             Some("playstation" | "ps" | "dualsense") => Some(larp_game::prompts::Style::PlayStation),
             Some("keys" | "keycaps" | "keyboard" | "kb") => Some(larp_game::prompts::Style::KeyCaps),
+            // TrueKeys draws the keys it has bound.
+            _ if larp_hle::modules::gameinput::mouse::truekeys_active() => None,
             _ => auto_prompt_style(),
         };
         if let Some(style) = style {
@@ -352,8 +354,11 @@ pub fn run(
     unsafe { larp_hle::screenfx::install(&hash, image.base()) };
     // The Visix Menu entry of the title's pause menu (LARP_PAUSE_ENTRY=0 leaves the menu as it is).
     // SAFETY: the mapped title image; no title thread runs yet.
+    // Not with TrueKeys: the title then sees the Enter that opens our menu and opens its own Settings.
     #[cfg(windows)]
-    unsafe { larp_hle::pausemenu::install(&hash, image.base()) };
+    if !larp_hle::modules::gameinput::mouse::truekeys_active() {
+        unsafe { larp_hle::pausemenu::install(&hash, image.base()) };
+    }
     // 16-bit record-set overflow guard (byte-verified retail build only; LARP_RECSET_GUARD=0 disables).
     {
         let known = larp_game::hooks::hooks(&hash).is_some();
@@ -823,7 +828,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
     let Ok(storage) = cfg.data_subdir(&format!("{:08X}/storage", title.id)) else { return (stream, card) };
     let settings = storage.with_file_name("settings.ini");
     let value = |key: &str| larp_hle::settings::menu_value(&settings, key);
-    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 18] = [
+    let vars: [(&str, &'static str, fn(&str) -> Option<&'static str>); 19] = [
         ("achievements", "LARP_ACHIEVEMENTS", |v| ["silent", "off"].into_iter().find(|x| *x == v)),
         ("background_fps", "LARP_UNFOCUSED_FPS", |v| ["10", "15", "20", "30", "45", "60", "90", "120"].into_iter().find(|x| *x == v)),
         ("frame_pacing", "LARP_FRAME_PACING", |v| ["cap", "smooth", "static"].into_iter().find(|x| *x == v)),
@@ -853,6 +858,7 @@ pub fn menu_choices(exe: &Path, stream: Option<u64>, card: Option<u64>) -> (Opti
         }),
         ("advisor", "LARP_NO_ADVISOR", |v| (v == "0").then_some("1")),
         ("stretch", "LARP_STRETCH", |v| (v == "1").then_some("1")),
+        ("no_tearing", "LARP_NO_TEARING", |v| (v == "1").then_some("1")),
         ("display_mode", "LARP_DISPLAY_MODE", |v| (v == "borderless").then_some("borderless")),
         ("panel_corner", "LARP_PANEL_CORNER", |v| match v {
             "top-right" => Some("top-right"),
