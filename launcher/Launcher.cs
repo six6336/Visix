@@ -1167,7 +1167,7 @@ namespace Visix
             get { string v = Ini.Get(File, Key); return string.IsNullOrEmpty(v) ? Usual ?? "default" : v; }
             set
             {
-                if (Store == "menu" && value == Usual) Ini.Remove(File, Key);
+                if ((Store == "menu" || Key.StartsWith("LARP_HDR")) && value == Usual) Ini.Remove(File, Key);
                 else Ini.Set(File, Own ? Store : null, Key, value);
             }
         }
@@ -1192,7 +1192,7 @@ namespace Visix
                     string text = Key == "stream_budget" && c.Value == "" ? Machine.StreamBudget(VramMb) + " MB" : Name(c.Text);
                     r.Add(Named(c.Value, c.Value, text));
                 }
-                // Another model the player wrote into visix.env stays.
+                // Another value the player wrote into visix.env stays.
                 if (Store == "env" && !r.Exists(delegate(Choice c) { return c.Value == kept; })) r.Add(new Choice(kept, kept));
                 return r;
             }
@@ -1223,7 +1223,7 @@ namespace Visix
                 return System.IO.File.Exists(Path.Combine(Paths.Bin, "reflex2", "sl.latewarp.dll")) ||
                     System.IO.File.Exists(Path.Combine(Paths.Bin, "streamline", "sl.latewarp.dll"));
             if (Key == "reflex" || Key == "nvapi_cvv") return pc.Nvidia;
-            return Key != "ray_reconstruction" && Store != "env" || pc.RtxSeries > 0;
+            return Key != "ray_reconstruction" && Key != "LARP_DLSS_PRESET" || pc.RtxSeries > 0;
         }
 
         static string Name(string text)
@@ -1290,6 +1290,17 @@ namespace Visix
                     foreach (string v in new[] { "M", "K", "L" }) model.Values.Add(new Choice(v, v));
                     s.Value.Insert(at + 1, model);
                 }
+            // So is HDR; without its lines it is off, or the program's own value.
+            var hdr = new Option { Store = "env", Key = "LARP_HDR", Label = "hdr", About = "hdr.about", Default = "=0", First = "" };
+            hdr.Values.Add(new Choice("0", "menu.choice.off")); hdr.Values.Add(new Choice("1", "menu.choice.on"));
+            var white = new Option { Store = "env", Key = "LARP_HDR_PAPER_WHITE", Label = "hdr.white", About = "hdr.white.about", Default = "=150", First = "" };
+            foreach (string v in new[] { "80", "100", "120", "150", "200", "250", "300", "400", "500" }) white.Values.Add(new Choice(v, v + " nits"));
+            var most = new Option { Store = "env", Key = "LARP_HDR_MAX_NITS", Label = "hdr.max", About = "hdr.max.about", Default = "=", First = "" };
+            most.Values.Add(new Choice("", "hdr.max.screen"));
+            foreach (string v in new[] { "400", "500", "600", "800", "1000", "1500", "2000", "4000" }) most.Values.Add(new Choice(v, v + " nits"));
+            foreach (OptionTab t in tabs)
+                foreach (KeyValuePair<string, List<Option>> s in t.Sections)
+                    if (s.Value.Exists(delegate(Option x) { return x.Key == "display_mode"; })) s.Value.AddRange(new[] { hdr, white, most });
             foreach (OptionTab t in tabs) t.Sections.RemoveAll(delegate(KeyValuePair<string, List<Option>> s) { return s.Value.Count == 0; });
             tabs.RemoveAll(delegate(OptionTab t) { return t.Sections.Count == 0; });
             return tabs;

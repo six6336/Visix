@@ -68,6 +68,10 @@ Trainer (Visix, isteğe bağlı)
   Kayıtları, görevleri ve başarımları etkileyebilir. İlk kullanımdan önce, günde bir kez, kayıtlar
   data\7952987A\save-backups klasörüne kopyalanır. Visix Hustler'ın trainer'ı kendi F1 menüsündedir.
 
+HDR (yalnız Visix; yapan kişi denemedi)
+  Windows'ta ana ekran için HDR'yi açın, sonra launcher'da: Ayrıntılı ayarlar > Ekran > HDR.
+  Altındaki iki satır menülerin ve ekranınızın parlaklığı içindir.
+
 Modlar (isteğe bağlı)
   Pakette mod yoktur. Launcher'daki "Modlar" düğmesi klasörü açar; .dll ve .asi dosyaları oraya konur,
   tek tek açılıp kapatılır. "Oyunu modlarla başlat" kutusu kaldırılırsa oyun modsuz açılır.

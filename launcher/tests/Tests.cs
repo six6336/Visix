@@ -451,6 +451,14 @@ namespace Visix
             model.Value = "J";
             Is(model.Choices(50).Exists(delegate(Choice c) { return c.Value == "J"; }), true, "a model of the player's own stays");
             Is(model.Shown(new Machine()).ToString() + Advice.For(new Machine { Gpu = "NVIDIA GeForce RTX 3060 Laptop GPU", VramMb = 6144 }, "1920x1080")["LARP_DLSS_PRESET"] + Advice.For(new Machine { Gpu = "NVIDIA GeForce RTX 5070 Laptop GPU", VramMb = 8188 }, "1920x1080")["LARP_DLSS_PRESET"], "FalseKM", "DLSS's model: RTX only, K advised for 20 and 30");
+            Option hdr = by["LARP_HDR"], white = by["LARP_HDR_PAPER_WHITE"], most = by["LARP_HDR_MAX_NITS"];
+            string before = File.ReadAllText(Paths.EnvFile);
+            Is(hdr.Value + white.Value + most.Value, "0150", "HDR without its lines: off, 150, the screen's own");
+            hdr.Value = "1"; white.Value = "200"; most.Value = "1000";
+            Dictionary<string, string> with = Engine.Env("", "auto", 0);
+            Is(with["LARP_HDR"] + " " + with["LARP_HDR_PAPER_WHITE"] + " " + with["LARP_HDR_MAX_NITS"] + hdr.Shown(new Machine()), "1 200 1000True", "HDR's lines reach the program, on any card");
+            hdr.Value = "0"; white.Value = "150"; most.Value = "";
+            Is(File.ReadAllText(Paths.EnvFile), before, "and are gone at default");
             if (env == null) File.Delete(Paths.EnvFile); else File.WriteAllText(Paths.EnvFile, env);
             Is(Ini.Get(Paths.SettingsIni, "reflex") + Ini.Get(Paths.SettingsIni, "tree_quality") + Ini.Get(Paths.MenuIni, "display_mode") + Ini.Get(Paths.ControlsIni, "sensitivity"),
                 "boosthighborderless1.5", "each option goes to its own file");
