@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Direct3D12::*;
 
 use super::bindings::{Bindings, FIRST_SYSTEM, FIRST_TAKEN_OUT, POOL, RawBuffer, SamplerRun, Structure};
 use super::desc::Stage;
-use super::plan::{Plan, RootView, Run, SYSTEM_VIEWS, Samplers, StagePlan, TableCbv, TableRawSrv, TableStructure, TableView, Words, WordsAt};
+use super::plan::{Plan, RootView, Run, SYSTEM_VIEWS, Samplers, StagePlan, TableCbv, TableRawSrv, TableStructure, TableView, TableWords, Words, WordsAt};
 
 /// The words a root signature holds at most.
 pub const MOST_WORDS: u32 = 64;
@@ -98,6 +98,12 @@ pub fn build(stages: &[(Stage, &Bindings)], inputs: bool) -> Result<Signature, S
     let mut slot_entries: Vec<(u8, u32)> = stages.iter().flat_map(|s| s.1.slot_entries.iter().copied()).collect();
     slot_entries.sort_unstable();
     slot_entries.dedup();
+    // (Both stages name entries of a table; each wants others of them shown another way.)
+    for plan in &mut plans {
+        if let Some(words) = &plan.words {
+            plan.table_words = TableWords::prepare(&words.from, &slot_entries, &plan.halves);
+        }
+    }
     let samplers: Vec<D3D12_STATIC_SAMPLER_DESC> = stages.iter().flat_map(|&(stage, b)| static_samplers(b, visibility(stage))).collect();
     let bytes = serialize(&params, &samplers, flags(stages, inputs))?;
     Ok(Signature { bytes, plan: Plan { slot_entries, system, stages: plans, dwords } })
@@ -134,6 +140,7 @@ fn empty(stage: Stage, b: &Bindings) -> StagePlan {
     StagePlan {
         stage,
         words: None,
+        table_words: Vec::new(),
         root_srvs: Vec::new(),
         root_uavs: Vec::new(),
         root_cbvs: Vec::new(),

@@ -709,11 +709,11 @@ fn a_plain_table_word_reuses_the_cell_view_and_rejects_a_stale_one() {
     let first = shown(&mut d, piece + 0x100, [111, 222, 333]) as u64;
     let second = shown(&mut d, piece + 0x200, [444, 555, 666]) as u64;
     // A table put together for the draw, with no numbered or halved entries: `words` takes its plain loop.
-    d.rec.tables[1][0] = Table { run: NONE, cells: vec![Cell { record: first, known: false, ..EMPTY }], stamp: 1, ..Default::default() };
+    d.rec.tables[1][0] = Table { run: NONE, cells: vec![Cell { record: first, slot: UNRESOLVED, ..EMPTY }], stamp: 1, ..Default::default() };
     let plan = Plan { slot_entries: Vec::new(), system: None, stages: Vec::new(), dwords: 0 };
     let before = d.r.views.transient_count();
     // SAFETY: the table and plan are ours, and the recorder records on this thread.
-    let _at = unsafe { d.rec.words(1, 0, 0, false, &plan, 0, &[]) };
+    let _at = unsafe { d.rec.words(1, 0, &TableWords { slot: 0, numbers: 0..0, halves: 0..0 }, false, &plan, 0, &[]) };
     assert_ne!(d.rec.tables[1][0].cells[0].slot, NONE);
     assert_eq!(d.r.views.transient_count(), before, "the cell's decoded view is reused by the plain table word");
     // A view decoded for another record must not be taken for this one.
@@ -722,7 +722,7 @@ fn a_plain_table_word_reuses_the_cell_view_and_rejects_a_stale_one() {
         RawView::None | RawView::Other => panic!("the record is a buffer view"),
     };
     d.rec.last_view = Some((first, v));
-    let cell = Cell { record: second, slot: NONE, short: 0, va: 0, known: true };
+    let cell = Cell { record: second, slot: NONE, short: 0, va: 0 };
     // SAFETY: this cell's record is valid and the recorder records on this thread.
     let slot = unsafe { d.rec.slot_of_cell(1, 0, 0, cell) };
     assert_ne!(slot, NONE);
@@ -1456,6 +1456,178 @@ fn the_titles_processor_finds_what_the_card_wrote() {
     drop(d);
     // SAFETY: our own allocation, which nothing uses any more.
     unsafe { VirtualFree(own as *mut _, 0, MEM_RELEASE) }.expect("freed");
+}
+
+#[test]
+fn prepared_table_ranges_match_independent_scans_in_source_order() {
+    let entries = [(0, 0), (3, 5), (3, 8), (17, 1), (255, 7)];
+    let halves = [(1, 0), (3, 8), (3, 9), (200, 1)];
+    let mut from = vec![(0, Source::Zero)];
+    for (i, slot) in (0..=u8::MAX).rev().chain([3, 7, 3, 255]).enumerate() {
+        from.push((i as u32, Source::Table { slot, packed: i % 2 == 0 }));
+        from.push((i as u32, Source::QuadMask));
+    }
+    let prepared = TableWords::prepare(&from, &entries, &halves);
+    assert_eq!(prepared.len(), 260);
+    for (table, slot) in prepared.iter().zip((0..=u8::MAX).rev().chain([3, 7, 3, 255])) {
+        assert_eq!(table.slot, slot);
+        for (all, range) in [(&entries[..], table.numbers.clone()), (&halves[..], table.halves.clone())] {
+            let expected: Vec<_> = all.iter().copied().filter(|v| v.0 == slot).collect();
+            assert_eq!(&all[range], expected.as_slice());
+        }
+    }
+}
+
+#[test]
+fn clipping_replays_the_same_rectangles_across_passes_and_lists() {
+    let mut fixed = Fixed::default();
+    let mut bound = None;
+    for width in [1920.0f32, 800.25, 800.25, 1920.0] {
+        let viewport = [-1.25, 0.0, width, 1080.0, 0.0, 1.0].map(f32::to_bits);
+        for pass in [[0, 0, 3000, 2000], [0, 0, 3000, 2000], [0, 0, 4000, 2000], [4, 5, 6, 7], [i32::MAX, 1, 3, 5], [0, 0, 3000, 2000]] {
+            let expected = engine::scissor(pass, [-1.25, 0.0, width, 1080.0]);
+            let changed = fixed.clip(viewport, pass);
+            assert_eq!(changed, (bound != Some(expected)).then_some(expected));
+            bound = Some(expected);
+            assert_eq!(fixed.clip(viewport, pass), None);
+        }
+    }
+    let viewport = fixed.viewport.unwrap();
+    let pass = fixed.scissor_pass.unwrap();
+    assert_eq!(Fixed::default().clip(viewport, pass), bound);
+}
+
+#[test]
+fn vertex_updates_replay_only_the_changed_stream_span() {
+    let mut bindings = VertexBindings::default();
+    let mut card = [D3D12_VERTEX_BUFFER_VIEW::default(); 16];
+    let mut streams =
+        std::array::from_fn::<_, 16, _>(|i| D3D12_VERTEX_BUFFER_VIEW { BufferLocation: 256 * (1 + i as u64), SizeInBytes: 512, StrideInBytes: 16 });
+    let mut replay = |bindings: &mut VertexBindings, streams: &[D3D12_VERTEX_BUFFER_VIEW]| {
+        let mut changed = 0..0;
+        for (slot, &view) in streams.iter().enumerate() {
+            bindings.update(slot, view, &mut changed);
+        }
+        card[changed.clone()].copy_from_slice(&bindings.views[changed.clone()]);
+        assert_eq!(&card[..streams.len()], streams);
+        changed
+    };
+    assert_eq!(replay(&mut bindings, &streams), 0..16);
+    assert!(replay(&mut bindings, &streams).is_empty());
+    streams[7].BufferLocation += 256;
+    assert_eq!(replay(&mut bindings, &streams), 7..8);
+    streams[2].SizeInBytes -= 16;
+    streams[14].StrideInBytes *= 2;
+    assert_eq!(replay(&mut bindings, &streams), 2..15);
+    assert!(replay(&mut bindings, &streams[..4]).is_empty());
+    assert!(replay(&mut bindings, &streams).is_empty());
+    assert!(replay(&mut bindings, &[]).is_empty());
+    assert!(replay(&mut bindings, &streams[..1]).is_empty());
+    streams[13].BufferLocation += 512;
+    assert_eq!(replay(&mut bindings, &streams), 13..14);
+    bindings.bound = 0; // A new command list has no bindings.
+    assert_eq!(replay(&mut bindings, &streams[..1]), 0..1);
+    assert_eq!(replay(&mut bindings, &streams), 1..16);
+}
+
+#[test]
+fn ready_slots_follow_rebinding_and_never_query_outside_the_heap() {
+    for current in [7, NULL, 18, 19] {
+        assert_eq!(
+            ready_slot(TITLE - 5, 4, |place| {
+                assert_eq!(place, TITLE - 1);
+                current
+            }),
+            current
+        );
+    }
+    for (run, entry) in [(TITLE - 5, 5), (TITLE, 0), (u32::MAX, 1), (10, u32::MAX)] {
+        assert_eq!(ready_slot(run, entry, |_| panic!("out of range")), NULL);
+    }
+    for owner in [7, NULL, 18] {
+        let run = TITLE - 3;
+        let mut visited = Vec::new();
+        let result = [2, 0, 3, 2, u32::MAX, 1].map(|entry| {
+            ready_value(run, entry, (NULL, 0), |place| {
+                visited.push(place);
+                (owner, u64::from(place) * 32)
+            })
+        });
+        let expected = |i: u32| (owner, u64::from(run + i) * 32);
+        assert_eq!(result, [expected(2), expected(0), (NULL, 0), expected(2), (NULL, 0), expected(1)]);
+        assert_eq!(visited, [run + 2, run, run + 2, run + 1]);
+    }
+}
+
+/// The lists can overlap, include gaps, or extend past the last entry in the current layout.
+#[test]
+fn table_scan_matches_independent_entry_lookups() {
+    let mut duplicates = [(TABLE_A, 1), (TABLE_A, 1), (TABLE_A, 3)].as_slice();
+    assert_eq!([0, 1, 2, 3].map(|i| take_entry(&mut duplicates, i)), [false, true, false, true]);
+    for bits in 0u32..256 {
+        let entries: Vec<_> = (0..8).filter(|e| bits & (1 << e) != 0).map(|e| (TABLE_A, e)).collect();
+        for skip in 0u32..256 {
+            let mut cursor = entries.as_slice();
+            for e in (0..8).filter(|e| skip & (1 << e) == 0) {
+                assert_eq!(take_entry(&mut cursor, e), entries.binary_search(&(TABLE_A, e)).is_ok());
+            }
+        }
+        for count in 0..=9 {
+            let mut cursor = entries.as_slice();
+            for e in 0..count {
+                assert_eq!(take_entry(&mut cursor, e), entries.binary_search(&(TABLE_A, e)).is_ok());
+            }
+            assert_eq!(cursor, &entries[entries.partition_point(|&(_, e)| e < count)..]);
+        }
+    }
+}
+
+#[test]
+fn barrier_batches_keep_callback_order_and_reuse_both_buffers() {
+    let inbox = Inbox::default();
+    let mut m = Memory(Vec::new());
+    let b = m.take(block::GROUP_ROOM + 8);
+    let record = m.of([1u32, 2, 3, 4, 0, 0, 0, 0, 0, 0]);
+    let first = Said::First { object: 7, range: [1, 2, 3], written: true };
+    let mut scratch = Vec::new();
+    let collect = |scratch: &mut Vec<Said>| {
+        // SAFETY: the aligned block and its records belong to m for this test.
+        unsafe { inbox.collect(b, scratch) };
+    };
+    collect(&mut scratch);
+    assert_eq!(scratch.capacity(), 0);
+    let mut buffers = [std::ptr::null(); 2];
+    for batch in 0..8 {
+        inbox.put([first]);
+        inbox.put([Said::Memory]);
+        put(b + block::GROUPS, [2u32, 1]);
+        put(b + block::GROUPS + 8, record);
+        put(b + block::GROUP_COUNT, 1u32);
+        put(b + block::GROUP_ROOM, 40u64);
+        collect(&mut scratch);
+        assert_eq!(scratch, [first, Said::Memory, Said::Memory]);
+        assert!(!inbox.1.load(Acquire));
+        assert_eq!(peek::<u64>(b + block::GROUP_ROOM), 0);
+        if batch < 2 {
+            buffers[batch] = scratch.as_ptr();
+        } else {
+            assert_eq!(scratch.as_ptr(), buffers[batch % 2]);
+        }
+        scratch.clear();
+        collect(&mut scratch);
+        assert!(scratch.is_empty(), "replayed a previously consumed barrier");
+        assert_eq!(scratch.as_ptr(), buffers[batch % 2]);
+    }
+    assert_ne!(buffers[0], buffers[1]);
+    // Block-only and callback-only batches must also work independently.
+    put(b + block::GROUP_COUNT, 1u32);
+    collect(&mut scratch);
+    assert_eq!(scratch, [Said::Memory]);
+    assert_eq!(scratch.as_ptr(), buffers[1]);
+    scratch.clear();
+    inbox.put([first]);
+    collect(&mut scratch);
+    assert_eq!(scratch, [first]);
 }
 
 #[path = "device_tests.rs"]

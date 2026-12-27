@@ -51,6 +51,31 @@ pub struct Words {
     pub from: Vec<(u32, Source)>,
 }
 
+/// Immutable slices for one occurrence of Source::Table. Only the binding
+/// metadata is shared. The records, resource dependencies and GPU addresses
+/// still come from the current draw, including when a root slot is rebound.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TableWords {
+    pub slot: u8,
+    pub numbers: std::ops::Range<usize>,
+    pub halves: std::ops::Range<usize>,
+}
+
+impl TableWords {
+    pub fn prepare(from: &[(u32, Source)], entries: &[(u8, u32)], halves: &[(u8, u32)]) -> Vec<Self> {
+        let range = |all: &[(u8, u32)], slot| {
+            let first = all.partition_point(|&(s, _)| s < slot);
+            first..first + all[first..].partition_point(|&(s, _)| s == slot)
+        };
+        from.iter()
+            .filter_map(|&(_, source)| match source {
+                Source::Table { slot, .. } => Some(Self { slot, numbers: range(entries, slot), halves: range(halves, slot) }),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
 /// A root view of the title's own (root parameter `slot`), as a root descriptor of ours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RootView {
@@ -121,6 +146,8 @@ pub struct Samplers {
 pub struct StagePlan {
     pub stage: Stage,
     pub words: Option<Words>,
+    /// Of each table named among the words, in their order (one may be named twice).
+    pub table_words: Vec<TableWords>,
     pub root_srvs: Vec<RootView>,
     pub root_uavs: Vec<RootView>,
     pub root_cbvs: Vec<RootView>,
