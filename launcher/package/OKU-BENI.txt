@@ -154,7 +154,7 @@ Yavaşsa sırayla deneyin
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatmayın. Zip'in SHA256 değerini paketi aldığınız kişiden isteyip karşılaştırın:
-    PowerShell'de:  Get-FileHash .\Visix-1.0.1.zip
+    PowerShell'de:  Get-FileHash .\Visix-1.0.2.zip
 
 Eski sürümden güncelleme
   1. Oyunu ve launcher'ı kapatın.

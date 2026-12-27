@@ -155,7 +155,7 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person you got the package from for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-1.0.1.zip
+    In PowerShell:  Get-FileHash .\Visix-1.0.2.zip
 
 Updating from an earlier version
   1. Close the game and the launcher.
