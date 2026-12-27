@@ -13,7 +13,8 @@
 //! `build/native/bin/x64`; both redistributable) go into `D3D12\` beside
 //! `larp.exe`. vkd3d-proton reads neither export.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
 /// The version of the runtime in `D3D12\` (`D3D12_SDK_VERSION` of package
 /// 1.620.2), or what [`choose`] puts in its place before Direct3D 12 is
@@ -32,7 +33,10 @@ pub static D3D12SDKVersion: AtomicU32 = AtomicU32::new(620);
 ///   Agility SDK's runtime can be told from one that does not. Buffer views
 ///   are then made by element (that runtime has no `ID3D12Device15`).
 /// - no `D3D12\D3D12Core.dll` beside the program: Windows' own, in place
-///   of a loader that makes no device.
+///   of a loader that makes no device. But where Windows' own is older than
+///   [`OLDEST_SYSTEM`] (Windows 10 and the first Windows 11 have none that
+///   can be asked for: 0x887E0003), the runtime Visix Hustler comes with,
+///   in `VisixHustler\D3D12` beside the program's folder.
 /// - a `D3D12Core.dll` there of another version than 620: that version
 ///   (asking for 620 of a 1.618 or 1.614 file makes Windows refuse
 ///   Direct3D 12 altogether, 0x887E0003).
@@ -42,13 +46,39 @@ pub fn choose() {
     let bytes = core.as_ref().and_then(|c| std::fs::read(c).ok());
     let (version, why) = match (off, bytes.as_deref().map(agility_version)) {
         (true, _) => (os_runtime(), "LARP_AGILITY=0"),
-        (false, None) => (os_runtime(), "no D3D12\\D3D12Core.dll beside larp.exe"),
+        (false, None) => match borrowed(os_runtime()) {
+            Some(v) => (v, "Windows' own is too old; Visix Hustler's D3D12Core.dll"),
+            None => (os_runtime(), "no D3D12\\D3D12Core.dll beside larp.exe"),
+        },
         (false, Some(None)) => (os_runtime(), "D3D12\\D3D12Core.dll is no Agility SDK runtime"),
         (false, Some(Some(620))) => return,
         (false, Some(Some(v))) => (v, "the version of D3D12\\D3D12Core.dll"),
     };
     D3D12SDKVersion.store(version, Ordering::Relaxed);
     eprintln!("D3D12 runtime: asking Windows for SDK version {version} ({why})");
+}
+
+/// Windows' own runtime is used from this version on (24H2 has 612 or later).
+const OLDEST_SYSTEM: u32 = 600;
+
+/// Where Visix Hustler's runtime is, from the program's folder, as Windows is told of it.
+const HUSTLERS: &std::ffi::CStr = c"..\\VisixHustler\\D3D12\\";
+
+/// Points Windows at Visix Hustler's runtime where its own (`system`) is too old and that one is
+/// there; its version.
+fn borrowed(system: u32) -> Option<u32> {
+    let version = hustlers_runtime(system, std::env::current_exe().ok()?.parent()?)?;
+    D3D12SDKPath.0.store(HUSTLERS.as_ptr().cast_mut().cast(), Ordering::Relaxed);
+    Some(version)
+}
+
+/// The version of that runtime, for a program in `bin`; none where Windows' own will do.
+fn hustlers_runtime(system: u32, bin: &Path) -> Option<u32> {
+    if system >= OLDEST_SYSTEM {
+        return None;
+    }
+    let dir: PathBuf = bin.parent()?.join("VisixHustler").join("D3D12");
+    agility_version(&std::fs::read(dir.join("D3D12Core.dll")).ok()?)
 }
 
 /// The Agility SDK version of a `D3D12Core.dll` (its file version is
@@ -109,15 +139,13 @@ fn exported_sdk_version(dll: &[u8]) -> Option<u32> {
 }
 
 /// A pointer to a constant string, as the export is declared in C
-/// (`const char*`).
+/// (`const char*`), that [`choose`] can point elsewhere.
 #[repr(transparent)]
-pub struct Path(*const u8);
-// SAFETY: it points to a constant.
-unsafe impl Sync for Path {}
+pub struct SdkPath(AtomicPtr<u8>);
 
 #[unsafe(no_mangle)]
 #[used]
-pub static D3D12SDKPath: Path = Path(c".\\D3D12\\".as_ptr().cast());
+pub static D3D12SDKPath: SdkPath = SdkPath(AtomicPtr::new(c".\\D3D12\\".as_ptr().cast_mut().cast()));
 
 #[cfg(test)]
 mod tests {
@@ -143,6 +171,20 @@ mod tests {
     fn a_system_file_version_is_no_agility_runtime() {
         assert_eq!(agility_version(&fixed(10, 0)), None);
         assert_eq!(agility_version(b"no version here"), None);
+    }
+
+    #[test]
+    fn an_old_windows_borrows_visix_hustlers_runtime_and_no_other() {
+        let root = std::env::temp_dir().join(format!("larp-agility-{}", std::process::id()));
+        let (bin, runtime) = (root.join("bin"), root.join("VisixHustler").join("D3D12"));
+        std::fs::create_dir_all(&runtime).unwrap();
+        assert_eq!(hustlers_runtime(4, &bin), None, "Visix alone");
+        std::fs::write(runtime.join("D3D12Core.dll"), fixed(1, 620)).unwrap();
+        assert_eq!(hustlers_runtime(4, &bin), Some(620));
+        assert_eq!(hustlers_runtime(616, &bin), None, "Windows 11 24H2 keeps its own");
+        std::fs::write(runtime.join("D3D12Core.dll"), b"broken").unwrap();
+        assert_eq!(hustlers_runtime(4, &bin), None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
