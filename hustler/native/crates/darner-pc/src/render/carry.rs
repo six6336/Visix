@@ -322,6 +322,18 @@ impl Carrier {
         unsafe { queue.Wait(&self.fence, n) }.map_err(err("a wait for copies"))
     }
 
+    /// Waits until everything written so far has landed in the card's memory.
+    pub(super) fn settle(&self, mapped: impl FnOnce(&ID3D12CommandQueue) -> Result<(), String>) -> Result<(), String> {
+        self.send(mapped)?;
+        let n = self.told.load(Acquire);
+        if self.done() < n {
+            // SAFETY: our fence; without an event the call returns when it has come so far.
+            unsafe { self.fence.SetEventOnCompletion(n, Default::default()) }.map_err(err("a wait for copies"))?;
+        }
+        self.land(&mut self.under());
+        Ok(())
+    }
+
     /// The engine's processor says a word that a queue may wait for: `word` gets `value` when all that was written before is there. `Ok(false)`: it is
     /// there, and the caller can say it himself.
     pub(super) fn say(&self, word: &ID3D12Fence, value: u64, mapped: impl FnOnce(&ID3D12CommandQueue) -> Result<(), String>) -> Result<bool, String> {

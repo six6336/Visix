@@ -37,8 +37,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering::Acquire, Ordering::Relaxed, Ordering::Release};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, RwLock};
+use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -55,6 +55,8 @@ use super::slow::{self, On};
 use super::views::Mapped;
 use crate::d3d::err;
 use crate::system::pieces;
+
+mod together;
 
 /// Title addresses lie below this, as all of a program's do. (The title's own heaps lie where Windows puts them: terabytes up.)
 pub(crate) const SPAN: u64 = 1 << 47;
@@ -194,6 +196,8 @@ struct Backing {
     empty: VecDeque<(u64, u32, Instant)>,
     /// Heaps nothing leads to any more once the queue has come so far.
     gone: VecDeque<(u64, Heap)>,
+    /// Heaps whose granules moved into others ([`together`]), and in which frame.
+    moved_heaps: VecDeque<(u64, Heap)>,
     /// What each place in the windows shows that was ever mapped: heap and tile.
     shown: HashMap<Place, (u32, u32)>,
     /// Tiles with nothing in them: heap and number.
@@ -387,6 +391,9 @@ pub(crate) struct Space {
     second_from: u64,
     frame: AtomicU64,
     arena: OnceLock<Arena>,
+    /// Whoever writes through [`Space::write`] shares it; granules only move ([`together`]) while nobody does.
+    moving: RwLock<()>,
+    turn: Mutex<together::Turn>,
     pub(crate) counts: Counts,
 }
 
@@ -427,6 +434,11 @@ pub(crate) struct Counts {
     /// Granules with a second address now, and constants that got none.
     pub(crate) second: AtomicU64,
     pub(crate) no_second: AtomicU64,
+    /// Heaps that went because their granules moved into others, those granules, how often the card was not through soon enough, and time waited.
+    together: AtomicU64,
+    together_moved: AtomicU64,
+    not_together: AtomicU64,
+    together_waited_us: AtomicU64,
     /// Granules seen from a window that begins earlier.
     pub(crate) earlier: AtomicU64,
 }
@@ -642,6 +654,7 @@ impl Space {
                 vacant: BTreeSet::new(),
                 empty: VecDeque::new(),
                 gone: VecDeque::new(),
+                moved_heaps: VecDeque::new(),
                 shown: HashMap::new(),
                 free: BTreeSet::new(),
                 places: HashMap::new(),
@@ -656,6 +669,8 @@ impl Space {
             called: Condvar::new(),
             frame: AtomicU64::new(0),
             arena: OnceLock::new(),
+            moving: RwLock::new(()),
+            turn: Mutex::default(),
             counts: Counts::default(),
         })
     }
@@ -1337,6 +1352,11 @@ impl Space {
                 self.counts.given_back.fetch_add(GRANULE, Relaxed);
             }
         }
+        while b.moved_heaps.front().is_some_and(|(since, _)| since + FRAMES <= now) {
+            let sent = self.mapper.sent();
+            let heap = b.moved_heaps.pop_front().expect("just seen").1;
+            b.gone.push_back((sent, heap));
+        }
         self.heaps_go(&mut b, now);
         if self.worker.load(Acquire) {
             let to_do = b.free.len() < LOW || b.gone.front().is_some_and(|(sent, _)| *sent <= self.mapper.done());
@@ -1883,6 +1903,7 @@ impl Space {
     /// # Safety
     /// `from` is readable for `len` bytes.
     pub(crate) unsafe fn write(&self, address: u64, from: *const u8, len: u64) -> Result<(), String> {
+        let _stays = self.moving.read().unwrap_or_else(|e| e.into_inner());
         self.back(address, len)?;
         let mut done = 0u64;
         while done < len {
@@ -1974,6 +1995,12 @@ impl Space {
             c.second.load(Relaxed),
             c.no_second.load(Relaxed),
             c.earlier.load(Relaxed)
+        ) + &format!(
+            "; {} heaps went because {} granules moved together, {} times the card was not through for that, {} ms waited",
+            c.together.load(Relaxed),
+            c.together_moved.load(Relaxed),
+            c.not_together.load(Relaxed),
+            c.together_waited_us.load(Relaxed) / 1000
         )
             + &self.arena.get().map_or(String::new(), |b| {
                 let cached = b.cached.as_ref().map_or(String::new(), |c| format!(", the last {} MiB with a copy on the card: {}", c.len() >> 20, c.line()));

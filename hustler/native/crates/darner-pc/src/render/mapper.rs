@@ -30,6 +30,15 @@ pub(super) struct Row {
     pub(super) tiles: u32,
 }
 
+/// Bytes in one buffer, and where they go in another on the mapping queue.
+pub(super) struct CopyTile {
+    pub(super) from: ID3D12Resource,
+    pub(super) at: u64,
+    pub(super) to: ID3D12Resource,
+    pub(super) into: u64,
+    pub(super) len: u64,
+}
+
 /// So long others may come with the first, before the thread goes to the queue with them, unless lists are submitted ([`Pending::wanted`]).
 const GATHER: Duration = Duration::from_micros(200);
 
@@ -250,6 +259,42 @@ impl Mapper {
         if self.done() < n {
             // SAFETY: our fence; without an event the call returns when it has come so far.
             let _ = unsafe { self.fence.SetEventOnCompletion(n, Default::default()) };
+        }
+    }
+
+    /// Copies stretches between buffers on the mapping queue, behind any pending CPU-to-GPU copies and ahead of subsequent tile mappings.
+    /// The caller keeps the returned allocator and list alive until [`Self::settle`] completes.
+    pub(super) fn copy_tiles(&self, copies: &[CopyTile]) -> Result<Option<(ID3D12CommandAllocator, ID3D12GraphicsCommandList)>, String> {
+        if copies.is_empty() {
+            return Ok(None);
+        }
+        if let Some(c) = &self.carrier {
+            c.settle(|own| self.mapped(own))?;
+        }
+        self.tell()?;
+        let _one = self.telling.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: plain creations and copy commands on our copy queue; buffers and returned objects stay alive until `settle`.
+        unsafe {
+            let mut device: Option<ID3D12Device> = None;
+            self.queue.GetDevice(&mut device).map_err(err("the mapping device"))?;
+            let device = device.ok_or("no mapping device")?;
+            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY).map_err(err("memory for moving tiles"))?;
+            let list: ID3D12GraphicsCommandList =
+                device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, &allocator, None).map_err(err("a list for moving tiles"))?;
+            for c in copies {
+                list.CopyBufferRegion(&c.to, c.into, &c.from, c.at, c.len);
+            }
+            list.Close().map_err(err("moving tiles"))?;
+            self.queue.ExecuteCommandLists(&[Some(list.clone().into())]);
+            let value = {
+                let mut p = self.pending();
+                let v = p.value;
+                p.value += 1;
+                v
+            };
+            self.queue.Signal(&self.fence, value).map_err(err("the moving tiles' signal"))?;
+            self.told.store(value, Release);
+            Ok(Some((allocator, list)))
         }
     }
 

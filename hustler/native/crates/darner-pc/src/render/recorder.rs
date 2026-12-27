@@ -141,6 +141,11 @@ pub(crate) trait Lists: Send + Sync {
     /// Runs `f` when there is no list that was begun and that the card is not through with; none is begun meanwhile. An error: it did not come to
     /// that soon; so many were not sent yet, and so many the card had.
     fn still(&self, f: &mut dyn FnMut()) -> Result<(), [usize; 2]>;
+    /// The same, for what can wait: only when every list that was begun is sent already (else it is over at once), and then as long as the card is
+    /// behind, whoever wants to begin one waits (at most 100 ms).
+    fn quiet(&self, f: &mut dyn FnMut()) -> Result<(), [usize; 2]> {
+        self.still(f)
+    }
     /// Whether the card is through with every list that was begun before `when`, and none of those is still being recorded.
     fn through(&self, when: Instant) -> bool;
 }
@@ -393,6 +398,18 @@ impl Renderer {
                 }
                 None => format!("nothing{:x?}", get::<[u32; 8]>(record as usize)).replace(", ", ","),
             }
+        }
+    }
+
+    /// The engine comes to the end of a frame, and none of the lists of that end is begun yet: where the card is nearly full (and opted in),
+    /// buffers move together so that some of its memory comes free ([`Space::put_together`]).
+    pub(crate) fn before_the_end(&self) {
+        if !self.space.wants_together(super::card::short()) {
+            return;
+        }
+        let began = Instant::now();
+        if let Err([0, _]) = self.lists.quiet(&mut || self.space.put_together(began.elapsed())) {
+            self.space.not_together(began.elapsed());
         }
     }
 
