@@ -515,6 +515,18 @@ fn waits_for_windows(pixel: Option<u64>, work: Work) -> bool {
     pixel == Some(FAR_WINDOWS) && matches!(work, Work::Indirect { .. })
 }
 
+/// The program that sums up how bright the picture is. It reads what the dispatch before it wrote, and the engine asks for no wait: now and then the exposure
+/// jumped. After Tequila 0.7.2 (`render/recorder.rs`, GPL-3.0-or-later). `DARNER_EXPOSURE_UAV_BARRIER=0`: as the engine asks.
+const EXPOSURE_SUMS: u64 = 0x214c_ae4f_6e1e_f745;
+
+fn exposure_waits() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let v = std::env::var("DARNER_EXPOSURE_UAV_BARRIER").or_else(|_| std::env::var("LARP_EXPOSURE_UAV_BARRIER"));
+        !v.is_ok_and(|v| v.trim() == "0")
+    })
+}
+
 // Encode the unresolved state in the slot. Neither sentinel names a
 // descriptor. Keeping a cell compact matters on every table rebuild.
 const UNRESOLVED: u32 = NONE - 1;
@@ -1491,6 +1503,9 @@ impl Recorder {
                 r.counts.left_out.fetch_add(1, Relaxed);
                 self.write_down(pipe, "LEFT OUT (arguments)", None, None, None);
                 return;
+            }
+            if self.hashes()[0] == Some(EXPOSURE_SUMS) && exposure_waits() {
+                self.tracker.memory();
             }
             self.tracker.emit(&list);
             let role = self.role();
