@@ -135,7 +135,7 @@ namespace Visix
             Is(Text(by["frame_rate"], "30") + by["frame_rate"].Plain("30") + Text(by["frame_rate"], "default"), "30 (Series S and X default)30", "but a value of the game's stays chosen");
             by["depth_of_field"].Value = by["frame_rate"].Value = "default";
             Is(Text(by["display_mode"], "windowed").EndsWith(" (Visix default)") && Text(by["display_mode"], "borderless").EndsWith(" (PS5 Pro)"), true, "options of the menu's file too");
-            Is(Text(by["stream_budget"], ""), "3000 MB (Visix default)", "the budget of this card");
+            Is(Text(by["stream_budget"], ""), "4000 MB (Visix default)", "the budget of this card");
             Is(Text(by["upscaler"], "default"), "NVIDIA DLSS (Visix default, PS5 Pro)", "the upscaler of this card");
             Is(Text(by["frame_rate"], "default") + Text(by["frame_rate"], "60"), "30 (Series S and X default)60 (PS5 Pro)", "the game's own");
             Is(Text(by["directional_shadow_quality"], "default") + Text(by["directional_shadow_quality"], "high"), "Medium (Series S default)High (Series X default, PS5 Pro)", "each console's beside its value");
