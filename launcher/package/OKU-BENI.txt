@@ -161,6 +161,8 @@ Windows uyarısı
     PowerShell'de:  Get-FileHash .\Visix-1.0.3.zip
 
 Eski sürümden güncelleme
+  Launcher açılırken Visix'in GitHub sayfasına bir kez yeni sürüm var mı diye bakar ve varsa haber
+  verir. Kendiliğinden bir şey indirmez. launcher.ini içinde updates = off bunu kapatır.
   1. Oyunu ve launcher'ı kapatın.
   2. bin\visix.env dosyasını başka bir yere kopyalayın: seçilen DLSS modeli ve değiştirdiğiniz satırlar ondadır.
   3. Yeni zip'i aynı klasörün üzerine çıkarın, dosyaların değiştirilmesine izin verin.

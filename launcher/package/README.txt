@@ -161,6 +161,8 @@ Windows warning
     In PowerShell:  Get-FileHash .\Visix-1.0.3.zip
 
 Updating from an earlier version
+  When it opens, the launcher asks Visix's page on GitHub once whether a newer version is out and
+  says so. It downloads nothing by itself. updates = off in launcher.ini turns this off.
   1. Close the game and the launcher.
   2. Copy bin\visix.env somewhere else: it holds the DLSS model chosen and any line you changed.
   3. Extract the new zip over the same folder and let it replace the files.
