@@ -1448,6 +1448,32 @@ const HOLD_EMPTY: Duration = Duration::from_secs(3);
 /// fed meanwhile, [`feeder`]).
 static AT_PHASES: AtomicBool = AtomicBool::new(false);
 
+/// Whether the title is known to come to [`wait_until_all_made`] (its hook is placed).
+static PHASES_EXPECTED: AtomicBool = AtomicBool::new(false);
+/// Whether it has been there and left again.
+static PHASES_BUILT: AtomicBool = AtomicBool::new(false);
+
+/// The title will build its render phases, and with them its second batch of pipelines, before its
+/// world starts: its hook is in place.
+pub fn expect_phases() {
+    PHASES_EXPECTED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the title's second batch is still to be made. It is queued by the render phases' constructors,
+/// before [`AT_PHASES`] is set, and the menu can stand for any time before that.
+fn phases_to_come() -> bool {
+    PHASES_EXPECTED.load(Ordering::Relaxed) && !PHASES_BUILT.load(Ordering::Relaxed)
+}
+
+/// The second batch is made (or not waited for): the workers too many for play leave, those asleep too.
+fn phases_built() {
+    if !PHASES_BUILT.swap(true, Ordering::Relaxed) {
+        // Under the lock a worker looks under before it sleeps ([`next`]).
+        let _queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        AVAILABLE.notify_all();
+    }
+}
+
 /// Signalled only when the last queued pipeline is finished ([`finished`]),
 /// for [`wait_until_all_made`]: on `DONE` the title's thread would wake at
 /// every pipeline made, thousands at world entry.
@@ -1508,6 +1534,7 @@ fn await_drained(
 /// until the batch is made, the count at the top ([`progress`]).
 pub fn wait_until_all_made() {
     if !waits_for_phases() {
+        phases_built();
         return;
     }
     let began = Instant::now();
@@ -1516,6 +1543,7 @@ pub fn wait_until_all_made() {
     AT_PHASES.store(true, Ordering::Relaxed);
     let left = await_drained(&DRAINED.0, &DRAINED.1, &WAITING, &FINISHED, STUCK_AFTER);
     AT_PHASES.store(false, Ordering::Relaxed);
+    phases_built();
     if left > 0 {
         tracing::warn!(left, "pipelines: stuck, the title goes on without them");
     }
@@ -1907,13 +1935,30 @@ fn note_queued() {
     PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
 }
 
-fn next(worker: usize) -> Arc<Pending> {
-    let mut queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+/// The next pipeline for worker `worker` to make, or `None` when it is to leave ([`leaves`]).
+fn next(worker: usize, steady: usize) -> Option<Arc<Pending>> {
+    next_of(&QUEUE, &AVAILABLE, worker, steady, || holding_input() || phases_to_come())
+}
+
+fn next_of(
+    queue: &Mutex<Queue>,
+    available: &Condvar,
+    worker: usize,
+    steady: usize,
+    bulk: impl Fn() -> bool,
+) -> Option<Arc<Pending>> {
+    let mut queue = queue.lock().unwrap_or_else(|e| e.into_inner());
     loop {
-        if let Some(p) = queue.pop(worker) {
-            return p;
+        if leaves(worker, steady, bulk()) {
+            queue.done(worker);
+            // The wake it had may have been for a pipeline: one that stays takes it.
+            available.notify_one();
+            return None;
         }
-        queue = AVAILABLE.wait(queue).unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = queue.pop(worker) {
+            return Some(p);
+        }
+        queue = available.wait(queue).unwrap_or_else(|e| e.into_inner());
     }
 }
 
@@ -2012,9 +2057,12 @@ fn in_play_worker_cap(steady: usize) -> usize {
 
 /// Whether worker `index` leaves: extra hold-only workers leave once the hold
 /// ends, and once in active gameplay (`>= 120` frames presented) workers above
-/// [`in_play_worker_cap`] also retire cleanly (`#3740`).
-fn leaves(index: usize, steady: usize, holding: bool) -> bool {
-    if holding {
+/// [`in_play_worker_cap`] also retire cleanly (`#3740`). None leaves while
+/// `bulk`: the title is held at its menu, or its second batch (some 22,850
+/// pipelines, made before its world starts) is still to come ([`phases_to_come`]).
+/// They left with the menu, and two made that batch in 21 to 25 minutes.
+fn leaves(index: usize, steady: usize, bulk: bool) -> bool {
+    if bulk {
         return false;
     }
     if index >= steady {
@@ -2082,7 +2130,7 @@ fn avail_phys_bytes() -> Option<u64> {
 }
 
 fn bulk_building() -> bool {
-    holding_input() || AT_PHASES.load(Ordering::Relaxed)
+    holding_input() || phases_to_come() || AT_PHASES.load(Ordering::Relaxed)
 }
 
 /// Starts the workers ([`worker_count`]) on first use.
@@ -2186,16 +2234,14 @@ fn workers() -> bool {
                     };
                     let mut raised: Option<bool> = None;
                     loop {
-                        if leaves(i, steady, holding_input()) {
-                            QUEUE.lock().unwrap_or_else(|e| e.into_inner()).done(i);
-                            WORKERS.fetch_sub(1, Ordering::Relaxed);
-                            return;
-                        }
                         if bulk_building() {
                             wait_for_commit_headroom(i);
                         }
                         let asked = Instant::now();
-                        let p = next(i);
+                        let Some(p) = next(i, steady) else {
+                            WORKERS.fetch_sub(1, Ordering::Relaxed);
+                            return;
+                        };
                         if boost_on_pop(lock, mark, &p, raise_own_for_waiter) {
                             BOOSTS.fetch_add(1, Ordering::Relaxed);
                         }
@@ -2802,6 +2848,25 @@ mod tests {
         assert!(!leaves(9, 9, true));
         assert!(leaves(9, 9, false));
         assert!(leaves(11, 9, false));
+    }
+
+    #[test]
+    fn workers_stay_until_the_second_batch_is_made() {
+        // Not expected (no hook for the build): nothing to stay for.
+        assert!(!phases_to_come());
+        expect_phases();
+        assert!(phases_to_come() && bulk_building());
+        // A worker over the count asleep in `next` is woken by the end of the batch, and leaves.
+        // (A queue of the test's own, and not the hold: other tests use those there are.)
+        static OWN: (Mutex<Queue>, Condvar) = (Mutex::new(Queue::new()), Condvar::new());
+        let asleep = std::thread::spawn(|| next_of(&OWN.0, &OWN.1, 9, 9, phases_to_come).is_none());
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!asleep.is_finished());
+        phases_built();
+        assert!(!phases_to_come());
+        drop(OWN.0.lock().unwrap());
+        OWN.1.notify_all();
+        assert!(asleep.join().unwrap());
     }
 
     #[test]

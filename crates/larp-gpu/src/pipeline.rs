@@ -1157,6 +1157,11 @@ pub fn wait_until_all_made() {
     make::wait_until_all_made();
 }
 
+/// The title will call [`wait_until_all_made`] before its world starts (`make::expect_phases`).
+pub fn expect_phases() {
+    make::expect_phases();
+}
+
 /// Before the host device is made (`blobs::prepare_host`).
 pub(crate) fn prepare_host() {
     blobs::prepare_host();
