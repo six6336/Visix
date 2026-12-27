@@ -260,6 +260,30 @@ pub fn load_mfg() {
     }
 }
 
+/// `LARP_SM86_DLL=<path>`: DLSSG for SM86 (`version.dll` of its release, its settings and folder
+/// beside it), which runs NVIDIA's Super Resolution and Ray Reconstruction faster on RTX 20 and 30.
+/// Before anything loads NVIDIA's files, and on those cards only.
+fn load_sm86() {
+    let Some(dll) = std::env::var_os("LARP_SM86_DLL").filter(|v| !v.is_empty()).map(PathBuf::from) else {
+        return;
+    };
+    let arch = larp_hle::mfg::arch();
+    if arch != larp_hle::mfg::Arch::AmpereTuring {
+        tracing::warn!(?arch, "DLSSG for SM86 not loaded: it is for RTX 20 and 30");
+        return;
+    }
+    match load_library(&dll) {
+        Ok(()) => {
+            tracing::info!(path = %dll.display(), "DLSSG for SM86 loaded: faster Super Resolution and Ray Reconstruction");
+            eprintln!("DLSSG for SM86 loaded ({}).", dll.display());
+        }
+        Err(code) => {
+            tracing::warn!(path = %dll.display(), error = code, "DLSSG for SM86 failed to load");
+            eprintln!("DLSSG for SM86 did not load (Windows error {code}): running without it.");
+        }
+    }
+}
+
 /// External MFG Unlocker detours NGX; on Ampere/Turing that often breaks larp's
 /// direct DLSS SuperSampling init (`0xBAD00004`) while Streamline FG still works
 /// (#818, #1080). Ada/Blackwell use the built-in unlocker path above and skip this.
@@ -343,6 +367,7 @@ pub fn load_mods() {
 /// called before anything else that can load a mod) is dropped, and the main
 /// module's real name back, when they are loaded.
 pub fn load_all(host: crate::host_name::Guard) {
+    load_sm86();
     load_mfg();
     load_winmm(host.shown_as());
     load_mods();
