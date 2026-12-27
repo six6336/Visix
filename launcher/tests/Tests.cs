@@ -257,6 +257,10 @@ namespace Visix
                 File.WriteAllText(Path.Combine(web, "mfgunlock-standalone.dll"), "mod1");
                 Xemfg.Fetch(30, quiet);
                 Is(Xemfg.Installed && File.ReadAllText(fg) == "fg1" && File.ReadAllText(ll) == "ll1", true, "xemfg: put in place, Intel's from near and web");
+                Is(Nvidia.Missing().Count > 0 ? Xemfg.Said() : "", "xe.nvidia", "xemfg: not called ready without NVIDIA's files");
+                NvFile[] nv = Nvidia.All;
+                try { Nvidia.All = new NvFile[0]; Is(Xemfg.Said(), "xe.ready", "xemfg: ready with them"); }
+                finally { Nvidia.All = nv; }
                 Is(Ini.Get(Xemfg.Settings, "XmxGenerator") + Ini.Get(Xemfg.Settings, "Selected") + Ini.Get(Xemfg.CoreSettings, "EarlyLoad"), "1DLSSG1", "xemfg: its first settings");
                 foreach (int rtx in new[] { 0, 20, 30, 40, 50 })
                     Is(Engine.Env(game, "auto", rtx)["LARP_MFG_UNLOCKER_DLL"], Xemfg.Dll, "xemfg: loaded on " + rtx);
@@ -265,6 +269,7 @@ namespace Visix
                 Ini.Set(Xemfg.Settings, "DLSSG", "XmxGenerator", "0");
                 Xemfg.Remove();
                 Is(!Xemfg.Installed && !File.Exists(fg) && File.ReadAllText(ll) == "own" && File.Exists(Path.Combine(near, "libxess_fg.dll")), true, "xemfg: taken away, the player's own back");
+                Is(Xemfg.Said(), "mfg.gone", "xemfg: and not called ready");
                 File.WriteAllText(fg, "fg1"); File.Delete(Xemfg.CoreSettings);
                 Xemfg.Fetch(50, quiet);
                 Is(Ini.Get(Xemfg.Settings, "XmxGenerator"), "0", "xemfg: the player's setting stays");

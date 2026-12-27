@@ -675,6 +675,9 @@ namespace Visix
             get { var i = new FileInfo(Dll); return i.Exists && i.Length == Main.Size; }
         }
 
+        /// What to say of it after an install: ready only with the NVIDIA files it works through.
+        public static string Said() { return !Installed ? "mfg.gone" : Nvidia.Missing().Count > 0 ? "xe.nvidia" : "xe.ready"; }
+
         static bool Right(string path, NvFile f)
         {
             var i = new FileInfo(path);
@@ -2644,6 +2647,8 @@ namespace Visix
                 LoadFrames(Picked(frames));
                 return;
             }
+            // It is NVIDIA's DLSS-G that shows its frames: without those files the game does not load it at all.
+            if (Nvidia.Missing().Count > 0) { Download(Say.S("xe.first") + "\n\n", XemfgButton); return; }
             string ask;
             try { ask = Say.S("xe.ask", Xemfg.Page, Xemfg.DownloadMb()); }
             catch (Exception e) { status.Text = e.Message; return; }
@@ -2654,7 +2659,7 @@ namespace Visix
                 });
             }, delegate {
                 LoadFrames(Picked(frames));
-                status.Text = Xemfg.Installed ? Say.S("xe.ready") : Say.S("mfg.gone");
+                status.Text = Say.S(Xemfg.Said());
             });
         }
 
@@ -2978,15 +2983,21 @@ namespace Visix
             try { if (IsHandleCreated) BeginInvoke(m); } catch (InvalidOperationException) { }
         }
 
-        void Download()
+        void Download() { Download("", null); }
+
+        /// Asks for NVIDIA's files and takes them; `before` stands over the question, `then` runs with all of them in.
+        void Download(string before, Action then)
         {
-            string ask = Say.S("nv.ask", DownloadMb(Nvidia.Missing()), Nvidia.LicenceUrl);
+            string ask = before + Say.S("nv.ask", DownloadMb(Nvidia.Missing()), Nvidia.LicenceUrl);
             if (MessageBox.Show(this, ask, Say.S("step.nv"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             Work(true, delegate {
                 Nvidia.Fetch(delegate(string what, int pct) {
                     Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = Say.S("loading", what, pct); } });
                 });
-            }, delegate { status.Text = Say.S("nv.done"); });
+            }, delegate {
+                status.Text = Say.S("nv.done");
+                if (then != null && Nvidia.Missing().Count == 0) then();
+            });
         }
 
         void ShaderHeap()
