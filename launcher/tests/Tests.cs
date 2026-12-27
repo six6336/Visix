@@ -253,6 +253,7 @@ namespace Visix
                 Is(Directory.GetFiles(Engine.MfgFolder).Length, 0, "xemfg: and nothing is left behind");
                 foreach (int rtx in new[] { 0, 20, 30, 40, 50 })
                     Is(Engine.Env(game, "auto", rtx).ContainsKey("LARP_MFG_UNLOCKER_DLL"), false, "xemfg: not asked for on " + rtx);
+                Is(Engine.NeedsXemfg(40, null) && Engine.NeedsXemfg(40, "skodar") && !Engine.NeedsXemfg(40, "fsr") && !Engine.NeedsXemfg(50, "skodar") && !Engine.NeedsXemfg(30, "skodar"), true, "xemfg: without it 40 stays at 2x");
                 File.WriteAllText(Path.Combine(web, "mfgunlock-standalone.dll"), "mod1");
                 Xemfg.Fetch(30, quiet);
                 Is(Xemfg.Installed && File.ReadAllText(fg) == "fg1" && File.ReadAllText(ll) == "ll1", true, "xemfg: put in place, Intel's from near and web");
@@ -260,6 +261,7 @@ namespace Visix
                 foreach (int rtx in new[] { 0, 20, 30, 40, 50 })
                     Is(Engine.Env(game, "auto", rtx)["LARP_MFG_UNLOCKER_DLL"], Xemfg.Dll, "xemfg: loaded on " + rtx);
                 Is(Engine.Generator(50) + Engine.Generator(30) + Engine.Generator(0), "skodardlssfsr", "xemfg: generators");
+                Is(Engine.NeedsXemfg(40, "skodar"), false, "xemfg: with it 3x is there on 40");
                 Ini.Set(Xemfg.Settings, "DLSSG", "XmxGenerator", "0");
                 Xemfg.Remove();
                 Is(!Xemfg.Installed && !File.Exists(fg) && File.ReadAllText(ll) == "own" && File.Exists(Path.Combine(near, "libxess_fg.dll")), true, "xemfg: taken away, the player's own back");

@@ -543,6 +543,7 @@
         "status.fg_most": "Maksimum to {0}x.",
         "status.fg_mvfg_active": "MVFG generuje {0} na każdą klatkę ({1}x).",
         "status.fg_needs_upscaler": "Wymaga włączonego skalera warstwy (DLSS, FSR lub DittoSR).",
+        "status.fg_needs_xemfg": "Na RTX 40 tryb 3x i wyższe wymagają XeMFG (przycisk w launcherze).",
         "status.fg_next_present": "{0}: zostanie zastosowane przy następnym wyświetleniu klatki gry.",
         "status.fsr_answers": "FSR aktywny.",
         "status.fsr_version_answers": "FSR {0} aktywny.",

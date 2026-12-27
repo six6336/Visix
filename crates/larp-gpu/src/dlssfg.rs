@@ -341,6 +341,10 @@ pub fn status() -> String {
     if asked > most {
         said.push(' ');
         said.push_str(&larp_core::i18n::format("status.fg_most", &[&(most + 1)]));
+        if generator == Generator::Skodar && crate::skodar::more_needs_unlocker() {
+            said.push(' ');
+            said.push_str(larp_core::i18n::text("status.fg_needs_xemfg"));
+        }
     }
     if generator == Generator::Dlss
         && let Some(note) = crate::mfg::status_note()

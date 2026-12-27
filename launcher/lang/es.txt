@@ -48,6 +48,7 @@ xe.remove = ¿Borrar XeMFG?\n\nLa generación de fotogramas volverá al método 
 xe.removed = Se ha quitado XeMFG.
 xe.ask = Se instalarán MFG Unlock 2.0.0 y los archivos de Intel necesarios para XeMFG (descarga: {1} MB):\n{0}\n\n- El modelo de Intel crea los fotogramas extra y NVIDIA DLSS-G los muestra (hasta 6x).\n- Este botón aparece con cualquier tarjeta, pero solo funciona con una NVIDIA RTX.\n- No forma parte de Visix. Es un archivo sin firmar de otro desarrollador. Con SHA256 se comprueba que es la versión correcta.\n- Con Visix solo se ha probado en una tarjeta RTX 50. En RTX 20/30 puede afectar al DLSS. Si el juego no arranca, quítalo con el mismo botón.\n\n¿Instalarlo?
 xe.ready = Listo. Elige 2x o más en la generación de fotogramas; el generador debe ser Skodar o DLSS. Ctrl+Inicio abre su panel en el juego.
+xe.needed = En RTX 40, 3x y 4x necesitan XeMFG (el botón de al lado). Sin él, el juego se queda en 2x.
 pick.first = Elige la carpeta que contiene {0} (tu propia copia legal).
 pick.wrong = En esta carpeta no está {0}.
 gpu.unknown = Tarjeta gráfica no reconocida

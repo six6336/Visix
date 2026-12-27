@@ -190,6 +190,26 @@ static SWAP_CHAIN_PROXIED: AtomicBool = AtomicBool::new(false);
 /// The most frames the card generates to each of the title's, as the driver
 /// last said (1 until it says).
 static MOST: AtomicU32 = AtomicU32::new(1);
+/// Whether `MOST` is Streamline's own answer yet.
+static ANSWERED: AtomicBool = AtomicBool::new(false);
+
+/// The most frames to ask Streamline for. Its own answer once it gave one: a count over it is refused as
+/// a whole ("invalid state", 38), and nothing at all was generated on an RTX 40 asked for 3x, where the
+/// layer's own unlocker opens the gate in `nvngx_dlssg.dll` and Streamline still offers one. Before the
+/// answer, and with an unlocker's DLL in, which changes Streamline's own count too: `crate::mfg`'s.
+fn most_of(answered: bool, external: bool, most: u32, unlocked: impl FnOnce(u32) -> u32) -> u32 {
+    let most = most.max(1);
+    if answered && !external { most } else { unlocked(most) }.clamp(1, 5)
+}
+
+fn most_now() -> u32 {
+    most_of(ANSWERED.load(Relaxed), crate::mfg::external_loaded(), MOST.load(Relaxed), crate::mfg::effective_max_generated)
+}
+
+/// Whether more than Streamline offers here would take an unlocker's DLL (XeMFG): an RTX 40 without one.
+pub(crate) fn more_needs_unlocker() -> bool {
+    ANSWERED.load(Relaxed) && crate::mfg::arch() == crate::mfg::Arch::Ada && !crate::mfg::external_loaded()
+}
 
 /// What the options last given say: on, and frames generated to each of the
 /// title's (0 off). One caller at a time.
@@ -700,7 +720,7 @@ pub fn offered() -> Result<u32, String> {
     if FUNCTIONS.get().is_none() {
         return Err("Streamline did not start".into());
     }
-    Ok(crate::mfg::effective_max_generated(MOST.load(Relaxed).max(1)).clamp(1, 5))
+    Ok(most_now())
 }
 
 // Reflex, for `crate::reflex` while Streamline is in: Streamline's
@@ -1401,7 +1421,10 @@ pub(crate) fn present(
                     "Streamline frame generation: the driver offers at most {most} generated to each frame"
                 );
                 MOST.store(most, Relaxed);
-            options.num_frames_to_generate = count.min(crate::mfg::effective_max_generated(most));
+                if filled {
+                    ANSWERED.store(true, Relaxed);
+                }
+            options.num_frames_to_generate = count.min(most_now());
         }
         // SAFETY: filled options for the viewport, on the presenting thread.
         let code = unsafe { (functions.dlssg_set_options)(&viewport, &options) };
@@ -1468,6 +1491,7 @@ pub(crate) fn presented() {
     SHOWN.store(state.num_frames_actually_presented, Relaxed);
     if state.num_frames_to_generate_max > 0 {
         MOST.store(state.num_frames_to_generate_max, Relaxed);
+        ANSWERED.store(true, Relaxed);
     }
     let before = STATUS.swap(state.status, Relaxed);
     if state.status != before {
@@ -1618,7 +1642,7 @@ pub fn shown_each() -> u32 {
 pub(crate) fn generating() -> u32 {
     let given = given();
     if given.on {
-        given.count.min(crate::mfg::effective_max_generated(MOST.load(Relaxed).max(1)).clamp(1, 5))
+        given.count.min(most_now())
     } else {
         0
     }
@@ -1627,6 +1651,18 @@ pub(crate) fn generating() -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_more_is_asked_than_streamline_offers() {
+        // An RTX 40 with the layer's own unlocker: Streamline says one, so 2x and not a refused 3x.
+        assert_eq!(most_of(true, false, 1, |_| 5), 1);
+        // Before it said anything, and with an unlocker's DLL.
+        assert_eq!(most_of(false, false, 1, |_| 5), 5);
+        assert_eq!(most_of(true, true, 1, |_| 5), 5);
+        // An RTX 50.
+        assert_eq!(most_of(true, false, 5, |n| n), 5);
+        assert_eq!(most_of(true, false, 0, |n| n), 1);
+    }
 
     #[test]
     fn frames_with_unfit_numbers_are_not_tagged() {

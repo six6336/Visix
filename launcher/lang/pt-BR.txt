@@ -48,6 +48,7 @@ xe.remove = Excluir o XeMFG?\n\nA geração de quadros volta ao método da sua p
 xe.removed = O XeMFG foi removido.
 xe.ask = O MFG Unlock 2.0.0 e os arquivos da Intel necessários serão instalados para o XeMFG (a baixar: {1} MB):\n{0}\n\n- O modelo da Intel cria os quadros extras e o NVIDIA DLSS-G os mostra (até 6x).\n- Este botão aparece com qualquer placa, mas só funciona com uma NVIDIA RTX.\n- Ele não faz parte do Visix. É um arquivo sem assinatura de outro desenvolvedor. O SHA256 confirma que é a versão certa.\n- Com o Visix, só foi testado em uma placa RTX 50. Em RTX 20/30 pode atrapalhar o DLSS. Se o jogo não abrir, remova com o mesmo botão.\n\nInstalar?
 xe.ready = Pronto. Escolha 2x ou mais na geração de quadros; o gerador precisa ser Skodar ou DLSS. Ctrl+Home abre o painel no jogo.
+xe.needed = Na RTX 40, 3x e 4x precisam do XeMFG (o botão ao lado). Sem ele, o jogo fica em 2x.
 pick.first = Escolha a pasta que contém {0} (sua própria cópia legal).
 pick.wrong = Não há {0} nesta pasta.
 gpu.unknown = Placa de vídeo não reconhecida

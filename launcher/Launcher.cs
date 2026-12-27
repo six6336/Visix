@@ -1777,6 +1777,13 @@ namespace Visix
             return (rtx == 20 || rtx == 30) && (MfgUnlocker.Installed || Xemfg.Installed);
         }
 
+        /// RTX 40: Streamline makes one frame to each there, 3x and more take an unlocker's DLL.
+        /// `maker`: the frame_generator of the settings; the card's own is Skodar.
+        public static bool NeedsXemfg(int rtx, string maker)
+        {
+            return rtx == 40 && !Xemfg.Installed && !MfgUnlocker.Installed && (maker == null || maker == "" || maker == "default" || maker == "skodar");
+        }
+
         public static Dictionary<string, string> Env(string gameDir, string controls, int rtx)
         {
             var e = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -2279,6 +2286,10 @@ namespace Visix
             LoadChoices();
             // Kept at once, so that this window and the game's menu never disagree.
             foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.SelectionChangeCommitted += delegate { Keep(); };
+            frames.SelectionChangeCommitted += delegate {
+                string v = Picked(frames);
+                if (!Native.Chosen && (v == "3x" || v == "4x") && Engine.NeedsXemfg(pc.RtxSeries, Ini.Get(Paths.SettingsIni, "frame_generator"))) status.Text = Say.S("xe.needed");
+            };
             Accept(this);
             string saved = File.Exists(Paths.GameDirFile) ? File.ReadAllText(Paths.GameDirFile).Trim().Trim('"') : "";
             if (saved != "" && File.Exists(Path.Combine(saved, Paths.GameExe))) gameDir = saved;
@@ -2589,7 +2600,7 @@ namespace Visix
             xemfg.Text = Xemfg.Installed ? Say.S("xe.off") : Say.S("xe.on");
             frames.Items.Clear();
             foreach (string v in dlss ? own && pc.RtxSeries >= 50 ? new[] { "off", "2x", "3x", "4x", "5x", "6x" } : new[] { "off", "2x", "3x", "4x" } : new[] { "off", "2x" })
-                frames.Items.Add(new Choice(v, v == "off" ? Say.S("off") : v));
+                frames.Items.Add(new Choice(v, v == "off" ? Say.S("off") : v != "2x" && !own && Engine.NeedsXemfg(pc.RtxSeries, maker) ? v + " (XeMFG)" : v));
             // FSR makes one frame to each, whatever was chosen before.
             if (!dlss && !string.IsNullOrEmpty(value) && value != "off" && value != "default") value = "2x";
             Pick(frames, value, "off");

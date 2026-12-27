@@ -48,6 +48,7 @@ xe.remove = 要刪除 XeMFG 嗎？\n\n畫格生成將恢復為顯示卡自身的
 xe.removed = 已移除 XeMFG。
 xe.ask = 將為 XeMFG 安裝 MFG Unlock 2.0.0 和所需的 Intel 檔案（需下載 {1} MB）：\n{0}\n\n- 額外的畫格由 Intel 的模型產生，由 NVIDIA DLSS-G 顯示（最高 6x）。\n- 任何顯示卡都會顯示此按鈕，但需要 NVIDIA RTX 顯示卡才能運作。\n- 它不是 Visix 的一部分，而是其他開發者的未簽署檔案。透過 SHA256 確認版本正確。\n- 與 Visix 搭配僅在一張 RTX 50 顯示卡上試過。在 RTX 20/30 上可能會影響 DLSS。如果遊戲無法啟動，請用同一個按鈕移除。\n\n要安裝嗎？
 xe.ready = 完成。請在畫格生成中選擇 2x 或更高；畫格產生器必須是 Skodar 或 DLSS。遊戲中按 Ctrl+Home 開啟面板。
+xe.needed = RTX 40 上 3x 和 4x 需要 XeMFG（旁邊的按鈕）。沒有它時遊戲維持 2x。
 pick.first = 請選擇包含 {0} 的資料夾（您自己的正版）。
 pick.wrong = 此資料夾中沒有 {0}。
 gpu.unknown = 無法辨識顯示卡
