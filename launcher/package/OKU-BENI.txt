@@ -30,6 +30,16 @@ Visix ve Visix Hustler
     AMD/Intel kartlarda denenmedi.
   - render.pack oyun içeriğidir. Kimseyle paylaşmayın, kimseden almayın.
 
+Fotoğraflar
+  Launcher'daki "Fotoğraflar" düğmesi, oyunda telefonla çekilen ve fotoğraf stüdyosunda kaydedilen
+  fotoğrafları gösterir. Büyütülüp kopyaları alınabilir; orada hiçbiri değişmez ya da silinmez. Stüdyo
+  fotoğrafları screenshots klasöründe PNG olarak durur (Visix 1.0.4'ten itibaren).
+
+Önbelleği başka diske almak
+  Launcher'daki "Önbellek..." düğmesi hazırlanmış shader'ları ve açılmış oyun verilerini başka bir diske
+  koyar. Var olanı kopyalayabilir, böylece hiçbir şey baştan hazırlanmaz; eski kopyayı silmeden önce sorar.
+  Visix Hustler'ın önbelleği kendi klasöründe kalır.
+
 Başka bir sürümün kaydıyla devam etmek
   Öbür sürümün data klasörünü (ya da içindeki 7952987A klasörünü veya bunun zip'ini) launcher
   penceresine sürükleyin. "Yükle..." düğmesi bilinen yerlere kendisi de bakar. Öbür sürümdeki kayıtlar
@@ -124,6 +134,15 @@ RTX 20/30'da 3x ve 4x (isteğe bağlı, denenmedi)
   Visix'in parçası değildir. Görüntü bozulur ya da DLSS çalışmazsa aynı tuşla kaldırın;
   yeniden AMD FSR 2x kullanılır.
 
+RTX 20/30'da DLSS hızlandırma (isteğe bağlı, Visix ile denenmedi)
+  Launcher'da "DLSS hızlandır..." düğmesine basın; düğme yalnız bu kartlarda görünür. Başka bir projenin
+  dosyası olan DLSSG for SM86 0.4.3-bugfix2 (146 MB) yazarının sayfasından iner:
+  https://github.com/sdli1995/dlssg_for_sm86
+  Ray Reconstruction'ı, ayrıca Performans ve Ultra performans modlarında DLSS'i hızlandırır:
+  geliştiricisinin ölçümlerine göre yaklaşık %10-15 fazla FPS. NVIDIA sürücüsü 580 ya da yenisini ister;
+  MFG Unlocker ve XeMFG ile birlikte kullanılmaz. Ayarları bin\sm86\dlssg_sm86.ini dosyasındadır.
+  Visix'in parçası değildir. Görüntü bozulur ya da oyun açılmazsa aynı düğmeyle kaldırın.
+
 XeMFG (isteğe bağlı; yalnız bir RTX 50 kartta 2x denendi)
   Ara kareleri Intel'in modeli üretir, NVIDIA DLSS-G gösterir; 6x'e kadar. Düğme her kartta
   görünür, ama çalışması için NVIDIA RTX kart gerekir.
@@ -160,7 +179,7 @@ Yavaşsa sırayla deneyin
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatmayın. Zip'in SHA256 değerini paketi aldığınız kişiden isteyip karşılaştırın:
-    PowerShell'de:  Get-FileHash .\Visix-1.0.3.zip
+    PowerShell'de:  Get-FileHash .\Visix-1.0.4.zip
 
 Eski sürümden güncelleme
   Launcher açılırken Visix'in GitHub sayfasına bir kez yeni sürüm var mı diye bakar ve varsa haber

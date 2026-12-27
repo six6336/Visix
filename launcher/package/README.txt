@@ -29,6 +29,16 @@ Visix and Visix Hustler
     memory was seen to fill up and the game to slow down. Not tested on 6 GB cards, nor on AMD or Intel.
   - render.pack is game content. Do not share it, and do not take one from anybody.
 
+Photos
+  "Photos" in the launcher shows the photos taken with the phone in the game and those saved in its photo
+  studio. They can be looked at and copied out; nothing there changes or deletes them. The photo
+  studio's pictures are PNG files in the screenshots folder (from Visix 1.0.4 on).
+
+Cache on another drive
+  "Cache..." in the launcher puts the prepared shaders and unpacked game data on another drive. It can
+  copy what is there, so that nothing is prepared again, and asks before the old copy is deleted.
+  Visix Hustler's own cache stays in its folder.
+
 Going on with the saves of another build
   Drop the other build's data folder (or the 7952987A folder in it, or a zip of that) onto the
   launcher's window. "Load..." also looks in the usual places by itself. The other build keeps its
@@ -122,6 +132,15 @@ Frame generation
   It is not part of Visix. If the picture breaks or DLSS stops working, remove it with the same
   button; AMD FSR 2x is used again.
 
+Faster DLSS on RTX 20/30 (optional, not tested with Visix)
+  Press "Faster DLSS..." in the launcher; the button is there only on these cards. It takes DLSSG for
+  SM86 0.4.3-bugfix2 (146 MB), a file of another project, from its author's page:
+  https://github.com/sdli1995/dlssg_for_sm86
+  It makes Ray Reconstruction faster, and DLSS on Performance and Ultra performance: by its author's
+  measurements about 10-15% more fps. It needs NVIDIA driver 580 or newer and does not work together
+  with MFG Unlocker or XeMFG. Its settings are in bin\sm86\dlssg_sm86.ini.
+  It is not part of Visix. If the picture breaks or the game does not start, remove it with the same button.
+
 XeMFG (optional; tried only at 2x on one RTX 50 card)
   Intel's model makes the extra frames and NVIDIA DLSS-G shows them, up to 6x. The button is
   there on every card, but it needs an NVIDIA RTX card to work.
@@ -160,7 +179,7 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person you got the package from for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-1.0.3.zip
+    In PowerShell:  Get-FileHash .\Visix-1.0.4.zip
 
 Updating from an earlier version
   When it opens, the launcher asks Visix's page on GitHub once whether a newer version is out and

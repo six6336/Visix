@@ -23,7 +23,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Visix")]
 [assembly: AssemblyProduct("Visix")]
 [assembly: AssemblyDescription("Visix launcher")]
-[assembly: AssemblyVersion("1.0.3.0")]
+[assembly: AssemblyVersion("1.0.4.0")]
 
 namespace Visix
 {
@@ -34,8 +34,20 @@ namespace Visix
         public static string Root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
         public static string Bin { get { return Path.Combine(Root, "bin"); } }
         public static string Engine { get { return Path.Combine(Bin, "larp.exe"); } }
-        public static string Cache { get { return Path.Combine(Root, "cache"); } }
+        public static string DefaultCache { get { return Path.Combine(Root, "cache"); } }
+        /// Where the player put it (CacheFolder), else beside this program.
+        public static string Cache
+        {
+            get
+            {
+                string own = File.Exists(CacheDirFile) ? File.ReadAllText(CacheDirFile).Trim() : "";
+                return own == "" ? DefaultCache : own;
+            }
+        }
+        public static string CacheDirFile { get { return Path.Combine(Root, "cache-dir.txt"); } }
         public static string Data { get { return Path.Combine(Root, "data"); } }
+        /// The pictures of the game's photo studio.
+        public static string Shots { get { return Path.Combine(Root, "screenshots"); } }
         public static string Logs { get { return Path.Combine(Root, "logs"); } }
         public static string GameDirFile { get { return Path.Combine(Root, "game-dir.txt"); } }
         public static string LauncherIni { get { return Path.Combine(Root, "launcher.ini"); } }
@@ -74,6 +86,8 @@ namespace Visix
         public long RamMb;
         public bool Avx2;
         public int WindowsBuild;
+        /// NVIDIA's driver as 62147 for 621.47; 0 if not known.
+        public int Driver;
 
         [StructLayout(LayoutKind.Sequential)]
         class MemoryStatus
@@ -92,6 +106,13 @@ namespace Visix
         {
             Match m = Regex.Match(gpu, @"GeForce RTX (\d{2})\d{2}\b", RegexOptions.IgnoreCase);
             return m.Success ? int.Parse(m.Groups[1].Value) : 0;
+        }
+
+        /// "32.0.16.2147" is NVIDIA's 621.47: the last five digits.
+        public static int DriverOf(string version)
+        {
+            string d = Regex.Replace(version ?? "", @"\D", "");
+            return d.Length < 5 ? 0 : int.Parse(d.Substring(d.Length - 5));
         }
 
         /// The streamed-memory budget in MB (as in the build this came from).
@@ -133,7 +154,7 @@ namespace Visix
                             object size = k.GetValue("HardwareInformation.qwMemorySize");
                             if (name == null || !(size is long)) continue;
                             long mb = (long)size >> 20;
-                            if (mb > r.VramMb) { r.VramMb = mb; r.Gpu = name; }
+                            if (mb > r.VramMb) { r.VramMb = mb; r.Gpu = name; r.Driver = DriverOf(k.GetValue("DriverVersion") as string); }
                         }
                     }
             }
@@ -735,6 +756,283 @@ namespace Visix
                 if (File.Exists(f.Target + Aside) && !File.Exists(f.Target)) File.Move(f.Target + Aside, f.Target);
             }
             File.Delete(Placed);
+        }
+    }
+
+    /// Faster Super Resolution and Ray Reconstruction on RTX 20 and 30: DLSSG for SM86 (sdli1995, MIT) runs NVIDIA's
+    /// models there in 8 bits. Not in the package: its author's release is taken when the player asks, and only the
+    /// version below. Its frame generation stays off (XeMFG and MFG Unlocker are for that); of its modes the precise
+    /// ones are set. The layer loads it before NVIDIA's files (LARP_SM86_DLL).
+    static class Sm86
+    {
+        public const string Page = "https://github.com/sdli1995/dlssg_for_sm86";
+        public static string Base = Page + "/releases/download/0.4.3-bugfix2/";
+        public static NvFile Zip = new NvFile("sm86.part", "dlssg-release-0.4.3-bugfix2-x64.zip", 145644848, "032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860", false);
+        /// Its author's least: 580.
+        public const int LeastDriver = 58000;
+
+        public static string Folder { get { return Path.Combine(Paths.Bin, "sm86"); } }
+        static string Part { get { return Path.Combine(Paths.Bin, "sm86.part"); } }
+        public static string Dll { get { return Path.Combine(Folder, "version.dll"); } }
+        public static string Settings { get { return Path.Combine(Folder, "dlssg_sm86.ini"); } }
+        public static bool Installed { get { return File.Exists(Dll) && File.Exists(Settings); } }
+
+        /// Not beside another program that changes NVIDIA's files while they run.
+        public static bool Used(int rtx) { return (rtx == 20 || rtx == 30) && Installed && !MfgUnlocker.Installed && !Xemfg.Installed; }
+
+        const string First = "; Written by the Visix launcher. Off | Auto-INT8 (precise) | Auto-PERF (faster)\r\n; Off | Mixed (precise) | Performance (faster)\r\n" +
+            "[General]\r\nEnabled=0\r\n\r\n[SuperResolution]\r\nMode=Auto-INT8\r\n\r\n[RayReconstruction]\r\nMode=Mixed\r\n\r\n[Logging]\r\nLevel=1\r\nDirectory=dlssg_sm86\\logs\r\n";
+
+        public static void Fetch(Action<string, int> progress)
+        {
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            if (Directory.Exists(Part)) Directory.Delete(Part, true);
+            Directory.CreateDirectory(Part);
+            try
+            {
+                WebRequest q = WebRequest.Create(Base + Zip.Name);
+                q.Timeout = 30000;
+                var h = q as HttpWebRequest;
+                if (h != null) { h.UserAgent = "Visix"; h.ReadWriteTimeout = 30000; }
+                using (WebResponse r = q.GetResponse())
+                using (Stream s = r.GetResponseStream()) Nvidia.Save(s, Zip.Target, Zip, 0, Zip.Size, progress);
+                if (Nvidia.Digest(Zip.Target) != Zip.Sha256) throw new InvalidDataException(Say.S("web.wrong", Zip.Name));
+                string made = Path.Combine(Part, "x");
+                using (ZipArchive a = ZipFile.OpenRead(Zip.Target))
+                    foreach (ZipArchiveEntry e in a.Entries)
+                    {
+                        string name = e.FullName.Replace('\\', '/');
+                        bool ours = name == "version.dll" || name == "LICENSE.md" || name == "THIRD_PARTY_NOTICES.txt" || name.StartsWith("dlssg_sm86/", StringComparison.Ordinal);
+                        if (!ours || name.EndsWith("/", StringComparison.Ordinal) || name.Contains("..") || name.Contains(":")) continue;
+                        string to = Path.Combine(made, name.Replace('/', '\\'));
+                        Directory.CreateDirectory(Path.GetDirectoryName(to));
+                        e.ExtractToFile(to);
+                    }
+                File.WriteAllText(Path.Combine(made, "dlssg_sm86.ini"), First, new UTF8Encoding(false));
+                if (!File.Exists(Path.Combine(made, "version.dll"))) throw new InvalidDataException(Say.S("web.wrong", Zip.Name));
+                Remove();
+                Directory.Move(made, Folder);
+            }
+            finally { try { Directory.Delete(Part, true); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+        }
+
+        public static void Remove() { if (Directory.Exists(Folder)) Directory.Delete(Folder, true); }
+    }
+
+    /// Where the cache is: beside this program, or in a VisixCache folder where the player wants it.
+    static class CacheFolder
+    {
+        public const string Name = "VisixCache";
+
+        /// The folder of its own inside the one chosen, so that it never mixes with other files.
+        public static string In(string chosen)
+        {
+            string full = Path.GetFullPath(chosen);
+            if (full.Length > 3) full = full.TrimEnd('\\');
+            return string.Equals(Path.GetFileName(full), Name, StringComparison.OrdinalIgnoreCase) ? full : Path.Combine(full, Name);
+        }
+
+        static bool Under(string inner, string outer)
+        {
+            return (inner.TrimEnd('\\') + "\\").StartsWith(outer.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// Why the cache cannot be there; null if it can.
+        public static string Problem(string from, string to)
+        {
+            if (Under(to, from) || Under(from, to)) return Say.S("cache.inside");
+            try
+            {
+                var d = new DriveInfo(Path.GetPathRoot(to));
+                // (Files over 4 GB do not fit on FAT32.)
+                if (d.DriveType == DriveType.Network || d.DriveType == DriveType.CDRom || !d.IsReady || d.DriveFormat.StartsWith("FAT", StringComparison.OrdinalIgnoreCase)) return Say.S("cache.drive");
+            }
+            catch (Exception) { return Say.S("cache.drive"); }
+            for (string p = to; !string.IsNullOrEmpty(p); p = Path.GetDirectoryName(p))
+                if (File.Exists(Path.Combine(p, ".larp-root"))) return Say.S("in.source", p);
+            try
+            {
+                Directory.CreateDirectory(to);
+                string t = Path.Combine(to, "visix-test.tmp");
+                File.WriteAllText(t, "");
+                File.Delete(t);
+            }
+            catch (Exception e) { return Say.S("write.failed") + "\n\n" + e.Message; }
+            return null;
+        }
+
+        public static bool Holds(string dir)
+        {
+            if (!Directory.Exists(dir)) return false;
+            foreach (string f in Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories)) return true;
+            return false;
+        }
+
+        public static void Use(string to)
+        {
+            if (string.Equals(to, Paths.DefaultCache, StringComparison.OrdinalIgnoreCase)) File.Delete(Paths.CacheDirFile);
+            else File.WriteAllText(Paths.CacheDirFile, to, new UTF8Encoding(false));
+        }
+
+        /// The files of the cache with their sizes, by their names in it.
+        public static Dictionary<string, long> Files(string dir)
+        {
+            var all = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            if (Directory.Exists(dir))
+                foreach (FileInfo f in new DirectoryInfo(dir).EnumerateFiles("*", SearchOption.AllDirectories)) all[f.FullName.Substring(dir.TrimEnd('\\').Length + 1)] = f.Length;
+            return all;
+        }
+
+        /// Copies the cache into the empty folder `to` and uses it there; the old one stays. What was copied.
+        public static Dictionary<string, long> Copy(string from, string to, Action<int> progress)
+        {
+            Dictionary<string, long> files = Files(from);
+            long total = 0, done = 0;
+            foreach (long n in files.Values) total += n;
+            long free = new DriveInfo(Path.GetPathRoot(to)).AvailableFreeSpace;
+            if (free < total + (2L << 30)) throw new IOException(Say.S("cache.room", (total >> 30) + 3, free >> 30));
+            // Under another name until all of it is there: a copy broken off is never taken for a cache.
+            string part = to + ".part";
+            if (Directory.Exists(part)) Directory.Delete(part, true);
+            var b = new byte[1 << 20];
+            int last = -1;
+            try
+            {
+                Directory.CreateDirectory(part);
+                foreach (KeyValuePair<string, long> f in files)
+                {
+                    string old = Path.Combine(from, f.Key), made = Path.Combine(part, f.Key);
+                    Directory.CreateDirectory(Path.GetDirectoryName(made));
+                    long got = 0;
+                    using (FileStream i = File.OpenRead(old))
+                    using (FileStream o = File.Create(made))
+                        for (int n; (n = i.Read(b, 0, b.Length)) > 0; )
+                        {
+                            o.Write(b, 0, n); got += n; done += n;
+                            int pct = total == 0 ? 100 : (int)(done * 100 / total);
+                            if (pct != last) { last = pct; progress(pct); }
+                        }
+                    if (got != f.Value) throw new IOException(old);
+                    File.SetLastWriteTimeUtc(made, File.GetLastWriteTimeUtc(old));
+                }
+                Empty(to);
+                Directory.Move(part, to);
+            }
+            catch (Exception)
+            {
+                try { if (Directory.Exists(part)) Directory.Delete(part, true); } catch (Exception) { }
+                throw;
+            }
+            Use(to);
+            return files;
+        }
+
+        /// The old cache, once the player says so: only the files that were copied, and folders left empty.
+        public static void Drop(string from, Dictionary<string, long> copied)
+        {
+            foreach (KeyValuePair<string, long> f in copied)
+            {
+                var old = new FileInfo(Path.Combine(from, f.Key));
+                if (old.Exists && old.Length == f.Value) old.Delete();
+            }
+            Empty(from);
+        }
+
+        /// Takes away the folders without a file, `dir` with them if nothing is in it.
+        static void Empty(string dir)
+        {
+            if (!Directory.Exists(dir)) return;
+            foreach (string d in Directory.GetDirectories(dir)) Empty(d);
+            if (Directory.GetFileSystemEntries(dir).Length == 0) Directory.Delete(dir);
+        }
+    }
+
+    /// The photos of the game's phone and of its photo studio, of both programs. They are only read.
+    static class Photos
+    {
+        public class Item
+        {
+            public string Path;
+            public bool Phone;
+            public DateTime Taken;
+            /// A name for a copy of it.
+            public string Name { get { return Phone ? "Visix_phone_" + Taken.ToString("yyyy-MM-dd_HH-mm-ss") + ".jpg" : System.IO.Path.GetFileName(Path); } }
+        }
+
+        /// The phone keeps each photo twice, GA4* and a square one for its list, GA8*.
+        static readonly Regex Phone = new Regex(@"^GA4\d+_-?\d+$", RegexOptions.IgnoreCase);
+
+        public static List<Item> All(bool phone)
+        {
+            var all = new List<Item>();
+            string[] dirs = phone ? new[] { Path.Combine(Paths.Data, Paths.TitleId, "storage"), Path.Combine(Native.Folder, "storage") }
+                : new[] { Paths.Shots, Path.Combine(Native.Root, "screenshots") };
+            foreach (string dir in dirs)
+                try
+                {
+                    if (!Directory.Exists(dir)) continue;
+                    foreach (FileInfo f in new DirectoryInfo(dir).GetFiles(phone ? "GA4*" : "*.png"))
+                        if (!phone || Phone.IsMatch(f.Name)) all.Add(new Item { Path = f.FullName, Phone = phone, Taken = f.LastWriteTime });
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            all.Sort(delegate(Item a, Item b) { return b.Taken.CompareTo(a.Taken); });
+            return all;
+        }
+
+        /// The picture's own bytes: a phone photo's are a JPEG between what the game writes around it. Null: none in it.
+        public static byte[] Bytes(Item i)
+        {
+            byte[] b;
+            using (var f = new FileStream(i.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (f.Length > 256 << 20) return null;
+                b = new byte[f.Length];
+                for (int at = 0, n; at < b.Length && (n = f.Read(b, at, b.Length - at)) > 0; ) at += n;
+            }
+            return i.Phone ? Jpeg(b) : b;
+        }
+
+        public static byte[] Jpeg(byte[] b)
+        {
+            int from = 0, to = b.Length - 2;
+            while (from + 2 < b.Length && !(b[from] == 0xff && b[from + 1] == 0xd8 && b[from + 2] == 0xff)) from++;
+            if (from + 2 >= b.Length) return null;
+            while (to > from && !(b[to] == 0xff && b[to + 1] == 0xd9)) to--;
+            if (to <= from) return null;
+            var j = new byte[to + 2 - from];
+            Array.Copy(b, from, j, 0, j.Length);
+            return j;
+        }
+
+        /// The picture, or null if it cannot be read (one the game is writing now).
+        public static Bitmap Picture(Item i)
+        {
+            try
+            {
+                byte[] b = Bytes(i);
+                if (b == null) return null;
+                using (var m = new MemoryStream(b))
+                using (Image p = Image.FromStream(m)) return new Bitmap(p);
+            }
+            catch (Exception) { return null; }
+        }
+
+        /// Copies them into `dir` under names that are not taken there; how many.
+        public static int Copy(List<Item> items, string dir)
+        {
+            int done = 0;
+            foreach (Item i in items)
+            {
+                byte[] b = Bytes(i);
+                if (b == null) continue;
+                string name = Path.GetFileNameWithoutExtension(i.Name), end = Path.GetExtension(i.Name), to = Path.Combine(dir, name + end);
+                for (int n = 2; File.Exists(to); n++) to = Path.Combine(dir, name + "_" + n + end);
+                File.WriteAllBytes(to, b);
+                File.SetLastWriteTime(to, i.Taken);
+                done++;
+            }
+            return done;
         }
     }
 
@@ -1464,7 +1762,9 @@ namespace Visix
             if ((rtx == 40 || External(rtx)) && !e.ContainsKey("LARP_MFG_UNLOCKER")) e["LARP_MFG_UNLOCKER"] = "1";
             // XeMFG on any card, and then alone: a DLL named so is the only one the layer loads.
             if (Xemfg.Installed && !e.ContainsKey("LARP_MFG_UNLOCKER_DLL")) e["LARP_MFG_UNLOCKER_DLL"] = Xemfg.Dll;
+            if (Sm86.Used(rtx) && !e.ContainsKey("LARP_SM86_DLL")) e["LARP_SM86_DLL"] = Sm86.Dll;
             if (!Mods.Wanted) e["LARP_NO_MODS"] = "1";
+            if (!e.ContainsKey("LARP_SCREENSHOT_DIR")) e["LARP_SCREENSHOT_DIR"] = Paths.Shots;
             e["LARP_GAME_DIR"] = gameDir;
             e["LARP_CACHE_DIR"] = Paths.Cache;
             e["LARP_DATA_DIR"] = Paths.Data;
@@ -1706,7 +2006,7 @@ namespace Visix
             Resize += delegate {
                 Action.Size = new Size((int)(120 * s), (int)(32 * s));
                 Action.Location = new Point(Width - Action.Width - (int)(14 * s), (Height - Action.Height) / 2);
-                if (Second != null) Second.Bounds = new Rectangle(Action.Left - (int)(104 * s), Action.Top, (int)(96 * s), Action.Height);
+                if (Second != null) Second.Bounds = new Rectangle(Action.Left - (int)((Wide + 8) * s), Action.Top, (int)(Wide * s), Action.Height);
                 Body.Size = new Size((Second ?? Action).Left - Body.Left - (int)(10 * s), Height - Body.Top - (int)(4 * s));
             };
             Paint += delegate(object o, PaintEventArgs e) {
@@ -1716,6 +2016,7 @@ namespace Visix
         }
         /// A smaller button left of the first.
         public Button Second;
+        public int Wide = 96;
         public void Add(string text)
         {
             Second = new Button { Text = text };
@@ -1773,7 +2074,7 @@ namespace Visix
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
             quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox(), preset = new ComboBox();
         readonly Dictionary<string, Option> options = OptionTab.ByKey();
-        readonly Button play = new Button(), first = new Button(), second = new Button(), unlocker = new Button(), xemfg = new Button(), update = new Button(), details = new Button(), mods = new Button();
+        readonly Button play = new Button(), photos = new Button(), first = new Button(), second = new Button(), unlocker = new Button(), xemfg = new Button(), update = new Button(), details = new Button(), mods = new Button();
         readonly Label framesName, title, note, hustler;
         Label presetName;
         readonly Label status = new Label();
@@ -1835,6 +2136,13 @@ namespace Visix
             nvidia = AddStep(Say.S("step.nv"), Say.S("get"), 204);
             save = AddStep(Say.S("step.save"), Say.S("save.open"), 263);
             save.Add(Say.S("save.load"));
+            system.Add(Say.S("cache"));
+            system.Second.Click += delegate { CacheButton(); };
+            if (pc.RtxSeries == 20 || pc.RtxSeries == 30)
+            {
+                nvidia.Wide = 130; nvidia.Add("");
+                nvidia.Second.Click += delegate { Sm86Button(); };
+            }
             save.Action.Click += delegate { OpenSaves(); };
             save.Second.Click += delegate { LoadSaves(); };
             game.Action.Click += delegate { PickGame(); };
@@ -1873,7 +2181,11 @@ namespace Visix
             Controls.Add(xemfg);
 
             Theme.Flat(play, true); play.Font = Theme.Play; play.Text = Say.S("play");
-            play.SetBounds(S(20), S(494), S(496), S(50));
+            play.SetBounds(S(20), S(494), S(352), S(50));
+            Theme.Flat(photos, false); photos.Text = Say.S("photos");
+            photos.SetBounds(S(380), S(494), S(136), S(50));
+            photos.Click += delegate { using (var f = new PhotosForm(s)) f.ShowDialog(this); };
+            Controls.Add(photos);
             Theme.Flat(mods, false);
             mods.SetBounds(S(524), S(494), S(136), S(50));
             mods.Click += delegate { ModsButton(); };
@@ -1955,7 +2267,8 @@ namespace Visix
             title.Text = own ? "VISIX HUSTLER" : "VISIX";
             first.BackColor = own ? Theme.Card : Theme.Accent; second.BackColor = own ? Theme.Accent : Theme.Card;
             first.ForeColor = own ? Theme.Dim : Theme.Text; second.ForeColor = own ? Theme.Text : Theme.Dim;
-            foreach (Control c in new Control[] { preset, presetName, note, details, xemfg, system.Action }) c.Visible = !own;
+            foreach (Control c in new Control[] { preset, presetName, note, details, xemfg, system.Action, system.Second }) c.Visible = !own;
+            if (nvidia.Second != null) nvidia.Second.Visible = !own;
             unlocker.Visible = !own && (pc.RtxSeries == 20 || pc.RtxSeries == 30);
             hustler.Visible = own;
             ShowMods();
@@ -2230,6 +2543,7 @@ namespace Visix
         void Unlocker()
         {
             if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
+            if (!MfgUnlocker.Installed && Sm86.Installed) { MessageBox.Show(this, Say.S("sm86.other"), "3x/4x", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             if (MfgUnlocker.Installed)
             {
                 if (MessageBox.Show(this, Say.S("mfg.remove"),
@@ -2255,6 +2569,7 @@ namespace Visix
         void XemfgButton()
         {
             if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
+            if (!Xemfg.Installed && Sm86.Installed) { MessageBox.Show(this, Say.S("sm86.other"), "XeMFG", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             if (Xemfg.Installed)
             {
                 if (MessageBox.Show(this, Say.S("xe.remove"), "XeMFG", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
@@ -2274,6 +2589,75 @@ namespace Visix
             }, delegate {
                 LoadFrames(Picked(frames));
                 status.Text = Xemfg.Installed ? Say.S("xe.ready") : Say.S("mfg.gone");
+            });
+        }
+
+        void Sm86Button()
+        {
+            if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
+            if (Sm86.Installed)
+            {
+                if (MessageBox.Show(this, Say.S("sm86.remove"), "DLSS", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                try { Sm86.Remove(); status.Text = Say.S("sm86.removed"); }
+                catch (Exception e) { status.Text = Say.S("mfg.notremoved", e.Message); }
+                SetPlay();
+                return;
+            }
+            string no = MfgUnlocker.Installed || Xemfg.Installed ? Say.S("sm86.other") : pc.Driver > 0 && pc.Driver < Sm86.LeastDriver ? Say.S("sm86.driver", (pc.Driver / 100) + "." + (pc.Driver % 100).ToString("00")) : null;
+            if (no != null) { MessageBox.Show(this, no, "DLSS", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            if (MessageBox.Show(this, Say.S("sm86.ask", Sm86.Page, (Sm86.Zip.Size + 999999) / 1000000), "DLSS", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            Work(true, delegate {
+                Sm86.Fetch(delegate(string what, int pct) {
+                    Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = Say.S("loading", what, pct); } });
+                });
+            }, delegate { status.Text = Sm86.Installed ? Say.S("sm86.ready") : Say.S("mfg.gone"); });
+        }
+
+        void CacheButton()
+        {
+            if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
+            string from = Paths.Cache, to;
+            using (var f = new CacheForm(s))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK) return;
+                to = f.Chosen;
+            }
+            if (string.Equals(from, to, StringComparison.OrdinalIgnoreCase)) return;
+            string no = CacheFolder.Problem(from, to);
+            if (no != null) { MessageBox.Show(this, no, Say.S("cache"), MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            try
+            {
+                if (CacheFolder.Holds(to))
+                {
+                    if (MessageBox.Show(this, Say.S("cache.there", to, from), Say.S("cache"), MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                    CacheFolder.Use(to);
+                }
+                else
+                {
+                    DialogResult r = !CacheFolder.Holds(from) ? DialogResult.No : MessageBox.Show(this, Say.S("cache.move", from, to), Say.S("cache"), MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question);
+                    if (r == DialogResult.Cancel) return;
+                    if (r == DialogResult.Yes) { CopyCache(from, to); return; }
+                    CacheFolder.Use(to);
+                }
+                Refresh3();
+                status.Text = Say.S("cache.done", to);
+            }
+            catch (Exception e) { MessageBox.Show(this, Say.S("write.failed") + "\n\n" + e.Message, Say.S("cache"), MessageBoxButtons.OK, MessageBoxIcon.Error); }
+        }
+
+        void CopyCache(string from, string to)
+        {
+            Dictionary<string, long> copied = null;
+            string what = Say.S("cache");
+            status.Text = what;
+            Work(true, delegate {
+                copied = CacheFolder.Copy(from, to, delegate(int pct) {
+                    Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = Say.S("loading", what, pct); } });
+                });
+            }, delegate {
+                status.Text = Say.S("cache.done", to);
+                if (MessageBox.Show(this, Say.S("cache.old", to, from), what, MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                Work(false, delegate { CacheFolder.Drop(from, copied); }, delegate { status.Text = Say.S("cache.done", to); });
             });
         }
 
@@ -2343,6 +2727,7 @@ namespace Visix
             else if (pc.RamMb < 15000) system.Show(Theme.Warn, Say.S("pc.ram") + "  |  " + facts);
             else system.Show(Theme.Good, facts);
             system.Action.Enabled = pc.Nvidia;
+            tips.SetToolTip(system.Body, system.Body.Text);
 
             Saves.Found ours = Saves.Ours();
             save.Show(ours == null ? Theme.Wait : Theme.Good, Saves.Folder + (ours == null ? "" : "  |  " + Told(ours)));
@@ -2352,6 +2737,7 @@ namespace Visix
             if (pc.RtxSeries == 0) { nvidia.Show(Theme.Good, Say.S("nv.unneeded")); nvidia.Action.Enabled = false; }
             else if (missing.Count == 0) { nvidia.Show(Theme.Good, Say.S("nv.ready")); nvidia.Action.Enabled = false; }
             else { nvidia.Show(Theme.Bad, Say.S("nv.missing", DownloadMb(missing))); nvidia.Action.Enabled = true; }
+            tips.SetToolTip(nvidia.Body, nvidia.Body.Text);
             SetPlay();
         }
 
@@ -2364,14 +2750,15 @@ namespace Visix
 
         static long FreeGb()
         {
-            try { return new DriveInfo(Path.GetPathRoot(Paths.Root)).AvailableFreeSpace >> 30; }
+            try { return new DriveInfo(Path.GetPathRoot(Paths.Cache)).AvailableFreeSpace >> 30; }
             catch (Exception) { return -1; }
         }
 
         void SetPlay()
         {
             bool own = Native.Chosen, open = GameOpen();
-            unlocker.Enabled = xemfg.Enabled = details.Enabled = mods.Enabled = language.Enabled = save.Second.Enabled = !busy && !running && !open;
+            unlocker.Enabled = xemfg.Enabled = details.Enabled = mods.Enabled = language.Enabled = save.Second.Enabled = system.Second.Enabled = !busy && !running && !open;
+            if (nvidia.Second != null) { nvidia.Second.Enabled = mods.Enabled; nvidia.Second.Text = Say.S(Sm86.Installed ? "sm86.off" : "sm86.on"); }
             first.Enabled = second.Enabled = !busy && !running && !open;
             foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.Enabled = !running && !open && making == null;
             play.Enabled = making != null || !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
@@ -2657,7 +3044,245 @@ namespace Visix
         }
     }
 
-    /// The options of the F10 menu, before the game starts.
+    /// Where the cache is, and another place for it. The main window does the rest.
+    class CacheForm : Form
+    {
+        public string Chosen;
+
+        public CacheForm(float s)
+        {
+            Func<float, int> S = delegate(float v) { return (int)(v * s); };
+            Text = "Visix - " + Say.S("cache").TrimEnd('.');
+            Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Normal;
+            ClientSize = new Size(S(620), S(232));
+            var now = new Label { Text = Paths.Cache, Font = Theme.Bold, BackColor = Theme.Card, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Padding = new Padding(S(10), 0, S(10), 0) };
+            now.SetBounds(S(16), S(16), S(588), S(40));
+            Controls.Add(now);
+            var size = new Label { ForeColor = Theme.Dim };
+            size.SetBounds(S(16), S(62), S(588), S(20));
+            Controls.Add(size);
+            var about = new Label { Text = Say.S("cache.about"), ForeColor = Theme.Dim };
+            about.SetBounds(S(16), S(88), S(588), S(88));
+            Controls.Add(about);
+            Action<string, int, int, bool, EventHandler> button = delegate(string text, int x, int w, bool accent, EventHandler click) {
+                var b = new Button { Text = text };
+                Theme.Flat(b, accent);
+                b.SetBounds(S(x), S(186), S(w), S(32));
+                b.Click += click;
+                Controls.Add(b);
+            };
+            button(Say.S("cache.choose"), 16, 180, true, delegate {
+                using (var d = new FolderBrowserDialog { Description = Say.S("cache.pick"), ShowNewFolderButton = true })
+                {
+                    if (d.ShowDialog(this) != DialogResult.OK) return;
+                    Chosen = CacheFolder.In(d.SelectedPath);
+                    DialogResult = DialogResult.OK;
+                }
+            });
+            button(Say.S("cache.default"), 204, 180, false, delegate { Chosen = Paths.DefaultCache; DialogResult = DialogResult.OK; });
+            button(Say.S("mods.close"), 464, 140, false, delegate { DialogResult = DialogResult.Cancel; });
+            // The number of its files makes this slow.
+            string dir = Paths.Cache;
+            Shown += delegate {
+                var t = new Thread(delegate() {
+                    string said = "";
+                    try
+                    {
+                        long n = 0;
+                        foreach (long f in CacheFolder.Files(dir).Values) n += f;
+                        said = Say.S("cache.size", (n / (double)(1 << 30)).ToString("0.0"), new DriveInfo(Path.GetPathRoot(dir)).AvailableFreeSpace >> 30);
+                    }
+                    catch (Exception) { }
+                    try { if (IsHandleCreated) BeginInvoke((MethodInvoker)delegate { size.Text = said; }); } catch (InvalidOperationException) { }
+                });
+                t.IsBackground = true;
+                t.Start();
+            };
+        }
+    }
+
+    /// The photos of the game's phone and photo studio: to look at and to copy out.
+    class PhotosForm : Form
+    {
+        readonly float s;
+        readonly ListView list = new ListView();
+        readonly ImageList small = new ImageList();
+        readonly Label none = new Label(), said = new Label();
+        readonly Button phone = new Button(), studio = new Button(), open = new Button(), save = new Button();
+        List<Photos.Item> shown = new List<Photos.Item>();
+        /// Counts the lists shown: a picture of an earlier one is not put into this one.
+        volatile int turn;
+
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        static extern int SetWindowTheme(IntPtr window, string app, string id);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr window, int message, IntPtr a, IntPtr b);
+
+        int S(float v) { return (int)(v * s); }
+
+        public PhotosForm(float s)
+        {
+            this.s = s;
+            Text = "Visix - " + Say.S("photos");
+            Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            BackColor = Theme.Back; ForeColor = Theme.Text; Font = Theme.Normal;
+            ClientSize = new Size(S(760), S(560));
+            Put(phone, 16, 12, 220, false, delegate { Fill(true); });
+            Put(studio, 244, 12, 220, false, delegate { Fill(false); });
+            small.ImageSize = new Size(Math.Min(256, S(208)), Math.Min(256, S(208)) * 9 / 16);
+            small.ColorDepth = ColorDepth.Depth32Bit;
+            list.SetBounds(S(16), S(54), S(728), S(424));
+            list.View = View.LargeIcon; list.LargeImageList = small; list.BackColor = Theme.Card; list.ForeColor = Theme.Text;
+            list.BorderStyle = BorderStyle.None; list.HideSelection = false;
+            // Three to a row.
+            list.HandleCreated += delegate { SetWindowTheme(list.Handle, "DarkMode_Explorer", null); SendMessage(list.Handle, 0x1035, IntPtr.Zero, (IntPtr)(S(234) | S(162) << 16)); };
+            list.ItemActivate += delegate { Look(); };
+            list.SelectedIndexChanged += delegate { open.Enabled = list.SelectedIndices.Count == 1; save.Enabled = list.SelectedIndices.Count > 0; };
+            none.ForeColor = Theme.Dim; none.BackColor = Theme.Card; none.SetBounds(S(36), S(74), S(688), S(120));
+            Controls.Add(none);
+            Controls.Add(list);
+            said.ForeColor = Theme.Dim; said.Text = Say.S("photos.note"); said.SetBounds(S(16), S(484), S(728), S(34)); said.AutoEllipsis = true;
+            Controls.Add(said);
+            Put(open, 16, 520, 150, true, delegate { Look(); }); open.Text = Say.S("photos.open");
+            Put(save, 174, 520, 190, false, delegate { Copy(); }); save.Text = Say.S("photos.save");
+            var folder = new Button { Text = Say.S("photos.folder") };
+            Put(folder, 372, 520, 210, false, delegate {
+                try { Directory.CreateDirectory(Paths.Shots); Process.Start("explorer.exe", "\"" + Paths.Shots + "\""); }
+                catch (Exception e) { said.Text = e.Message; }
+            });
+            var close = new Button { Text = Say.S("mods.close"), DialogResult = DialogResult.OK };
+            Put(close, 604, 520, 140, false, delegate { });
+            CancelButton = close;
+            FormClosed += delegate { turn++; };
+            Shown += delegate { Fill(true); };
+        }
+
+        void Put(Button b, int x, int y, int width, bool accent, EventHandler click)
+        {
+            Theme.Flat(b, accent);
+            b.SetBounds(S(x), S(y), S(width), S(32));
+            b.Click += click;
+            Controls.Add(b);
+        }
+
+        public void Fill(bool ofPhone)
+        {
+            int mine = ++turn;
+            List<Photos.Item> phones = Photos.All(true), shots = Photos.All(false);
+            shown = ofPhone ? phones : shots;
+            phone.Text = Say.S("photos.phone", phones.Count); studio.Text = Say.S("photos.studio", shots.Count);
+            phone.BackColor = ofPhone ? Theme.Accent : Theme.Card; studio.BackColor = ofPhone ? Theme.Card : Theme.Accent;
+            open.Enabled = save.Enabled = false;
+            none.Text = Say.S(ofPhone ? "photos.none.phone" : "photos.none.studio"); none.Visible = shown.Count == 0;
+            list.BeginUpdate();
+            list.Items.Clear();
+            small.Images.Clear();
+            small.Images.Add(Small(null));
+            foreach (Photos.Item i in shown) list.Items.Add(new ListViewItem(i.Taken.ToString("g"), 0));
+            list.EndUpdate();
+            List<Photos.Item> items = shown;
+            var t = new Thread(delegate() {
+                for (int n = 0; n < items.Count && turn == mine; n++)
+                {
+                    Bitmap b;
+                    using (Bitmap full = Photos.Picture(items[n])) b = full == null ? null : Small(full);
+                    if (b == null) continue;
+                    int at = n;
+                    try
+                    {
+                        if (IsHandleCreated) BeginInvoke((MethodInvoker)delegate {
+                            if (turn != mine) { b.Dispose(); return; }
+                            small.Images.Add(b);
+                            list.Items[at].ImageIndex = small.Images.Count - 1;
+                        });
+                    }
+                    catch (InvalidOperationException) { return; }
+                }
+            });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        /// Whole and in its own shape.
+        Bitmap Small(Image full)
+        {
+            Size to = small.ImageSize;
+            var b = new Bitmap(to.Width, to.Height);
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                g.Clear(Theme.Back);
+                if (full == null) return b;
+                float by = Math.Min(to.Width / (float)full.Width, to.Height / (float)full.Height);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(full, (to.Width - full.Width * by) / 2, (to.Height - full.Height * by) / 2, full.Width * by, full.Height * by);
+            }
+            return b;
+        }
+
+        void Look()
+        {
+            if (list.SelectedIndices.Count != 1) return;
+            using (var f = new PhotoForm(shown, list.SelectedIndices[0])) f.ShowDialog(this);
+        }
+
+        void Copy()
+        {
+            var items = new List<Photos.Item>();
+            foreach (int i in list.SelectedIndices) items.Add(shown[i]);
+            if (items.Count == 0) return;
+            using (var d = new FolderBrowserDialog { Description = Say.S("photos.pick"), SelectedPath = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures) })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                try { said.Text = Say.S("photos.saved", Photos.Copy(items, d.SelectedPath), d.SelectedPath); }
+                catch (Exception e) { said.Text = Say.S("write.failed") + " " + e.Message; }
+            }
+        }
+    }
+
+    /// One photo, large. The arrow keys go to the next, Escape closes.
+    class PhotoForm : Form
+    {
+        readonly List<Photos.Item> items;
+        readonly PictureBox box = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Black };
+        int at;
+
+        public PhotoForm(List<Photos.Item> items, int at)
+        {
+            this.items = items; this.at = at;
+            Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
+            BackColor = Color.Black; ShowInTaskbar = false; MinimizeBox = false; KeyPreview = true;
+            Rectangle screen = Screen.PrimaryScreen.WorkingArea;
+            ClientSize = new Size(screen.Width * 3 / 4, screen.Width * 27 / 64);
+            StartPosition = FormStartPosition.CenterScreen;
+            Controls.Add(box);
+            KeyDown += delegate(object o, KeyEventArgs e) {
+                if (e.KeyCode == Keys.Escape) Close();
+                else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Down) Go(1);
+                else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Up) Go(-1);
+            };
+            box.Click += delegate { Go(1); };
+            FormClosed += delegate { if (box.Image != null) box.Image.Dispose(); };
+            Go(0);
+        }
+
+        void Go(int by)
+        {
+            at = (at + by + items.Count) % items.Count;
+            Image old = box.Image;
+            box.Image = Photos.Picture(items[at]);
+            if (old != null) old.Dispose();
+            Text = items[at].Taken.ToString("g") + "   " + (at + 1) + " / " + items.Count;
+        }
+    }
+
     /// The player's mods, each on or off, and whether the game starts with them.
     class ModsForm : Form
     {
@@ -2739,6 +3364,7 @@ namespace Visix
         }
     }
 
+    /// The options of the F10 menu, before the game starts.
     class DetailForm : Form
     {
         readonly Machine pc;

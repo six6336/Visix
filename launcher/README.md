@@ -15,7 +15,8 @@ place.
 
 NVIDIA's DLLs are not in the package: their licence does not go with the GPL. The launcher takes them from NVIDIA's
 own releases and checks each against a SHA-256 in `Launcher.cs`. MFG Unlocker is another project's file and not in the
-package either; the launcher takes it from its author's release, only when the player asks. AMD's FidelityFX DLLs are
+package either; the launcher takes it from its author's release, only when the player asks. DLSSG for SM86 (`bin\sm86`,
+RTX 20 and 30) is the same kind of file. AMD's FidelityFX DLLs are
 in the package, with their licence.
 
 Visix Hustler (VisixNative before) is the second program; its source is in `hustler/` and it goes in the folder
