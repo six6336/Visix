@@ -94,7 +94,8 @@ player asks for it:
 - [DLSSG for SM86](https://github.com/sdli1995/dlssg_for_sm86) 0.4.3-bugfix2 by sdli1995 (MIT), optional (the "Faster DLSS" button on
   RTX 20 and 30): not in the package, the launcher takes it from its author's release.
 - [MFG Unlock](https://github.com/mavismmg/MFGAdaUnlock-RenoDx) 2.0.0 by mavismmg, optional (the "XeMFG" button), and with it
-  Intel's XeSS frame generation and XeLL DLLs, under Intel's own licence.
+  Intel's XeSS frame generation and XeLL DLLs, under Intel's own licence. The same two DLLs come from
+  [Intel's repository](https://github.com/intel/xess) for the "2x (Intel XeSS)" entry of the frame generation list.
 
 ## Contributors to larp
 
@@ -284,6 +285,8 @@ From **Darner** (GPL-3.0-or-later):
 
 - Ray Reconstruction gets at least 32 places within a pixel and is never asked to find the exposure by itself
   (`crates/larp-gpu/src/dlss.rs`): **ntsthay**, 18278a68 and c8de3735.
+- Intel XeSS frame generation in the launcher: suggested and first tried by **AlnairMuridae**. The code behind it was in
+  Visix already (`crates/larp-gpu/src/xefg.rs`, from MrEikka/jaxe, GPL-3.0).
 - Visix Hustler moved to Darner v2026.12.26.01. New in it, by TrustNo1 (trustno1-coder) and with work of **ntsthay**,
   **tikD1337**, **CarpetHead**, **vimm**, **iWhacko**, **XBytez32**, **Voryn**, **OZeT**, **LooN** and **LazyRedCat**.
   Everybody else is named in `VisixHustler\NOTICE.md` and `CREDITS.md`.

@@ -122,9 +122,10 @@ Tuşlar (klavye ve fare)
 
 Kare üretimi
   RTX 50      2x, 3x, 4x
-  RTX 40      2x, 3x, 4x (3x ve 4x için motorun kendi MFG unlocker'ı açılır; ayrı dosya gerekmez)
+  RTX 40      2x; 3x ve 4x için XeMFG gerekir (aşağıda). O yoksa 3x seçilse de 2x çalışır
   RTX 20/30   2x (AMD FSR), ek dosya gerekmez
   Diğerleri   2x (AMD FSR)
+  Her kartta  2x (Intel XeSS), aşağıda
   5x ve 6x yalnız Ayrıntılı ayarlar'dadır (F10'da da var); Visix'te denenmedi.
   Normal kare hızı çok düşükken açmak gecikmeyi artırır.
 
@@ -142,6 +143,12 @@ RTX 20/30'da DLSS hızlandırma (isteğe bağlı, Visix ile denenmedi)
   geliştiricisinin ölçümlerine göre yaklaşık %10-15 fazla FPS. NVIDIA sürücüsü 580 ya da yenisini ister;
   MFG Unlocker ve XeMFG ile birlikte kullanılmaz. Ayarları bin\sm86\dlssg_sm86.ini dosyasındadır.
   Visix'in parçası değildir. Görüntü bozulur ya da oyun açılmazsa aynı düğmeyle kaldırın.
+
+Intel XeSS kare üretimi (isteğe bağlı; bir oyuncu RTX 3070'te denedi)
+  Kare üretimi listesinden "2x (Intel XeSS)" seçin. Gereken iki dosya Intel'in kendi sayfasından iner
+  (yaklaşık 24 MB) ve bin\xess klasörüne konur. Her kartta çalışır; NVIDIA ve AMD'de en çok 2x yapar.
+  Seçiliyken DLSS ve FSR kare üretimi, NVIDIA Reflex ve XeMFG kapalıdır. Kapatmak için listeden başka
+  bir seçenek seçin. Visix'in parçası değildir; Intel'in lisansı geçerlidir.
 
 XeMFG (isteğe bağlı; yalnız bir RTX 50 kartta 2x denendi)
   Ara kareleri Intel'in modeli üretir, NVIDIA DLSS-G gösterir; 6x'e kadar. Düğme her kartta

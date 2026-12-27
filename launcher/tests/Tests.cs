@@ -266,10 +266,32 @@ namespace Visix
                     Is(Engine.Env(game, "auto", rtx)["LARP_MFG_UNLOCKER_DLL"], Xemfg.Dll, "xemfg: loaded on " + rtx);
                 Is(Engine.Generator(50) + Engine.Generator(30) + Engine.Generator(0), "skodardlssfsr", "xemfg: generators");
                 Is(Engine.NeedsXemfg(40, "skodar"), false, "xemfg: with it 3x is there on 40");
+                // Intel XeSS alone, with XeMFG there too: the same files, each in its own folder.
+                Is(Xess.Installed || Xess.Chosen || Engine.Env(game, "auto", 40).ContainsKey("LARP_XESS_FG"), false, "xess: nothing of it unasked");
+                Is(Xess.DownloadMb(), 0L, "xess: XeMFG's files save the download");
+                Xess.Fetch(quiet);
+                Is(Xess.Installed && !Xess.Chosen, true, "xess: there, and not chosen by that");
+                Xess.Chosen = true;
+                foreach (int rtx in new[] { 0, 30, 40, 50 })
+                {
+                    Dictionary<string, string> e = Engine.Env(game, "auto", rtx);
+                    Is(e["LARP_XESS_FG"] == "2" && !e.ContainsKey("LARP_MFG_UNLOCKER") && !e.ContainsKey("LARP_MFG_UNLOCKER_DLL"), true, "xess: alone on " + rtx);
+                }
+                Xess.Chosen = false;
+                Is(Engine.Env(game, "auto", 40).ContainsKey("LARP_XESS_FG") || !Engine.Env(game, "auto", 40).ContainsKey("LARP_MFG_UNLOCKER"), false, "xess: and off again");
                 Ini.Set(Xemfg.Settings, "DLSSG", "XmxGenerator", "0");
                 Xemfg.Remove();
                 Is(!Xemfg.Installed && !File.Exists(fg) && File.ReadAllText(ll) == "own" && File.Exists(Path.Combine(near, "libxess_fg.dll")), true, "xemfg: taken away, the player's own back");
                 Is(Xemfg.Said(), "mfg.gone", "xemfg: and not called ready");
+                Is(Xess.Installed, true, "xess: its files stay when XeMFG goes");
+                Directory.Delete(Path.Combine(Paths.Bin, "xess"), true); Xess.Chosen = true;
+                Is(Xess.Chosen, false, "xess: not without its files");
+                Xess.Chosen = false; File.Delete(Path.Combine(near, "libxess_fg.dll"));
+                File.WriteAllText(Path.Combine(web, "libxess_fg.dll"), "fgX"); no = "";
+                try { Xess.Fetch(quiet); } catch (Exception e) { no = e.Message; }
+                Is(no.Contains("SHA256") && Directory.GetFiles(Path.Combine(Paths.Bin, "xess")).Length == 0, true, "xess: a wrong file is refused");
+                File.WriteAllText(Path.Combine(near, "libxess_fg.dll"), "fg1"); File.Delete(Path.Combine(web, "libxess_fg.dll"));
+                Directory.Delete(Path.Combine(Paths.Bin, "xess"), true);
                 File.WriteAllText(fg, "fg1"); File.Delete(Xemfg.CoreSettings);
                 Xemfg.Fetch(50, quiet);
                 Is(Ini.Get(Xemfg.Settings, "XmxGenerator"), "0", "xemfg: the player's setting stays");

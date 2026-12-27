@@ -2264,8 +2264,14 @@ fn create() -> windows::core::Result<Host> {
             crate::slfg::init();
         }
         // Skodar (`frame_generator = skodar`): our Streamline, loaded before
-        // the device; not chosen, nothing of it is loaded or run.
-        crate::skodar::init();
+        // the device; not chosen, nothing of it is loaded or run. Nor with
+        // XeSS frame generation: Intel's swap chain takes the queue as it is,
+        // and the markers are XeLL's.
+        if !crate::xefg::on() {
+            crate::skodar::init();
+        } else if crate::skodar::wanted() {
+            tracing::info!("Skodar: not loaded, Intel XeSS makes the frames in this run (LARP_XESS_FG)");
+        }
         let native = !on_wine();
         // PIX can also launch this process with the GPU capturer already loaded.
         let pix = native

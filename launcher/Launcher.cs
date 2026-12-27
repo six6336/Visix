@@ -657,6 +657,80 @@ namespace Visix
         }
     }
 
+    /// Intel XeSS frame generation (the layer's own, LARP_XESS_FG): any card, 2x off Intel's. Intel's two
+    /// files are not in the package; they are taken from Intel's repository when the player asks and go into
+    /// bin\xess, where the layer looks first. XeMFG's are the same two beside larp.exe, and stay its own.
+    static class Xess
+    {
+        public const string Page = "https://github.com/intel/xess";
+        /// In the frames list of the main window; settings.ini has "off" with it.
+        public const string Value = "xess";
+
+        static List<NvFile> All()
+        {
+            var r = new List<NvFile>();
+            foreach (NvFile f in Xemfg.All) if (f.Folder == "") r.Add(new NvFile("xess", f.Name, f.Size, f.Sha256, false));
+            return r;
+        }
+
+        /// Both are there; another version of the player's own is as good.
+        public static bool Installed { get { return All().TrueForAll(delegate(NvFile f) { return File.Exists(f.Target); }); } }
+
+        public static bool Chosen
+        {
+            get { return Ini.Get(Paths.LauncherIni, "xess_fg") == "on" && Installed; }
+            set { if (value || Ini.Get(Paths.LauncherIni, "xess_fg") != null) Ini.Set(Paths.LauncherIni, "visix", "xess_fg", value ? "on" : "off"); }
+        }
+
+        /// The same file where XeMFG or the player's OptiScaler has it, or null.
+        static string Near(NvFile f)
+        {
+            foreach (string p in new[] { Path.Combine(Paths.Bin, f.Name), Path.Combine(Paths.Bin, "OptiScaler", f.Name) }) if (Xemfg.Right(p, f)) return p;
+            return null;
+        }
+
+        public static long DownloadMb()
+        {
+            long n = 0;
+            foreach (NvFile f in All()) if (!File.Exists(f.Target) && Near(f) == null) n += f.Size;
+            return (n + 999999) / 1000000;
+        }
+
+        public static void Fetch(Action<string, int> progress)
+        {
+            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+            long total = 0, done = 0;
+            foreach (NvFile f in All()) total += f.Size;
+            foreach (NvFile f in All())
+            {
+                progress(f.Name, (int)(done * 100 / total));
+                if (!File.Exists(f.Target))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(f.Target));
+                    string temp = f.Target + ".indiriliyor", near = Near(f);
+                    try
+                    {
+                        if (near != null) File.Copy(near, temp, true);
+                        else
+                        {
+                            WebRequest q = WebRequest.Create(Xemfg.IntelBase + f.Name);
+                            q.Timeout = 30000;
+                            var h = q as HttpWebRequest;
+                            if (h != null) { h.UserAgent = "Visix"; h.ReadWriteTimeout = 30000; }
+                            using (WebResponse r = q.GetResponse())
+                            using (Stream s = r.GetResponseStream()) Nvidia.Save(s, temp, f, done, total, progress);
+                        }
+                        if (!Xemfg.Right(temp, f)) throw new InvalidDataException(Say.S("web.wrong", f.Name));
+                        File.Move(temp, f.Target);
+                    }
+                    finally { if (File.Exists(temp)) File.Delete(temp); }
+                }
+                done += f.Size;
+            }
+            progress("XeSS", 100);
+        }
+    }
+
     /// XeMFG: Intel's frame generation model shown by NVIDIA's DLSS-G, up to 6x, by MFG Unlock
     /// (mavismmg, MIT). Offered on every card. Not in the package; its author's release and
     /// Intel's own files are taken when the player asks, and only the versions below. The layer
@@ -690,7 +764,7 @@ namespace Visix
         /// What to say of it after an install: ready only with the NVIDIA files it works through.
         public static string Said() { return !Installed ? "mfg.gone" : Nvidia.Missing().Count > 0 ? "xe.nvidia" : "xe.ready"; }
 
-        static bool Right(string path, NvFile f)
+        public static bool Right(string path, NvFile f)
         {
             var i = new FileInfo(path);
             return i.Exists && i.Length == f.Size && Nvidia.Digest(path) == f.Sha256;
@@ -1812,9 +1886,12 @@ namespace Visix
                 }
             // RTX 40: the layer's own MFG unlocker, for 3x and 4x. It changes two bytes of
             // NVIDIA's DLSS-G in memory, never the file. RTX 50 has them without it.
-            if ((rtx == 40 || External(rtx)) && !e.ContainsKey("LARP_MFG_UNLOCKER")) e["LARP_MFG_UNLOCKER"] = "1";
+            // With Intel XeSS none of it: one generator at a time, and its swap chain is not Streamline's.
+            bool xess = Xess.Chosen;
+            if (xess && !e.ContainsKey("LARP_XESS_FG")) e["LARP_XESS_FG"] = "2";
+            if (!xess && (rtx == 40 || External(rtx)) && !e.ContainsKey("LARP_MFG_UNLOCKER")) e["LARP_MFG_UNLOCKER"] = "1";
             // XeMFG on any card, and then alone: a DLL named so is the only one the layer loads.
-            if (Xemfg.Installed && !e.ContainsKey("LARP_MFG_UNLOCKER_DLL")) e["LARP_MFG_UNLOCKER_DLL"] = Xemfg.Dll;
+            if (!xess && Xemfg.Installed && !e.ContainsKey("LARP_MFG_UNLOCKER_DLL")) e["LARP_MFG_UNLOCKER_DLL"] = Xemfg.Dll;
             if (Sm86.Used(rtx) && !e.ContainsKey("LARP_SM86_DLL")) e["LARP_SM86_DLL"] = Sm86.Dll;
             if (!Mods.Wanted) e["LARP_NO_MODS"] = "1";
             if (!e.ContainsKey("LARP_SCREENSHOT_DIR")) e["LARP_SCREENSHOT_DIR"] = Paths.Shots;
@@ -2300,11 +2377,8 @@ namespace Visix
             ShowProgram();
             LoadChoices();
             // Kept at once, so that this window and the game's menu never disagree.
-            foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.SelectionChangeCommitted += delegate { Keep(); };
-            frames.SelectionChangeCommitted += delegate {
-                string v = Picked(frames);
-                if (!Native.Chosen && (v == "3x" || v == "4x") && Engine.NeedsXemfg(pc.RtxSeries, Ini.Get(Paths.SettingsIni, "frame_generator"))) status.Text = Say.S("xe.needed");
-            };
+            foreach (ComboBox c in new[] { console, controls, resolution, quality }) c.SelectionChangeCommitted += delegate { Keep(); };
+            frames.SelectionChangeCommitted += delegate { FramesPicked(); };
             Accept(this);
             string saved = File.Exists(Paths.GameDirFile) ? File.ReadAllText(Paths.GameDirFile).Trim().Trim('"') : "";
             if (saved != "" && File.Exists(Path.Combine(saved, Paths.GameExe))) gameDir = saved;
@@ -2593,6 +2667,7 @@ namespace Visix
                 foreach (KeyValuePair<string, string> v in values)
                     if (v.Key == "console") Ini.Set(Paths.MenuIni, null, "console", v.Value);
                     else if (options.TryGetValue(v.Key, out o) && !o.Fixed(env) && o.Value != v.Value) o.Value = v.Value == "default" && o.Usual != null ? o.Usual : v.Value;
+                Xess.Chosen = false;
                 LoadChoices();
                 status.Text = Say.Menu("look.preset.set").Replace("{}", Consoles.Name(to));
             }
@@ -2618,7 +2693,35 @@ namespace Visix
                 frames.Items.Add(new Choice(v, v == "off" ? Say.S("off") : v != "2x" && !own && Engine.NeedsXemfg(pc.RtxSeries, maker) ? v + " (XeMFG)" : v));
             // FSR makes one frame to each, whatever was chosen before.
             if (!dlss && !string.IsNullOrEmpty(value) && value != "off" && value != "default") value = "2x";
+            if (!own) frames.Items.Add(new Choice(Xess.Value, "2x (Intel XeSS)"));
+            if (!own && Xess.Chosen) { value = Xess.Value; framesName.Text = Say.S("frames", "Intel XeSS"); }
             Pick(frames, value, "off");
+        }
+
+        /// The frames list. Intel's files are asked for first; until they are there the choice stays as it was.
+        void FramesPicked()
+        {
+            string v = Picked(frames);
+            if (v == Xess.Value && !Xess.Installed)
+            {
+                LoadFrames(Ini.Get(Paths.SettingsIni, "frame_generation"));
+                if (busy || MessageBox.Show(this, Say.S("xs.ask", Xess.DownloadMb(), Xess.Page), "Intel XeSS", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                Work(true, delegate {
+                    Xess.Fetch(delegate(string what, int pct) {
+                        Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = Say.S("loading", what, pct); } });
+                    });
+                }, delegate {
+                    if (!Xess.Installed) { status.Text = Say.S("mfg.gone"); return; }
+                    Pick(frames, Xess.Value, "off");
+                    FramesPicked();
+                });
+                return;
+            }
+            Keep();
+            if (Native.Chosen) return;
+            LoadFrames(v);
+            if (v == Xess.Value) status.Text = Say.S("xs.ready");
+            else if ((v == "3x" || v == "4x") && Engine.NeedsXemfg(pc.RtxSeries, Ini.Get(Paths.SettingsIni, "frame_generator"))) status.Text = Say.S("xe.needed");
         }
 
         void Unlocker()
@@ -2752,12 +2855,19 @@ namespace Visix
                 SaveChoices();
                 Option.Console = Picked(console); Option.Rtx = pc.RtxSeries; Option.VramMb = pc.VramMb;
                 using (var f = new DetailForm(pc, Picked(controls), ScreenSize(), s))
-                    if (f.ShowDialog(this) == DialogResult.OK) { LoadChoices(); status.Text = Say.S("details.saved"); }
+                    if (f.ShowDialog(this) == DialogResult.OK) { XessGivesWay(); LoadChoices(); status.Text = Say.S("details.saved"); }
             }
             catch (Exception e)
             {
                 MessageBox.Show(this, Say.S("write.failed") + "\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        /// Frames chosen in the detailed settings are DLSS's or FSR's: Intel's go off then.
+        static void XessGivesWay()
+        {
+            string v = Ini.Get(Paths.SettingsIni, "frame_generation");
+            if (!Native.Chosen && v != null && v != "off" && v != "default") Xess.Chosen = false;
         }
 
         void SaveChoices()
@@ -2782,7 +2892,9 @@ namespace Visix
             // The first start only; afterwards the game's own menu has the word.
             if (Ini.Get(Paths.SettingsIni, "upscaler") == null)
                 SetGame("upscaler", pc.RtxSeries > 0 ? "dlss" : "fsr");
-            SetGame("frame_generation", Picked(frames));
+            // One generator: with Intel's the game's own setting is off.
+            Xess.Chosen = Picked(frames) == Xess.Value;
+            SetGame("frame_generation", Picked(frames) == Xess.Value ? "off" : Picked(frames));
             string g = Ini.Get(Paths.SettingsIni, "frame_generator");
             // Below RTX 40 the DLL in bin\mfg decides: DLSS's frames with it, FSR's without. Skodar,
             // which the F10 menu lists for any card, makes none there.

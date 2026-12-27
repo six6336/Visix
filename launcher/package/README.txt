@@ -120,9 +120,10 @@ Keys (keyboard and mouse)
 
 Frame generation
   RTX 50      2x, 3x, 4x
-  RTX 40      2x, 3x, 4x (the engine's own MFG unlocker is used for 3x and 4x; no extra file needed)
+  RTX 40      2x; 3x and 4x need XeMFG (below). Without it 2x runs even if 3x is chosen
   RTX 20/30   2x (AMD FSR), no extra file needed
   Others      2x (AMD FSR)
+  Any card    2x (Intel XeSS), below
   5x and 6x are only in Detailed settings (and F10); they were not tested in Visix.
   Turning it on when the normal frame rate is very low adds input delay.
 
@@ -140,6 +141,12 @@ Faster DLSS on RTX 20/30 (optional, not tested with Visix)
   measurements about 10-15% more fps. It needs NVIDIA driver 580 or newer and does not work together
   with MFG Unlocker or XeMFG. Its settings are in bin\sm86\dlssg_sm86.ini.
   It is not part of Visix. If the picture breaks or the game does not start, remove it with the same button.
+
+Intel XeSS frame generation (optional; one player tried it on an RTX 3070)
+  Choose "2x (Intel XeSS)" in the Frame generation list. The two files it needs come from Intel's own
+  page (about 24 MB) and go into bin\xess. It works on any card; on NVIDIA and AMD it makes 2x at most.
+  While it is chosen, DLSS and FSR frame generation, NVIDIA Reflex and XeMFG are off. Choose another
+  entry of the list to turn it off. It is not part of Visix; Intel's licence applies.
 
 XeMFG (optional; tried only at 2x on one RTX 50 card)
   Intel's model makes the extra frames and NVIDIA DLSS-G shows them, up to 6x. The button is

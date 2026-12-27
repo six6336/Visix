@@ -50,7 +50,7 @@ if ($NativeProgram) {
     foreach ($f in 'LICENSE', 'NOTICE.md', 'CREDITS.md', 'THIRD-PARTY-NOTICES.md', 'VISIXHUSTLER.md') { Copy-Item (Join-Path $src "hustler\$f") $n }
 }
 # Nothing of the game, of the player or of NVIDIA's.
-$wrong = Get-ChildItem $p -Recurse -File | Where-Object { $_.Name -match '^(render\..*pack|render\.pipelines|created-.*|nvngx_.*|sl\..*|settings\.ini|menu_style\.ini|game-dir\.txt|cache-dir\.txt|GA\d+_.*|sm86_.*|dlssg_sm86.*)$' }
+$wrong = Get-ChildItem $p -Recurse -File | Where-Object { $_.Name -match '^(render\..*pack|render\.pipelines|created-.*|nvngx_.*|sl\..*|settings\.ini|menu_style\.ini|game-dir\.txt|cache-dir\.txt|GA\d+_.*|sm86_.*|dlssg_sm86.*|libxess.*|libxell.*)$' }
 if ($wrong) { throw "not for a package: $($wrong.FullName -join ', ')" }
 if ($Zip) {
     $file = Join-Path $Out "Visix-$Version.zip"
