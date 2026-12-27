@@ -385,6 +385,9 @@ fn fallback(keys: &[KeyState]) -> PadState {
     if mouse::mnk_enabled() {
         return mouse::mnk_pad(keys);
     }
+    if mouse::truekeys_active() {
+        return PadState::default();
+    }
     let on = |vk: u8| {
         if keys.iter().any(|k| k.virtual_key == vk) {
             1.0

@@ -88,7 +88,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
     (
         "look.tab.display",
         &[
-            ("look.section.output", &["*preset", "*console", "+display_mode", "resolution", "frame_rate", "sync_interval", "+frame_pacing", "+background_fps"]),
+            ("look.section.output", &["*preset", "*console", "+display_mode", "resolution", "frame_rate", "+no_tearing", "sync_interval", "+frame_pacing", "+background_fps"]),
             ("look.section.image", &["gamma", "exposure", "depth_of_field", "vignette", "heat_haze", "screen_edges", "texture_filtering", "hair_tile_shadows", "present_queue"]),
             ("look.section.weather", &["rain_fix", "weather_fix"]),
             ("look.section.language", &["language"]),
@@ -921,7 +921,7 @@ fn view(s: &State) -> View {
                 (t("menu.choice.off").to_owned(), !mouse::keyboard_driving_wanted()),
                 (t("menu.choice.on").to_owned(), mouse::keyboard_driving_wanted()),
             ],
-            Vec::new(),
+            if mouse::truekeys_active() { vec![t("look.truekeys").to_owned()] } else { Vec::new() },
         ),
         Some(Item::Text) => (
             t("look.text.label").to_owned(),
@@ -953,6 +953,9 @@ fn view(s: &State) -> View {
             } else {
                 vec![t("look.console.next").to_owned()]
             };
+            if mouse::truekeys_active() && (o.store == super::extra::Store::Controls || o.key == "controls") {
+                notes.push(t("look.truekeys").to_owned());
+            }
             if super::extra::fixed(i) {
                 notes.push(larp_core::i18n::format("look.start.fixed_by", &[&o.first.unwrap_or("")]));
             }
@@ -1009,7 +1012,9 @@ fn view(s: &State) -> View {
             let mut notes = Vec::new();
             if matches!(opt.def.key, "scaling_mode" | "upscaler_mode") {
                 let (w, h) = output_size(s);
-                notes.push(larp_core::i18n::format("look.res.output", &[&format!("{w} × {h}")]));
+                if opt.def.key == "upscaler_mode" {
+                    notes.push(larp_core::i18n::format("look.res.output", &[&format!("{w} × {h}")]));
+                }
                 if unused(s, opt) {
                     notes.push(t(if opt.def.key == "scaling_mode" { "look.res.unused_upscaler" } else { "look.res.needs_upscaler" }).to_owned());
                 }
@@ -1121,22 +1126,12 @@ fn unused(s: &State, opt: &super::Opt) -> bool {
     }
 }
 
-/// The render size of a value of the render scale or of the upscaler's mode,
-/// after its name: "2/3 · 1280 × 720".
+/// The render size of a value of the upscaler's mode, after its name:
+/// "quality · 1280 × 720". None at the render scale's: the title's own
+/// upscaler renders at two thirds of the output even at 1/1.
 fn with_size(s: &State, opt: &super::Opt, pick: Option<usize>, text: String) -> String {
     let (w, h) = output_size(s);
     let size = match opt.def.key {
-        "scaling_mode" => {
-            let i = match pick {
-                Some(i) => Some(i),
-                None => opt.title.map(|v| v as usize),
-            };
-            i.and_then(|i| opt.def.choices.get(i)).and_then(|c| {
-                let (a, b) = c.text.split_once('/')?;
-                let (a, b): (f64, f64) = (a.parse().ok()?, b.parse().ok()?);
-                Some(((w as f64 * a / b).round() as u32, (h as f64 * a / b).round() as u32))
-            })
-        }
         "upscaler_mode" => {
             let r = match &opt.env {
                 Some((_, v)) => *v,
@@ -1985,7 +1980,14 @@ mod tests {
                                     format!("*{ours}")
                                 }
                             };
-                            let values: Vec<String> = d.choices.iter().map(|c| format!("{}={}", c.text, name(c.text))).collect();
+                            let values: Vec<String> = d
+                                .choices
+                                .iter()
+                                .map(|c| {
+                                    let own = d.target == Target::Upscaler && c.text == "off";
+                                    format!("{}={}", c.text, if own { "menu.choice.upscaler_off".to_owned() } else { name(c.text) })
+                                })
+                                .collect();
                             (store, d.key, format!("setting.{}.label", d.key), format!("setting.{}.about", d.key), default, when, d.env.unwrap_or(""), values)
                         }
                         Item::Start(i) => {

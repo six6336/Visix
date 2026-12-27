@@ -491,6 +491,8 @@ fn display_choice(target: Target, text: &str) -> String {
         return larp_core::i18n::language_name(text).unwrap_or(text).to_owned();
     }
     let key = match text {
+        // Not without any upscaling: the title then does it itself.
+        "off" if target == Target::Upscaler => Some("menu.choice.upscaler_off"),
         "off" => Some("menu.choice.off"),
         "on" => Some("menu.choice.on"),
         "low" => Some("menu.choice.low"),

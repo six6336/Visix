@@ -27,6 +27,26 @@ use super::{
     UP, VIEW, X, Y, KeyState,
 };
 
+#[cfg(test)]
+#[test]
+fn truekeys_is_known_by_its_dll_and_not_by_what_it_leaves_behind() {
+    let dir = std::env::temp_dir().join(format!("larp-truekeys-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let put = |name: &str, bytes: &[u8]| std::fs::write(dir.join(name), bytes).unwrap();
+    assert!(!truekeys_in(&dir));
+    put("truekeys.ini", b"");
+    put("amd_fidelityfx_loader_xbox.dll", b"MZ the title's own");
+    assert!(!truekeys_in(&dir), "taken out: only its settings are left");
+    put("amd_fidelityfx_loader_xbox_original.dll", b"MZ");
+    assert!(truekeys_in(&dir));
+    std::fs::remove_file(dir.join("truekeys.ini")).unwrap();
+    assert!(!truekeys_in(&dir), "another mod in the same DLL's place");
+    put("amd_fidelityfx_loader_xbox.dll", b"MZ .. truekeys.ini ..");
+    assert!(truekeys_in(&dir), "its first start: no settings file yet");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!([Some("1"), Some(" OFF "), Some("auto"), None].map(parse_truekeys), [Some(true), Some(false), None, None]);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ControlsMode {
     Auto,
@@ -50,7 +70,58 @@ pub fn controls_mode() -> ControlsMode {
     })
 }
 
+/// Whether our own mapping of mouse and keyboard is on.
 pub fn mnk_enabled() -> bool {
+    !truekeys_active() && mnk_wanted()
+}
+
+/// The line the menus show where bindings of ours would do nothing.
+pub(crate) const TRUEKEYS_LINE: &str = "TrueKeys handles keyboard and mouse";
+
+/// `LARP_TRUEKEYS`: `1` as if TrueKeys were there, `0` as if it were not, else as found.
+fn parse_truekeys(value: Option<&str>) -> Option<bool> {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "on" | "true" | "yes") => Some(true),
+        Some("0" | "off" | "false" | "no") => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether TrueKeys is in the game's folder. It takes the place of one of the title's DLLs, kept
+/// beside it as `..._original.dll`; its settings file alone stays behind when it is taken out, and
+/// another mod may take the same DLL's place, so both the DLL and a sign of whose it is are asked for.
+fn truekeys_in(dir: &std::path::Path) -> bool {
+    dir.join("amd_fidelityfx_loader_xbox_original.dll").is_file()
+        && (dir.join("truekeys.ini").is_file()
+            || std::fs::read(dir.join("amd_fidelityfx_loader_xbox.dll"))
+                .is_ok_and(|dll| dll.windows(12).any(|w| w == b"truekeys.ini")))
+}
+
+/// Whether the mod TrueKeys (keyboard and mouse as the title's own input) has the keyboard and the
+/// mouse: our own mapping then stands back, or each press would act twice. It reads both itself and
+/// takes the camera, the map and the cursor over. (The rule is Beer's.)
+pub fn truekeys_active() -> bool {
+    static ACTIVE: OnceLock<bool> = OnceLock::new();
+    if let Some(&active) = ACTIVE.get() {
+        return active;
+    }
+    let forced = parse_truekeys(std::env::var("LARP_TRUEKEYS").ok().as_deref());
+    // Asked before the title is mapped, there is no folder to look in yet.
+    let found = || {
+        let title = crate::runtime::image_path(crate::runtime::main_image()?)?;
+        Some(truekeys_in(title.parent()?))
+    };
+    let Some(active) = forced.or_else(found) else { return false };
+    *ACTIVE.get_or_init(|| {
+        if active {
+            println!("controls       {TRUEKEYS_LINE} (LARP_TRUEKEYS=0: Visix's own keys)");
+        }
+        active
+    })
+}
+
+/// Whether the player has it on, whoever maps them now.
+fn mnk_wanted() -> bool {
     if controls_mode() == ControlsMode::Pad {
         return false;
     }
@@ -1378,7 +1449,7 @@ pub(crate) fn take_rebind_mouse_vk() -> Option<u8> {
 }
 
 pub(crate) fn live_enabled() -> bool {
-    mnk_enabled()
+    mnk_wanted()
 }
 
 pub(crate) fn set_live_enabled(on: bool) -> Result<PathBuf, String> {
@@ -2617,6 +2688,10 @@ pub fn handle_window_message(
     if !mnk_enabled() {
         if CAPTURED.load(Ordering::Relaxed) {
             set_capture(hwnd, false);
+        }
+        // TrueKeys shows and hides the cursor itself.
+        if truekeys_active() {
+            return false;
         }
         let foreground = unsafe { wm::GetForegroundWindow() == hwnd };
         if should_hide_pad_cursor(message, lparam, foreground) {

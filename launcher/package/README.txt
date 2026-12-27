@@ -85,6 +85,9 @@ PlayStation controllers (Visix)
   only, and the pad's speaker stays silent. DS4Windows and Steam must be closed. Not tested in this package.
 
 Keys (keyboard and mouse)
+  With the mod TrueKeys in the game folder, TrueKeys handles the keyboard and the mouse and the keys
+  below do not apply. To use Visix's keys instead, take TrueKeys out or add LARP_TRUEKEYS=0 to
+  bin\visix.env. With TrueKeys, open F10 from the pause menu: it also sees the keys pressed in F10.
   The default layout is "Darner", the one Visix Hustler has.
   Shift run         Space jump, climb     Ctrl crouch        F enter/leave a vehicle
   E interact        R reload, melee       Q cover            Tab weapon wheel
@@ -155,7 +158,7 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person you got the package from for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-1.0.2.zip
+    In PowerShell:  Get-FileHash .\Visix-1.0.3.zip
 
 Updating from an earlier version
   1. Close the game and the launcher.

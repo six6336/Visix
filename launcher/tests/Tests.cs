@@ -451,6 +451,17 @@ namespace Visix
             model.Value = "J";
             Is(model.Choices(50).Exists(delegate(Choice c) { return c.Value == "J"; }), true, "a model of the player's own stays");
             Is(model.Shown(new Machine()).ToString() + Advice.For(new Machine { Gpu = "NVIDIA GeForce RTX 3060 Laptop GPU", VramMb = 6144 }, "1920x1080")["LARP_DLSS_PRESET"] + Advice.For(new Machine { Gpu = "NVIDIA GeForce RTX 5070 Laptop GPU", VramMb = 8188 }, "1920x1080")["LARP_DLSS_PRESET"], "FalseKM", "DLSS's model: RTX only, K advised for 20 and 30");
+            Option tear = by["no_tearing"];
+            Is(tear.Value, "0", "tearing is allowed as before");
+            tear.Value = "1";
+            Is(Ini.Get(Paths.MenuIni, "no_tearing"), "1", "no tearing goes to the menu's file");
+            tear.Value = "0";
+            Is(Ini.Get(Paths.MenuIni, "no_tearing") == null, true, "and is gone at default");
+            Is(by["upscaler"].Choices(50).Find(delegate(Choice c) { return c.Value == "off"; }).Text.ToLowerInvariant().StartsWith(Say.Menu("menu.choice.upscaler_off").ToLowerInvariant()), true, "upscaler off is named the game's own");
+            Is(Paths.Source == null, true, "not in a copy of the source");
+            File.WriteAllText(Path.Combine(Paths.Root, ".larp-root"), "");
+            Is(Paths.Source, Paths.Root, "in a copy of the source");
+            File.Delete(Path.Combine(Paths.Root, ".larp-root"));
             Option hdr = by["LARP_HDR"], white = by["LARP_HDR_PAPER_WHITE"], most = by["LARP_HDR_MAX_NITS"];
             string before = File.ReadAllText(Paths.EnvFile);
             Is(hdr.Value + white.Value + most.Value, "0150", "HDR without its lines: off, 150, the screen's own");
