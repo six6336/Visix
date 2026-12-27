@@ -30,6 +30,7 @@ commands are translated. The base is Darner v2026.12.26.01 (`152ae6a2`, 2026-12-
 | The launcher's detailed settings have this menu's rows: a test writes their list, `launcher/hustler-settings.txt` | `panels/f1/launcher_list.rs` | |
 | The renderer's tests take the fast card of a laptop, not the processor's | `render/testgpu.rs` | |
 | Ray-tracing field memory is backed all-or-nothing so a mid-allocation failure leaves no orphaned heaps, and file textures released before card allocation are not kept cached at zero bytes (Fidelity / 808squigg, via Ememas07/tequila) | `render/field.rs`, `render/files.rs` | |
+| Cars and people enter ray-traced reflections from 1 degree of apparent size (~150 m for a car) at every ray-tracing structure quality instead of 2 / 1.5 degrees (Ememas07/tequila). Not yet measured in the game | `engine/far_objects.rs` | `DARNER_RT_FAR_OBJECTS=0` |
 
 ## Left out, and why
 

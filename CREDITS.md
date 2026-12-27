@@ -300,6 +300,7 @@ From **Darner** (GPL-3.0-or-later):
 From **tequila** by **Ememas07** (`Ememas07/tequila`, GPL-3.0), adapted for Visix Hustler:
 
 - Ray-tracing field memory allocated atomically and released-before-allocation file textures not kept at zero bytes (`render/field.rs`, `render/files.rs`): **Fidelity** by **808squigg** (GPL-3.0-or-later), via Ememas07/tequila (`0eb78745`, `b89a9110`).
+- Moving objects (cars, people) entering ray-traced reflections from 1 degree at every quality (`engine/far_objects.rs`): **Ememas07/tequila** (`35d7f501`, GPL-3.0).
 
 ## The PS5 Pro preset
 

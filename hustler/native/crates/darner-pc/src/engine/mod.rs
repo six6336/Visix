@@ -14,6 +14,7 @@ pub mod crowds;
 pub mod cutscene_bars;
 pub mod finer;
 pub mod effects;
+mod far_objects;
 pub mod first_person;
 mod instance_list;
 pub(crate) mod jobs;
@@ -106,6 +107,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         requests::install(base)?;
         uploads::install(base)?;
         shared_shader::install(base)?;
+        far_objects::install(crate::title::BUILD, base);
         small_fixes::install(base);
     }
     cutscene_bars::install(base);
