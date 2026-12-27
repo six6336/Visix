@@ -3,6 +3,7 @@
 //! changed. Where the check is not found exactly once and in the shape known, nothing is touched and the card keeps what its driver says.
 #![allow(clippy::undocumented_unsafe_blocks)]
 
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 /// NVIDIA GPU architecture class used for MFG unlocker policy.
@@ -64,6 +65,17 @@ fn parse_enabled(value: Option<&str>) -> bool {
 /// Whether the player asks for it. (The other row, "Force 3x", asks for this one too.)
 pub(super) fn enabled() -> bool {
     parse_enabled(std::env::var("DARNER_MFG_UNLOCKER").ok().as_deref()) || forced()
+}
+
+/// Whether the player asks for the other maker's library, by the row or by naming its file.
+pub(super) fn others_asked() -> bool {
+    enabled() || std::env::var_os("DARNER_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty())
+}
+
+/// An RTX 20 or 30 whose player has that library and asks for it: it comes in with Streamline alone, so with our own pacing the card gets nothing from DLSS.
+pub(crate) fn needs_streamline() -> bool {
+    static THERE: LazyLock<bool> = LazyLock::new(|| crate::mods::unlocker().is_some());
+    arch() == Arch::AmpereTuring && others_asked() && *THERE
 }
 
 /// Whether 2x is to be made 3x where the card can.
@@ -613,15 +625,42 @@ fn most_with(native: u32, patched: Option<u32>) -> u32 {
     patched.map_or(native, |most| native.max(most)).clamp(1, super::generate::MOST)
 }
 
+/// Whether the card is one of those the unlockers are made for, ours or the other maker's.
+pub(crate) fn is_for_this_card() -> bool {
+    matches!(arch(), Arch::Ada | Arch::AmpereTuring)
+}
+
 /// The card is one it is for, and this start did not ask for it.
 pub(super) fn is_left_off() -> bool {
     arch() == Arch::Ada && !enabled()
+}
+
+/// The other maker's library is there and was not loaded this time.
+const LEFT_OUT: &str = "Not in use now: on an RTX 20 or 30 this mod works through Streamline only. Set Frame generation pacing to auto or Streamline, have frame generation and the upscaler on, and start the game again.";
+
+/// Streamline asks nobody but the card, so an RTX 40 stays at one picture to a frame there however the library in use was changed. (Unless a mod of the
+/// player's changes Streamline as well: then it says more.)
+const HELD: &str = "On, but Streamline paces the pictures now, and through it an RTX 40 stays at 2x. For 3x and more set Frame generation pacing to auto or darner and restart.";
+
+fn held_at_two(arch: Arch, enabled: bool, most: Option<u32>) -> bool {
+    arch == Arch::Ada && enabled && most == Some(1)
+}
+
+/// The player wants more than 2x on an RTX 40, and Streamline, which makes the pictures now, gives no more.
+pub(crate) fn is_held_by_streamline() -> bool {
+    held_at_two(arch(), enabled(), super::streamline::most())
 }
 
 /// What became of it, for the menu's row.
 pub(crate) fn status() -> &'static str {
     if arch() == Arch::AmpereTuring && crate::mods::unlocker_loaded() {
         return "On: the mod for the RTX 20 and 30 is loaded. DLSS's upscaler may refuse to start beside it.";
+    }
+    if needs_streamline() {
+        return LEFT_OUT;
+    }
+    if is_held_by_streamline() {
+        return HELD;
     }
     status_with(arch(), enabled(), GATE_PATCHED.load(Ordering::Acquire), GATE_MISSING.load(Ordering::Acquire) || GATE_REJECTED.load(Ordering::Acquire))
 }
@@ -895,6 +934,8 @@ mod tests {
         assert!(status_with(Arch::Ada, false, false, false).starts_with("Off"));
         assert!(status_with(Arch::Ada, true, false, true).contains("2x is the most"));
         assert!(status_with(Arch::Ada, true, true, false).contains("more than one"));
+        assert!(held_at_two(Arch::Ada, true, Some(1)), "Streamline makes them, and one to a frame");
+        assert!(![(Arch::Ada, true, Some(5)), (Arch::Ada, true, None), (Arch::Ada, false, Some(1)), (Arch::Blackwell, true, Some(1))].iter().any(|&(a, on, most)| held_at_two(a, on, most)));
         assert!(parse_enabled(Some(" true ")) && parse_enabled(Some("1")) && !parse_enabled(Some("0")) && !parse_enabled(None));
     }
 }

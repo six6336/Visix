@@ -49,10 +49,9 @@ fn the_pacing_row_shows_what_the_variable_makes_the_program_do() {
 
 /// Nothing chosen is DLSS here, and nothing else.
 #[test]
-fn who_generates_frames_is_in_the_simple_view_once_it_was_chosen() {
+fn who_generates_frames_is_in_the_simple_view() {
     use super::look::simple;
-    assert!(simple("frame_generator", true) && !simple("frame_generator", false));
-    assert!(simple("frame_generation", false) && !simple("fsr4_int8", true));
+    assert!(simple("frame_generator") && simple("frame_generation") && !simple("fsr4_int8"));
 }
 
 #[test]
@@ -121,6 +120,66 @@ fn words_of_an_input_method_reach_the_search(panels: &mut crate::panels::Panels)
     speak("en");
 }
 
+/// (Part of the test below: the menu is open.)
+fn the_search_leads_to_the_benchmark(panels: &mut crate::panels::Panels) {
+    use crate::panels::Event;
+    let mut press = |vk| {
+        for down in [true, false] {
+            panels.turn(Some(Event::Key { vk, down }), std::time::Instant::now());
+        }
+    };
+    let advisor = || look::tools_open(state().as_ref().unwrap());
+    press(0xBF);
+    for letter in *b"BENCHMARK" {
+        press(letter);
+    }
+    let found = look::found(state().as_ref().unwrap());
+    assert_eq!(found, [i18n::text("look.benchmark.label").to_owned()]);
+    assert!(!advisor());
+    // Its page is there, and the search box has none of its keys.
+    press(0x0D);
+    assert!(advisor() && look::searched(state().as_ref().unwrap()).is_none() && !takes_text());
+    press(0x1B);
+    assert!(!advisor() && menu_open());
+}
+
+/// (Part of the test below: the menu is open.)
+fn the_mouse_reaches_the_lines_of_a_list(output: [u32; 2]) {
+    use overlay::dmenu::{Hit, hit_at};
+    let note = || state().as_ref().unwrap().menu.note.clone();
+    let picked = || tools::list_view(state().as_ref().unwrap()).map(|list| list.picked);
+    // Where line `n` is: found in the picture, under a heading of its own.
+    let line = |n: usize| {
+        let pane = overlay::painted((output[0], output[1])).unwrap();
+        let points = (0..pane.size[1]).step_by(6).flat_map(|y| (0..pane.size[0]).step_by(40).map(move |x| (x, y)));
+        points.map(|(x, y)| (pane.at[0] + x, pane.at[1] + y)).filter_map(hit_at).find(|hit| matches!(hit, Hit::Row { row, .. } if *row == n + 1)).unwrap_or_else(|| panic!("line {n} is nowhere"))
+    };
+    let click = |n| {
+        let hit = line(n);
+        look::click(state().as_mut().unwrap(), hit);
+    };
+    let again = i18n::text("look.import_save.again");
+    tools::open_import_of(&["one.zip", "two.zip"]);
+    // The first click picks and asks; on another line it asks again.
+    click(1);
+    assert_eq!((picked(), note().as_deref()), (Some(1), Some(again)));
+    click(0);
+    assert_eq!((picked(), note().as_deref()), (Some(0), Some(again)));
+    // BACK, behind the saves.
+    click(2);
+    assert_eq!(picked(), None);
+    // Without a save the line that says so does nothing.
+    tools::open_import_of(&[]);
+    click(0);
+    assert_eq!(picked(), Some(1));
+    click(1);
+    assert_eq!(picked(), None);
+    // Another tab leaves the list.
+    tools::open_import_of(&["one.zip"]);
+    look::click(state().as_mut().unwrap(), Hit::Tab(0));
+    assert_eq!(picked(), None);
+}
+
 /// (The menu and its settings are there once in a program, so all of it is one test.)
 #[test]
 fn the_menu_opens_changes_what_it_shows_and_closes() {
@@ -138,6 +197,8 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     assert!(!input_with_state(0, 0, &[]) && overlay::painted((output[0], output[1])).is_none());
     assert!(press(TOGGLE) && menu_open());
 
+    tools::list_clicks();
+
     let pictures = std::env::var_os("DARNER_TEST_PICTURES").map(PathBuf::from);
     for page in 0..12 {
         let pane = overlay::painted((output[0], output[1])).expect("the menu can be painted");
@@ -151,6 +212,8 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     // A key that goes down and up at once counts once, however long nobody looks.
     let mut panels = crate::panels::Panels::default();
     words_of_an_input_method_reach_the_search(&mut panels);
+    the_search_leads_to_the_benchmark(&mut panels);
+    the_mouse_reaches_the_lines_of_a_list(output);
     let mut key = |vk, down| panels.turn(Some(crate::panels::Event::Key { vk, down }), std::time::Instant::now());
     let page = || look::page_now(state().as_ref().unwrap());
     let before = page();
@@ -172,6 +235,32 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     let before = extra::current(state().as_ref().unwrap(), row);
     extra::set(state().as_mut().unwrap(), row, 1 - before);
     assert_eq!(extra::current(state().as_ref().unwrap(), row), 1 - before);
+    // Alt+Enter is the window's row: the row says what is on the screen, and the file has it for the next start.
+    let row = extra::start("display_mode").unwrap();
+    for (whole, shown, line) in [(false, 0, "display_mode = windowed"), (true, 1, "display_mode = borderless")] {
+        crate::settings::window_covers(whole);
+        assert_eq!(extra::current(state().as_ref().unwrap(), row), shown);
+        // (A thread of its own writes it.)
+        let there = || std::fs::read_to_string(&file).unwrap_or_default().contains(line);
+        let waited = |_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            there()
+        };
+        assert!(there() || (0..500).any(waited), "{}", kept());
+    }
+    // F7 and the game's own prompt switch the view: the row says so when the menu is opened after that.
+    let view = option("first_person");
+    for (shown, line) in [(Some(1), "first_person = on"), (Some(0), "first_person = off")] {
+        menu::close(state().as_mut().unwrap());
+        crate::settings::change_first_person();
+        menu::open_now(state().as_mut().unwrap());
+        assert_eq!(state().as_ref().unwrap().opts[view].wanted, shown);
+        let waited = |_| {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            kept().contains(line)
+        };
+        assert!(kept().contains(line) || (0..500).any(waited), "{}", kept());
+    }
     // Raw reflections do nothing without Ray Reconstruction, so they take it with them; off, they leave it.
     let [rr, raw] = ["ray_reconstruction", "rr_raw"].map(|key| extra::start(key).unwrap());
     let both = || [rr, raw].map(|row| extra::current(state().as_ref().unwrap(), row));
@@ -191,6 +280,17 @@ fn the_menu_opens_changes_what_it_shows_and_closes() {
     let notice = extra::start("view_notice").unwrap();
     assert!(base::ready::not_ready(state().as_ref().unwrap(), look::Item::Start(notice)).is_none());
     let menus = || std::fs::read_to_string(folder.join("menu_style.ini")).unwrap();
+    for (key, picks) in [("ultrawide", ["enabled", "disabled"]), ("ultrawide_scale", ["80", "120"])] {
+        let i = extra::start(key).unwrap();
+        assert!(base::ready::start(key));
+        for (j, value) in picks.into_iter().enumerate() {
+            extra::set(state().as_mut().unwrap(), i, j + 1);
+            assert_eq!(menu_value(&file, key).as_deref(), Some(value));
+        }
+        extra::set(state().as_mut().unwrap(), i, 0);
+        assert_eq!(menu_value(&file, key), None);
+        assert_eq!(menu_value(&file, "language").as_deref(), Some("en"));
+    }
     base::begin::rows(&file);
     assert_eq!(words(), [Some("First person"), Some("Third person")]);
     extra::set(state().as_mut().unwrap(), notice, 1);

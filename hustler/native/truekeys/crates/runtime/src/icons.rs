@@ -15,11 +15,21 @@ pub const KEYCAP_BASE: u32 = 1000;
 
 /// The library's pictures for a controller in use (tools/build_icon_library.py), besides the
 /// game's own numbers: the stick icons as a controller has them (the game's numbers hold keyboard
-/// & mouse pictures), and every pad and stick icon as a PlayStation controller has it.
+/// & mouse pictures), every pad and stick icon as a PlayStation controller has it, and every pad
+/// icon as a Nintendo Switch Pro Controller or paired Joy-Con has it.
 pub const PAD_STICK_BASE: u32 = 3000;
 pub const PLAYSTATION_BASE: u32 = 4000;
+pub const NINTENDO_BASE: u32 = 6000;
 const PAD_ICONS: [u32; 20] = [4, 5, 6, 7, 8, 9, 10, 11, 16, 25, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39];
 const STICK_ICONS: [u32; 18] = [12, 13, 14, 15, 17, 18, 19, 20, 58, 21, 22, 23, 24, 26, 27, 28, 29, 59];
+
+/// Which controller's pictures a pad shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PadPrompts {
+    Xbox,
+    PlayStation,
+    Nintendo,
+}
 
 /// The library's left-stick pictures with Z Q S D on them (tools/build_icon_library.py ZQSD_BASE):
 /// the game's numbers hold W A S D ones.
@@ -54,10 +64,12 @@ pub fn walk_sticks() -> [u32; 9] {
 }
 
 /// The picture a game icon number gets while a controller is in use.
-pub fn pad_icon(icon: u32, playstation: bool) -> u32 {
+pub fn pad_icon(icon: u32, style: PadPrompts) -> u32 {
     let stick = STICK_ICONS.contains(&icon);
-    if playstation && (stick || PAD_ICONS.contains(&icon)) {
+    if style == PadPrompts::PlayStation && (stick || PAD_ICONS.contains(&icon)) {
         PLAYSTATION_BASE + icon
+    } else if style == PadPrompts::Nintendo && PAD_ICONS.contains(&icon) {
+        NINTENDO_BASE + icon
     } else if stick {
         PAD_STICK_BASE + icon
     } else {
@@ -278,9 +290,13 @@ pub fn axis_keys(cfg: &Config, state: &str, action: &str) -> Option<[u16; 2]> {
 }
 
 /// Axes whose prompt names both keys (the stash's left / right, the claw vehicle's "MOVE ARM"
-/// up / down: VEH_ARTICULATED_ARM_MOVE_UD, once ID_132), rather than keeping the stick picture.
+/// up / down: VEH_ARTICULATED_ARM_MOVE_UD, once ID_132; the right stick sideways in stores), rather
+/// than keeping the stick picture. (Not the right stick's up / down: the radio's rail asks for it.)
 pub fn is_paired_axis(action: &str) -> bool {
-    matches!(action, "GAME_MENU_LEFT_AXIS_X" | "VEH_ARTICULATED_ARM_MOVE_UD")
+    matches!(
+        action,
+        "GAME_MENU_LEFT_AXIS_X" | "VEH_ARTICULATED_ARM_MOVE_UD" | "SCRIPT_RIGHT_AXIS_X" | "FRONTEND_RIGHT_AXIS_X" | "GAME_MENU_RIGHT_AXIS_X"
+    )
 }
 
 /// The shop's previous / next tab keys: [menu]'s previous-tab key (Q) and the [native] key of
@@ -404,14 +420,20 @@ pub fn fishing_reel_hint(token: &str) -> bool {
 mod tests {
     #[test]
     fn a_controller_in_use_gets_its_own_pictures() {
-        use super::{pad_icon, PAD_STICK_BASE, PLAYSTATION_BASE};
-        // A (30) and the left stick up (12): an Xbox pad keeps the game's button, a PlayStation
-        // one gets its own; the sticks never keep the keyboard & mouse pictures.
-        assert_eq!((pad_icon(30, false), pad_icon(30, true)), (30, PLAYSTATION_BASE + 30));
-        assert_eq!((pad_icon(12, false), pad_icon(12, true)), (PAD_STICK_BASE + 12, PLAYSTATION_BASE + 12));
+        use super::{NINTENDO_BASE, PAD_STICK_BASE, PLAYSTATION_BASE, PadPrompts, pad_icon};
+        // A (30) and the left stick up (12): an Xbox pad keeps the game's button, PlayStation
+        // and Nintendo pads get their own; the sticks never keep the keyboard & mouse pictures.
+        assert_eq!(pad_icon(30, PadPrompts::Xbox), 30);
+        assert_eq!(pad_icon(30, PadPrompts::PlayStation), PLAYSTATION_BASE + 30);
+        assert_eq!(pad_icon(30, PadPrompts::Nintendo), NINTENDO_BASE + 30);
+        assert_eq!(pad_icon(12, PadPrompts::Xbox), PAD_STICK_BASE + 12);
+        assert_eq!(pad_icon(12, PadPrompts::PlayStation), PLAYSTATION_BASE + 12);
+        assert_eq!(pad_icon(12, PadPrompts::Nintendo), PAD_STICK_BASE + 12);
         // Keycaps and pictures already swapped stay.
-        for icon in [0, 1004, 2000, PAD_STICK_BASE + 12, PLAYSTATION_BASE + 30] {
-            assert_eq!((pad_icon(icon, false), pad_icon(icon, true)), (icon, icon));
+        for icon in [0, 1004, 2000, PAD_STICK_BASE + 12, PLAYSTATION_BASE + 30, NINTENDO_BASE + 30] {
+            for style in [PadPrompts::Xbox, PadPrompts::PlayStation, PadPrompts::Nintendo] {
+                assert_eq!(pad_icon(icon, style), icon);
+            }
         }
     }
 
@@ -457,6 +479,20 @@ mod tests {
         );
         assert_eq!(axis_keys(&custom, "foot", AXIS), Some([0x4A, 0x4C]));
         assert_eq!(axis_keys(&custom, "menu", AXIS), None);
+    }
+
+    #[test]
+    fn the_right_sticks_prompts_in_stores_show_both_keys() {
+        let (c, _) = Config::parse(include_str!("../../../config/truekeys.ini"));
+        for axis in ["SCRIPT_RIGHT_AXIS_X", "FRONTEND_RIGHT_AXIS_X", "GAME_MENU_RIGHT_AXIS_X"] {
+            assert!(is_paired_axis(axis));
+            assert_eq!(axis_keys(&c, "foot", axis), Some([0x4A, 0x4C]), "{axis}");
+            // The game's own menus read none of what the keys send.
+            assert_eq!(axis_keys(&c, "menu", axis), None);
+        }
+        assert_eq!(axis_keys(&c, "foot", "SCRIPT_RIGHT_AXIS_Y"), Some([0x49, 0x4B]));
+        // The radio's rail keeps its wheel.
+        assert!(!is_paired_axis("GAME_MENU_RIGHT_AXIS_Y"));
     }
 
     #[test]

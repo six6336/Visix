@@ -36,6 +36,18 @@ fn hidden([width, height]: [u32; 2]) -> Option<usize> {
         .map(|w| w.0 as usize)
 }
 
+#[test]
+fn streamlines_pictures_wait_for_the_refresh_if_the_player_wants_no_tears() {
+    // Tears are fine: nobody waits, but for the player's own row.
+    assert_eq!((interval(true, true, 0, false), interval(true, true, 1, false), interval(true, true, 3, false)), (0, 1, 1));
+    // They are not.
+    assert_eq!((interval(true, true, 0, true), interval(true, true, 2, true)), (1, 1));
+    // A thread of ours sees to the time, or Streamline cannot wait.
+    assert_eq!((interval(true, false, 0, true), interval(true, false, 1, true)), (0, 0));
+    // No pictures between: the window's buffers see to the tears.
+    assert_eq!((interval(false, false, 0, true), interval(false, true, 2, false)), (0, 2));
+}
+
 /// A texture of the engine's object `object` with these texels of four bytes.
 fn texture(gpu: &Gpu, all: &Textures, object: usize, [width, height]: [u32; 2], format: u32, texel: impl Fn(u32, u32) -> u32) -> Arc<Tex> {
     let tex = all.of(object, &[3, 0, 0, 0, width, 0, height, 1 | 1 << 16, format, 1, 0, 0, 5, 0]).unwrap();
@@ -574,13 +586,14 @@ fn an_interface_for_an_ordinary_screen_is_brought_to_a_bright_one() {
 
 /// The driver's own library makes pictures between ours and the window shows them all, in turn. Only with `HUSTLER_DLSSG=1` (the library stays for the
 /// whole process), on a card that has it; `HUSTLER_DLSSG=neural`: of what neural rendering makes of ours; `HUSTLER_DLSSG=fsr`: by AMD's library, from
-/// the folder `DARNER_FSR_PATH` names.
+/// the folder `DARNER_FSR_PATH` names; `HUSTLER_DLSSG=xess`: by Intel's, from the folder `DARNER_XESS_PATH` names, at the window's own present.
 #[test]
 fn a_library_makes_pictures_between_those_of_a_window() {
     use super::super::{dlss, fsr, generate, neural, nvidia_files};
     let how = std::env::var("HUSTLER_DLSSG").unwrap_or_default();
     let (neural_too, amds) = (how == "neural", how == "fsr");
-    if how != "1" && !neural_too && !amds {
+    let intels = how == "xess";
+    if how != "1" && !neural_too && !amds && !intels {
         return;
     }
     const SIZE: [u32; 2] = [1280, 720];
@@ -588,6 +601,9 @@ fn a_library_makes_pictures_between_those_of_a_window() {
     if amds {
         fsr::install(&gpu.device);
         generate::ask_generator(Some(2));
+    } else if intels {
+        xess::install();
+        generate::ask_generator(Some(5));
     } else {
         println!("{:?}", dlss::prepare(&gpu.device, &nvidia_files::folders()));
     }
@@ -604,6 +620,13 @@ fn a_library_makes_pictures_between_those_of_a_window() {
     let show = |planes: &[Plane]| unsafe { screen.show(planes.len() as u32, planes.as_ptr()) };
     let planes = [plane(&scene, 0), plane(&over, 0)];
     for n in 0..40u64 {
+        // (Now and then a tick's frame is never drawn, and a menu's have none.)
+        if intels && !(20..30).contains(&n) {
+            if n % 7 == 3 {
+                super::super::reflex::a_tick(false);
+            }
+            super::super::reflex::a_tick(true);
+        }
         // (Ten in the middle are a menu's.)
         if !(20..30).contains(&n) {
             let mut inputs = None;
@@ -623,6 +646,46 @@ fn a_library_makes_pictures_between_those_of_a_window() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let shown = frames::with_generated();
+    if intels {
+        let s = lock(&screen.0);
+        println!("{} of the engine's, {shown:?} shown in the last second; {:?}; {:?}; {}", s.shown, s.whys, s.chain.as_ref().and_then(|c| c.intel.as_ref()).map(xess::Proxy::line), generate::status());
+        assert!(s.shown == 40 && s.whys.is_empty() && s.chain.as_ref().is_some_and(|c| c.intel.is_some()), "{:?}", s.whys);
+        drop(s);
+        let told = super::super::reflex::line();
+        println!("{told:?}");
+        assert!(told.is_some_and(|l| l.starts_with("XeLL: ") && l.ends_with("; 0 calls refused")));
+        // Another one is chosen, and it again: the window's buffers are made anew each time.
+        for who in [2, 5, 2, 5] {
+            generate::ask_generator(Some(who));
+            (0..3).for_each(|_| show(&planes));
+            assert_eq!(lock(&screen.0).chain.as_ref().is_some_and(|c| c.intel.is_some()), who == 5);
+        }
+        // A wider window: black beside the picture, in buffers of another size.
+        generate::ask_generator(Some(5));
+        lock(&screen.0).inside = Some([1720, 720]);
+        for n in 0..12u64 {
+            let mut inputs = None;
+            gpu.run(|l| inputs = generate::copied(l, &depth, &vectors, generate::tests::SAID_LARGE));
+            let mut inputs = inputs.unwrap_or_else(|| panic!("{:?}", generate::wanted()));
+            inputs.view = Some(generate::tests::view_at(n as f32 * 0.1));
+            generate::recorded(2 << 40 | n, inputs);
+            generate::ran(2 << 40 | n);
+            show(&planes);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let s = lock(&screen.0);
+        let line = s.chain.as_ref().and_then(|c| c.intel.as_ref()).map(xess::Proxy::line);
+        println!("with black beside it: {line:?}; {:?}", s.whys);
+        drop(s);
+        generate::ask(0);
+        (0..3).for_each(|_| show(&planes));
+        let s = lock(&screen.0);
+        assert!(s.whys.is_empty() && s.chain.as_ref().is_some_and(|c| c.intel.is_none()), "{:?}", s.whys);
+        drop(s);
+        let said = gpu.complaints();
+        assert!(said.is_empty(), "{}", said.join(" | "));
+        return;
+    }
     let s = lock(&screen.0);
     println!("{} of the engine's, {} made, {shown:?} shown in the last second; {:?}", s.shown, s.generated.made(), s.whys);
     // The first of all and the first after the menu have nothing before them.
@@ -643,7 +706,8 @@ fn a_library_makes_pictures_between_those_of_a_window() {
 }
 
 /// A card that has all it can do, with the processor two frames ahead of it as the engine is: the pictures between two frames come in even steps all the
-/// same. `HUSTLER_DLSSG_EACH`: so many to a frame; `HUSTLER_DLSSG_LOAD`: milliseconds of the card's to a frame.
+/// same. `HUSTLER_DLSSG_EACH`: so many to a frame; `HUSTLER_DLSSG_LOAD`: milliseconds of the card's to a frame; `HUSTLER_DLSSG_LONG`: half of them are
+/// programs that take so many milliseconds in one piece, as large effects do.
 #[test]
 #[ignore = "keeps the card busy for some seconds, on one with DLSS frame generation: by name, alone"]
 fn generated_pictures_come_evenly_on_a_busy_card() {
@@ -674,7 +738,10 @@ fn generated_pictures_come_evenly_on_a_busy_card() {
         gpu.run(|l| works(l, 100));
         takes = began.elapsed().as_secs_f64() * 10.0;
     }
-    let times = (load / takes).round().max(1.0) as u32;
+    let long = f64::from(number("HUSTLER_DLSSG_LONG", 5));
+    let slow = (long > 0.0).then(|| Slow::new(&gpu, long)).flatten();
+    let pieces = if slow.is_some() { (load / 2.0 / long).round().max(1.0) as u32 } else { 0 };
+    let times = ((load - f64::from(pieces) * long) / takes).round().max(1.0) as u32;
     // SAFETY: plain creations.
     let (fence, lists): (ID3D12Fence, Vec<(ID3D12CommandAllocator, ID3D12GraphicsCommandList7)>) = unsafe {
         let list = |_| {
@@ -697,6 +764,7 @@ fn generated_pictures_come_evenly_on_a_busy_card() {
             a.Reset().unwrap();
             l.Reset(a, None).unwrap();
             works(l, times);
+            (0..pieces).for_each(|_| slow.iter().for_each(|s| s.record(l)));
             let inputs = generate::copied(l, &depth, &vectors, generate::tests::SAID_LARGE);
             l.Close().unwrap();
             gpu.queue.ExecuteCommandLists(&[Some(l.cast().unwrap())]);
@@ -726,10 +794,61 @@ fn generated_pictures_come_evenly_on_a_busy_card() {
         "{}x, {times} copies of {takes:.3} ms, a frame every {took:.1} ms: {} pictures {mean:.1} ms apart, 10 % after less than {:.1}, half after {:.1}, 10 % after more than {:.1}, {close} of 100 too close; {} made; {:?}",
         each + 1, gaps.len(), at(10), at(50), at(90), s.generated.made(), s.whys
     );
+    println!("{pieces} pieces of {long} ms; the card was late with {}", s.generated.late());
     let said = gpu.complaints();
     assert!(s.whys.is_empty() && said.is_empty(), "{}", said.join(" | "));
-    // (Half of them, when they went to the card behind the engine's lists.)
+    // (Half of them, when they went to the card behind the engine's lists; a fifth at 6x, when they were drawn as late as they were shown.)
     assert!(close <= 10 && gaps.len() as f64 > 0.8 * s.generated.made() as f64, "{close} of 100");
+}
+
+/// One long piece of work for the card.
+struct Slow {
+    signature: ID3D12RootSignature,
+    pipeline: ID3D12PipelineState,
+    into: ID3D12Resource,
+    rounds: u32,
+}
+
+impl Slow {
+    const GROUPS: u32 = 2048;
+
+    /// One that takes `ms`; nothing without a compiler here.
+    fn new(gpu: &Gpu, ms: f64) -> Option<Slow> {
+        let code = super::super::pipelines::tests::compiled(
+            "cs_6_0",
+            "[RootSignature(\"UAV(u0), RootConstants(num32BitConstants=1, b0)\")] [numthreads(64, 1, 1)]
+            void main(uint3 at : SV_DispatchThreadID) { float x = at.x; for (uint n = 0; n < rounds; ++n) x = sin(x) * 1.7 + n; to.Store(at.x * 4, asuint(x)); }"
+                .replacen("[Root", "RWByteAddressBuffer to : register(u0); cbuffer C : register(b0) { uint rounds; }; [Root", 1)
+                .as_str(),
+        )?;
+        let into = committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, u64::from(Self::GROUPS) * 256, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+        // SAFETY: plain creations; the program holds its own signature, and lives for the calls.
+        let mut slow = unsafe {
+            let signature = gpu.device.CreateRootSignature(0, &code).unwrap();
+            let desc = D3D12_COMPUTE_PIPELINE_STATE_DESC { CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() }, ..Default::default() };
+            Slow { signature, pipeline: gpu.device.CreateComputePipelineState(&desc).unwrap(), into, rounds: 1000 }
+        };
+        // (The card needs a moment until it runs at its full clock.)
+        for _ in 0..6 {
+            let began = Instant::now();
+            gpu.run(|l| (0..8).for_each(|_| slow.record(l)));
+            let took = began.elapsed().as_secs_f64() * 1000.0 / 8.0;
+            slow.rounds = (f64::from(slow.rounds) * (ms / took).clamp(0.1, 10.0)).round().max(1.0) as u32;
+        }
+        Some(slow)
+    }
+
+    fn record(&self, l: &ID3D12GraphicsCommandList7) {
+        // SAFETY: an open list; all of it lives longer than the card has it.
+        unsafe {
+            l.SetComputeRootSignature(&self.signature);
+            l.SetPipelineState(&self.pipeline);
+            l.SetComputeRootUnorderedAccessView(0, self.into.GetGPUVirtualAddress());
+            l.SetComputeRoot32BitConstant(1, self.rounds, 0);
+            l.Dispatch(Self::GROUPS, 1, 1);
+            l.ResourceBarrier(&[D3D12_RESOURCE_BARRIER { Type: D3D12_RESOURCE_BARRIER_TYPE_UAV, ..Default::default() }]);
+        }
+    }
 }
 
 /// Streamline itself, on a window nobody sees: it makes pictures at our presents, stops and begins again, takes buffers of another size, and once it is

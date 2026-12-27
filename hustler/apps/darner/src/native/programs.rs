@@ -2,7 +2,9 @@
 //! for the card of this PC (`darner_pack`; `native/docs/MAKING_THE_PACK.md`). It needs no list of the engine's pipelines, so a first start makes the
 //! whole pack. A program that cannot be made is left out: the native program leaves out what is drawn with it and says so in its log.
 
+use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, ensure};
 
@@ -34,6 +36,65 @@ pub(super) fn make(task: &Task) -> Result<()> {
     Ok(())
 }
 
+/// The programs that are in none of the game's files, as the engine has them: behind a tag of eight bytes each one behind its length. The native
+/// program writes such a file of those it was asked for in vain (`render/met.rs`); this one, beside the packs, keeps them all.
+const OTHERS: &str = "render.more.bin";
+const OTHERS_TAG: &[u8; 8] = b"VICPSHD1";
+/// A file longer than this is none we wrote.
+const MOST: u64 = 256 << 20;
+
+fn others(file: &Path) -> Vec<Vec<u8>> {
+    if std::fs::metadata(file).map_or(true, |m| m.len() > MOST) {
+        return Vec::new();
+    }
+    let have = std::fs::read(file).unwrap_or_default();
+    let (mut rest, mut all) = (have.strip_prefix(OTHERS_TAG).unwrap_or_default(), Vec::new());
+    // (The last may be cut short.)
+    while let Some((len, behind)) = rest.split_first_chunk::<4>()
+        && let Some((one, more)) = behind.split_at_checked(u32::from_le_bytes(*len) as usize)
+    {
+        all.push(one.to_vec());
+        rest = more;
+    }
+    all
+}
+
+/// Whether there are any for the native program's `folder`.
+pub(super) fn has_others(folder: &Path) -> bool {
+    folder.join(OTHERS).is_file()
+}
+
+/// Takes over what the native program wrote down since (`wanted`): how many of them are new here.
+pub(super) fn gather(folder: &Path, wanted: &Path) -> Result<usize> {
+    let mut all = others(&folder.join(OTHERS));
+    let mut known: HashSet<u64> = all.iter().map(|one| darner_pack::hash(one)).collect();
+    let before = all.len();
+    all.extend(others(wanted).into_iter().filter(|one| known.insert(darner_pack::hash(one))));
+    let new = all.len() - before;
+    if new > 0 {
+        let mut bytes = OTHERS_TAG.to_vec();
+        for one in &all {
+            bytes.extend((one.len() as u32).to_le_bytes());
+            bytes.extend(one);
+        }
+        super::put(&folder.join(OTHERS), &bytes).context("keeping programs of mods")?;
+    }
+    Ok(new)
+}
+
+/// The step that makes `render.more.pack` of them. (That none could be made is no fault here: then it is an empty one, and nobody tries again.)
+pub(super) fn make_more(task: &Task) -> Result<()> {
+    let card = task.card.parse().map_err(|()| anyhow!("no kind of card to make programs for: `{}`", task.card))?;
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get()).saturating_sub(1).max(1);
+    let containers: Vec<_> = others(&task.made.join(OTHERS)).into_iter().map(|one| (darner_pack::hash(&one), one)).collect();
+    let went = darner_pack::make_others(&containers, card, task.work, task.out, threads, &|_| Ok(()), task.tell).map_err(|why| anyhow!(why))?;
+    for m in &went.missing {
+        println!("native         program {:016x} is left out: {}", m.hash, m.why);
+    }
+    println!("native         {} programs made for {card} of {} the game's own files do not have", went.made.iter().sum::<usize>(), containers.len());
+    Ok(())
+}
+
 /// The step that makes `render.raw.pack`: the raw forms of the few programs that have one ([`darner_pack::has_raw`]).
 pub(super) fn make_raw(task: &Task) -> Result<()> {
     let card = task.card.parse().map_err(|()| anyhow!("no kind of card to make programs for: `{}`", task.card))?;
@@ -47,4 +108,29 @@ pub(super) fn make_raw(task: &Task) -> Result<()> {
     ensure!(made > 0, "none of the {} programs with a raw form could be converted", containers.len());
     println!("native         {made} programs for raw reflections made for {card}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::Scratch;
+    use super::*;
+
+    #[test]
+    fn programs_of_mods_are_kept_once() {
+        let at = Scratch::new("others");
+        let (folder, wanted) = (at.0.join("native"), at.0.join("programs-wanted.bin"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = |all: &[&[u8]], tail: &[u8]| [&OTHERS_TAG[..], &all.iter().flat_map(|one| [&(one.len() as u32).to_le_bytes()[..], one].concat()).collect::<Vec<_>>(), tail].concat();
+        // Nothing was wanted.
+        assert_eq!((gather(&folder, &wanted).unwrap(), has_others(&folder)), (0, false));
+        std::fs::write(&wanted, file(&[b"one", b"two", b"one"], &[9, 0, 0, 0, 1])).unwrap();
+        assert_eq!((gather(&folder, &wanted).unwrap(), has_others(&folder)), (2, true));
+        assert_eq!(gather(&folder, &wanted).unwrap(), 0);
+        // The cache was emptied since: those from before stay.
+        std::fs::write(&wanted, file(&[b"three"], &[])).unwrap();
+        assert_eq!(gather(&folder, &wanted).unwrap(), 1);
+        assert_eq!(others(&folder.join(OTHERS)), [&b"one"[..], b"two", b"three"]);
+        std::fs::write(&wanted, b"something else altogether").unwrap();
+        assert_eq!(gather(&folder, &wanted).unwrap(), 0);
+    }
 }

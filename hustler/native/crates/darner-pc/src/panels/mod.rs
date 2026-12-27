@@ -14,6 +14,8 @@ mod limits;
 mod load;
 mod notice;
 mod overlay;
+/// Has the log say what the card itself does (`overlay/temps.rs`).
+pub(crate) use overlay::temps::for_the_log as card_in_the_log;
 mod page;
 mod paint;
 pub(crate) mod waiting;
@@ -103,7 +105,7 @@ pub fn install() {
         _ => 2,
     };
     FIGURES.store(figures, Relaxed);
-    if figures > 0 || rows::limits() || rows::fps_line() {
+    if figures > 0 || rows::limits() || rows::fps_line() || notice::waits() {
         tell(Event::Changed);
     }
 }
@@ -149,6 +151,11 @@ fn more_figures() {
     tell(Event::Changed);
 }
 
+/// What an option of the trainer's did that a key or a pad's buttons asked for, over the picture.
+pub(crate) fn trainer_ran(what: &str) {
+    notice::brief(what);
+}
+
 /// Does what the player asked with a pad.
 pub(crate) fn asked(what: Asked) {
     match what {
@@ -158,7 +165,7 @@ pub(crate) fn asked(what: Asked) {
         Asked::FirstPerson => settings::change_first_person(),
         Asked::Screenshot => screenshot::take(),
         Asked::Trainer(name) if crate::trainer::action_index(name).is_some() => {
-            crate::trainer::action_index(name).into_iter().for_each(|i| notice::brief(&crate::trainer::rows::run(i)));
+            crate::trainer::action_index(name).into_iter().for_each(|i| trainer_ran(&crate::trainer::rows::run(i)));
         }
         Asked::Menu | Asked::Trainer(_) => tracing::warn!("panels: {what:?} was asked for, which is not here"),
     }
@@ -498,6 +505,7 @@ impl Panels {
             let all = figures == 2;
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
             numbers.shown = render::frames::with_generated();
+            numbers.less = render::streamline::less();
             if all || limits {
                 self.load.get_or_insert_with(Load::default).fill(&mut numbers, now);
             }

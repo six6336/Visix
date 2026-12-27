@@ -171,6 +171,24 @@ impl AutoDone {
     }
 }
 
+impl List {
+    /// The pointer is on line `row`: that one is picked. Whether another was before; `None`: the line does nothing.
+    fn point(&mut self, row: usize) -> Option<bool> {
+        let (at, armed) = match self {
+            // (Without a save its line says so, and only BACK is one to pick.)
+            List::Import { names, at, armed } if row <= names.len().max(1) && !(names.is_empty() && row == 0) => (at, Some(armed)),
+            List::Auto(done) if row < done.len() => (&mut done.at, None),
+            List::Keybinds(page) => return page.point(row),
+            _ => return None,
+        };
+        let other = std::mem::replace(at, row) != row;
+        if other && let Some(armed) = armed {
+            *armed = false;
+        }
+        Some(other)
+    }
+}
+
 static LIST: Mutex<Option<List>> = Mutex::new(None);
 
 fn list() -> std::sync::MutexGuard<'static, Option<List>> {
@@ -180,6 +198,11 @@ fn list() -> std::sync::MutexGuard<'static, Option<List>> {
 /// Whether a list is shown.
 pub(super) fn list_open() -> bool {
     list().is_some()
+}
+
+/// [`List::point`] for the list that is shown.
+pub(super) fn list_point(row: usize) -> Option<bool> {
+    list().as_mut()?.point(row)
 }
 
 /// The list goes (F1 closed: UNDO lasts until then).
@@ -375,6 +398,21 @@ fn stamp() -> String {
     crate::panels::f1::base::save_share::stamp()
 }
 
+/// The text for what went wrong with a file: what Windows refused or had no room for is said as that, as nothing is wrong with the save or the
+/// logs then. `missing` where there was nothing to take, `otherwise` for all else.
+fn why_failed(e: &std::io::Error, missing: &'static str, otherwise: &'static str) -> &'static str {
+    use std::io::ErrorKind::{NotFound, PermissionDenied, ReadOnlyFilesystem, StorageFull};
+    /// `ERROR_SHARING_VIOLATION`, `ERROR_LOCK_VIOLATION`: another program has it.
+    const IN_USE: [i32; 2] = [32, 33];
+    match e.kind() {
+        PermissionDenied | ReadOnlyFilesystem => "look.file_refused",
+        _ if e.raw_os_error().is_some_and(|code| IN_USE.contains(&code)) => "look.file_refused",
+        StorageFull => "look.drive_full",
+        NotFound => missing,
+        _ => otherwise,
+    }
+}
+
 /// EXPORT SAVE: the game's save into a new zip in `Saves`.
 pub(super) fn export_save(s: &mut State) {
     match crate::player::export_save() {
@@ -385,7 +423,7 @@ pub(super) fn export_save(s: &mut State) {
         }
         Err(e) => {
             tracing::info!("settings       menu: save not exported ({e})");
-            say(s, t(if e.kind() == std::io::ErrorKind::NotFound { "look.export_save.no_save" } else { "look.export_save.failed" }));
+            say(s, t(why_failed(&e, "look.export_save.no_save", "look.export_save.failed")));
         }
     }
 }
@@ -397,6 +435,12 @@ pub(super) fn open_import(s: &mut State) {
         return;
     };
     *list() = Some(List::Import { names: crate::panels::f1::base::save_share::exports(&share), at: 0, armed: false });
+}
+
+/// IMPORT SAVE's list with these saves.
+#[cfg(test)]
+pub(super) fn open_import_of(names: &[&str]) {
+    *list() = Some(List::Import { names: names.iter().map(|&name| name.to_owned()).collect(), at: 0, armed: false });
 }
 
 /// KEYBIND PRESETS: the list of the presets in `<Darner folder>\keybinds`.
@@ -412,7 +456,7 @@ fn import_save(s: &mut State, name: &str) {
     };
     if let Err(e) = crate::panels::f1::base::save_share::stage(&data, &share, name) {
         tracing::info!("settings       menu: save import of {name} not staged ({e})");
-        say(s, t(if e.kind() == std::io::ErrorKind::NotFound { "look.import_save.no_save_in_zip" } else { "look.import_save.invalid" }));
+        say(s, t(why_failed(&e, "look.import_save.no_save_in_zip", "look.import_save.invalid")));
         return;
     }
     tracing::info!("settings       menu: save import of {name} staged; put in place at the next start");
@@ -500,7 +544,7 @@ pub(super) fn zip_logs(s: &mut State) {
             }
             Err(e) => {
                 tracing::info!("settings       menu: logs not zipped ({e})");
-                "look.zip_logs.failed"
+                why_failed(e, "look.zip_logs.failed", "look.zip_logs.failed")
             }
         };
         *ZIP_DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
@@ -810,4 +854,148 @@ pub fn fit_resolution_to_monitor(settings: &Path, series_s: bool, monitor: Optio
 fn write_menu_values(settings: &Path, values: &std::collections::BTreeMap<String, String>) -> std::io::Result<()> {
     let text: String = values.iter().map(|(k, x)| format!("{k} = {x}\n")).collect();
     super::save(&super::menu_path(settings), &text)
+}
+
+#[cfg(test)]
+mod why_tests {
+    use super::why_failed;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn a_file_windows_refuses_is_no_damaged_save() {
+        let say = |e: Error| why_failed(&e, "missing", "damaged");
+        // Access denied, in use, locked, write-protected.
+        for code in [5, 32, 33, 19] {
+            assert_eq!(say(Error::from_raw_os_error(code)), "look.file_refused", "{code}");
+        }
+        // The drive is full, by both of Windows' names for it.
+        for code in [112, 39] {
+            assert_eq!(say(Error::from_raw_os_error(code)), "look.drive_full", "{code}");
+        }
+        assert_eq!(say(Error::from_raw_os_error(2)), "missing");
+        assert_eq!(say(Error::new(ErrorKind::InvalidData, "no zip")), "damaged");
+    }
+
+    /// As it is on a player's PC: a file another program holds open alone.
+    #[test]
+    fn a_file_held_by_another_program_is_said_as_that() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let at = std::env::temp_dir().join(format!("darner-held-{}", std::process::id()));
+        let held = std::fs::OpenOptions::new().write(true).create(true).truncate(true).share_mode(0).open(&at).unwrap();
+        let refused = std::fs::read(&at).unwrap_err();
+        drop(held);
+        std::fs::remove_file(&at).unwrap();
+        assert_eq!(why_failed(&refused, "missing", "damaged"), "look.file_refused");
+    }
+}
+
+/// Part of the menu test, which owns the process-wide menu and a temporary settings folder.
+#[cfg(test)]
+pub(super) fn list_clicks() {
+    use super::base::mouse;
+    use super::keybinds::Page;
+    use super::overlay::{self, dmenu};
+    use super::{input_with_state, look, state};
+
+    let poll = || assert!(input_with_state(0, 0, &[]));
+    let paint = || {
+        assert!(look::show(state().as_ref().unwrap()));
+        overlay::painted((1280, 720)).unwrap();
+    };
+    let point = |line| {
+        let y = (0..720)
+            .find(|&y| {
+                matches!(dmenu::hit_at((640, y)), Some(dmenu::Hit::Row { row, .. }) if row == line)
+            })
+            .expect("visible row");
+        ((640, y as i32), (1280, 720))
+    };
+    let click = |line| {
+        paint();
+        mouse::clicked(point(line));
+        poll();
+    };
+    let selection = || match list().as_ref().unwrap() {
+        List::Import { at, armed, .. } | List::Keybinds(Page::One { at, armed, .. }) => {
+            (*at, *armed)
+        }
+        List::Keybinds(Page::All { at, .. }) => (*at, false),
+        List::Auto(done) => (done.at, false),
+    };
+    let import = |names| List::Import {
+        names,
+        at: 0,
+        armed: false,
+    };
+    *list() = Some(import((0..40).map(|i| i.to_string()).collect()));
+    mouse::wheel(-240);
+    poll();
+    paint();
+    let top = dmenu::painted_list().unwrap().1;
+    assert!(top > 0);
+    let first = point(top);
+    menu::suppressed_clicks(|| mouse::clicked(first));
+    assert_eq!(selection(), (0, false));
+
+    mouse::clicked(first);
+    mouse::clicked(point(top + 1));
+    poll();
+    assert_eq!(selection(), (top - 1, true));
+    // A second poll before the confirmation prompt is painted must not import.
+    mouse::clicked(first);
+    poll();
+    assert_eq!(selection(), (top - 1, true));
+    // A click queued during painting must not fire on the new picture either.
+    mouse::clicked(first);
+    paint();
+    poll();
+    assert_eq!(selection(), (top - 1, true));
+    click(top + 1);
+    assert_eq!(selection(), (top, true));
+    input_with_state(menu::RIGHT, 0, &[]);
+    poll();
+    assert_eq!(
+        state().as_ref().unwrap().menu.note.as_deref(),
+        Some(t("look.import_save.again"))
+    );
+
+    *list() = Some(import(vec![]));
+    click(1); // No saves.
+    assert!(list_open());
+    click(2);
+    assert!(!list_open());
+
+    let presets = |names| List::Keybinds(Page::All { names, at: 0 });
+    *list() = Some(presets(vec!["keys".into()]));
+    click(2);
+    assert!(matches!(*list(), Some(List::Keybinds(Page::One { .. }))));
+    assert_eq!(selection(), (0, false));
+    click(1); // Load.
+    assert_eq!(selection(), (0, true));
+    click(3); // Delete needs its own confirmation.
+    assert_eq!(selection(), (2, true));
+    click(4);
+    assert!(matches!(*list(), Some(List::Keybinds(Page::All { .. }))));
+    *list() = Some(presets(vec![]));
+    click(2); // No presets.
+    assert_eq!(selection(), (0, false));
+    click(3);
+    assert!(!list_open());
+
+    for line in [4, 1] {
+        *list() = Some(List::Auto(AutoDone {
+            changes: vec![],
+            summary: String::new(),
+            mark_before: None,
+            at: 3,
+        }));
+        click(3); // Summary.
+        assert_eq!(selection(), (2, false));
+        click(line);
+        assert!(!list_open());
+        assert_eq!(
+            state().as_ref().unwrap().menu.note.as_deref() == Some(t("look.auto.undone")),
+            line == 1
+        );
+    }
 }

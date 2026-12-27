@@ -27,6 +27,7 @@ pub mod impulse;
 mod joined;
 mod keys;
 pub mod layouts;
+mod library;
 mod linearlook;
 mod menumouse;
 pub mod mnk;
@@ -64,7 +65,7 @@ use darner_loader::LoadedImage;
 use feedback::{Feedback, Motors};
 // For a panel that shows and changes the settings in `bindings.ini`, as the rest of [`mnk`]'s public half is.
 pub use controls_ini::{keep as keep_in_controls_ini, kept as kept_in_controls_ini, screenshot_keys, screenshot_keys_changed, take_over};
-pub use vehicle::{AutoCenterMode, auto_center_hook_active};
+pub use vehicle::{AutoCenterMode, auto_center_hook_active, player_in_vehicle};
 
 /// The one build of the game that this is made for (BLAKE3).
 const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
@@ -127,7 +128,7 @@ fn first_look(confirms: bool, held: bool) -> Look {
 pub fn last_pad_used() -> Option<bool> {
     match pad::last_input() {
         Some(pad::LastInput::PlayStationPad) => Some(true),
-        Some(pad::LastInput::Pad) => Some(false),
+        Some(pad::LastInput::Pad | pad::LastInput::NintendoPad) => Some(false),
         _ => None,
     }
 }
@@ -187,6 +188,10 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
     // The engine's functions being ours now, this is the first time.
     let _ = HOST.set(host);
     frame::begin(script::load());
+    let library = image.info().imports.iter().find(|import| import.dll.eq_ignore_ascii_case(LIBRARY)).and_then(|import| import.entries.first());
+    if let Some(entry) = library {
+        library::begin(base + entry.iat_slot_rva as usize);
+    }
     let darners = controls_ini::all();
     vibration::sync(|key| darners.get(key).cloned());
     strength::sync(|key| darners.get(key).cloned());
@@ -197,17 +202,20 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
     pads::start(darners.get("pad_buttons").map(String::as_str));
     impulse::start();
     rumble::start();
+    truekeys::pad::set_forced_prompts(prompts::forced_truekeys_style(std::env::var("DARNER_PROMPTS").ok().as_deref()));
     // SAFETY: the caller's promise; each compares the program's code before it changes any.
     unsafe {
         // (TrueKeys draws the keys and a pad's buttons itself, and has its own camera.)
         truekeys::install(base, &game);
-        if !truekeys::on() {
+        // (So does a mod that brings its own keyboard and mouse.)
+        let ours = !truekeys::on() && !library::controls_are_a_mods();
+        if ours {
             prompts::install(&image);
         }
         playstation::install_hook(base, image.info().size_of_image as usize);
         haptics::install(base, image.info().size_of_image as usize);
         mouselook::install_asked(base);
-        if !truekeys::on() {
+        if ours {
             linearlook::install(base, image.info().size_of_image as usize);
         }
         vehicle::install(base);
@@ -267,6 +275,7 @@ pub fn untouched_for() -> Option<std::time::Duration> {
 /// Where the interface lies in the game's window: left, top, width and height, of 1. (The mouse points at places of it.)
 pub fn interface_at(place: [f32; 4]) {
     menumouse::interface_at(place);
+    truekeys::pad::interface_at(place);
 }
 
 /// The start screen is answered for the player, until the world is there.
@@ -290,27 +299,28 @@ pub fn stirs() -> bool {
     frame::stirs()
 }
 
-/// What stands in the game's address slot for the library's one function. Nothing of the engine's calls it any more. If something does, the log
-/// says so, and the engine stops at once: it has no way to go on without the library.
-pub fn imports() -> Vec<(&'static str, &'static str, usize)> {
-    vec![("gameinput.dll", "#1", no_library as *const () as usize)]
+/// To call once the mods are loaded, before anything else here: one that brings its own keyboard and mouse has them, and ours stay off.
+///
+/// # Safety
+/// `base` is where the program of this build is mapped, and nothing of it runs yet.
+pub unsafe fn mods_are_in(base: usize) {
+    // SAFETY: the caller's promise.
+    unsafe { library::look_for_controls(base) };
 }
 
-extern "system" fn no_library(library: *mut usize) -> i32 {
-    const NOT_THERE: i32 = 0x8000_4001_u32 as i32;
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| tracing::error!("input: the engine asked for the console's controller library, which is not here"));
-    if !library.is_null() {
-        // SAFETY: the caller's place for the library's object.
-        unsafe { library.write(0) };
-    }
-    NOT_THERE
+/// The console's controller library, by the name the program has for it.
+const LIBRARY: &str = "gameinput.dll";
+
+/// What stands in the game's address slot for the library's one function. Nothing of the engine's calls it any more, but mods do.
+pub fn imports() -> Vec<(&'static str, &'static str, usize)> {
+    vec![(LIBRARY, "#1", library::create as *const () as usize)]
 }
 
 /// The end: motors off, the pads' light as it was, triggers released, and nothing turns them on again, whatever the game still asks for. For every
 /// way out of the program, while its threads still run; more than once does no harm. A pad that does not answer is waited for a quarter of a
 /// second.
 pub fn shut_down() {
+    darner_grips::stop();
     haptics::stop();
     rumble::stop();
     impulse::stop();
@@ -343,17 +353,6 @@ pub(crate) fn alone(test: &str, variables: &[(&str, &dyn AsRef<std::ffi::OsStr>)
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_library_is_not_there() {
-        let [(library, function, address)] = imports()[..] else { panic!("one function") };
-        assert_eq!((library, function), ("gameinput.dll", "#1"));
-        assert_ne!(address, 0);
-        let mut object = 5;
-        assert!(no_library(&mut object) < 0);
-        assert_eq!(object, 0);
-        assert!(no_library(std::ptr::null_mut()) < 0);
-    }
 
     #[test]
     fn a_panic_stays_here_and_is_said_once() {

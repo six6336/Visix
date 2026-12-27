@@ -14,6 +14,10 @@ use windows::core::Interface;
 
 const CAN: &str = "card: ";
 const CANNOT: &str = "no card: ";
+/// What it says on the way, for a crash before the answer: the card it asks now, a card that cannot do all of it, and where it crashed.
+const ASKS: &str = "asks: ";
+const REFUSED: &str = "refused: ";
+const FAULT: &str = "fault: ";
 /// In the answer, of a card without memory the processor writes in place: the native program copies what the processor writes to it, which is slower.
 const BY_COPIES: &str = ", without Resizable BAR";
 /// It takes a second at most, but on a busy PC, or while a virus scanner looks at a new `darner.exe`, it took more than 30.
@@ -65,7 +69,38 @@ fn once(cvv: bool) -> Result<Result<String>> {
     };
     let mut said = String::new();
     other.stdout.take().context("what the card said")?.read_to_string(&mut said)?;
-    read(&said).with_context(|| format!("the graphics card could not be asked ({ended})"))
+    read(&said).with_context(|| format!("the graphics card could not be asked ({ended}){}", until(&said)))
+}
+
+/// How far it came without an answer: the card that was being asked, the file it crashed in, and what the cards before that lack.
+fn until(said: &str) -> String {
+    let all = |what: &str| said.lines().filter_map(|line| line.strip_prefix(what)).map(str::trim).collect::<Vec<_>>();
+    let (asked, refused, fault) = (all(ASKS), all(REFUSED), all(FAULT));
+    let mut far = String::new();
+    if asked.len() > refused.len() {
+        far += &format!(": {}", asked[asked.len() - 1]);
+    }
+    if let Some(fault) = fault.first() {
+        far += &format!(", in {fault}");
+    }
+    if !refused.is_empty() {
+        far += &format!(" ({})", refused.join("; "));
+    }
+    far
+}
+
+/// Has the place of a crash in this process said ([`FAULT`]): most often it is the driver's, or another program's file beside `darner.exe`.
+pub(super) fn say_where_it_crashes() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{EXCEPTION_POINTERS, SetUnhandledExceptionFilter};
+    unsafe extern "system" fn crashed(all: *const EXCEPTION_POINTERS) -> i32 {
+        // SAFETY: Windows' own description of the crash.
+        let at = unsafe { (*(*all).ExceptionRecord).ExceptionAddress } as usize;
+        println!("{FAULT}{}", darner_loader::locate(at));
+        // (Windows writes it down as it does any other.)
+        0
+    }
+    // SAFETY: a function that is always there.
+    unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
 }
 
 /// What a player can do for a card that [`ask`] says has no Resizable BAR (`None`: it has). `asked`: NVIDIA's driver was asked for it already and has none,
@@ -102,19 +137,26 @@ fn read(said: &str) -> Option<Result<String>> {
     })
 }
 
-/// Takes Windows' own `winmm.dll` before anybody asks for one by its name. A driver does while it is asked here, and lets go of it again: another
-/// program's beside `darner.exe` (an unlocker of frame generation) would be taken for it, and go while a thread of its own still runs in it. This
-/// process has no use for that one; the game's gets it as before.
-fn windows_own_winmm() {
+/// Libraries of Windows' that mods, unlockers of frame generation and upscalers bring under the same name, to be loaded in their place.
+const OFTEN_REPLACED: [&str; 12] = [
+    "winmm.dll", "version.dll", "dxgi.dll", "d3d12.dll", "d3d11.dll", "dbghelp.dll", "winhttp.dll", "wininet.dll", "dinput8.dll", "dsound.dll", "xinput1_4.dll",
+    "nvapi64.dll",
+];
+
+/// Takes Windows' own of [`OFTEN_REPLACED`] before anybody asks for one by its name. A driver does while it is asked here, and may let go of it again:
+/// another program's beside `darner.exe` would be taken for it, and go while a thread of its own still runs in it, or change what the card says. This
+/// process has no use for those; the game's gets them as before. (Behind `agility::choose`: `d3d12.dll` reads the version it says when it is loaded.)
+pub(super) fn windows_own_libraries() {
     use windows_sys::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-    let name: Vec<u16> = "winmm.dll".encode_utf16().chain([0]).collect();
-    // SAFETY: a name that ends in nought; one of Windows' own libraries, which stays until the process ends.
-    unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    for name in OFTEN_REPLACED {
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: a name that ends in nought; Windows' own libraries, which stay until the process ends. (One that is not there: nothing happens.)
+        unsafe { LoadLibraryExW(name.as_ptr(), std::ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+    }
 }
 
 /// The answer, as the line [`ask`] reads.
 pub(super) fn look() -> String {
-    windows_own_winmm();
     match find() {
         Ok(card) => format!("{CAN}{card}"),
         Err(why) => format!("{CANNOT}{why}"),
@@ -192,10 +234,12 @@ fn find() -> Result<String, String> {
                 continue;
             }
             let name = String::from_utf16_lossy(&said.Description).trim_end_matches('\0').trim().to_owned();
+            println!("{ASKS}{name}");
             let mut device: Option<ID3D12Device> = None;
             let made = D3D12CreateDevice(&card, D3D_FEATURE_LEVEL_12_0, &mut device);
             let Some(device) = made.ok().and(device) else {
                 refused.push(format!("{name} makes no Direct3D 12 device"));
+                println!("{REFUSED}{name} makes no Direct3D 12 device");
                 continue;
             };
             let can = Can::of(&device);
@@ -207,6 +251,7 @@ fn find() -> Result<String, String> {
                 return Ok(format!("{name}, driver {}{how}{KIND}{}", version.join("."), kind_of(said.VendorId, said.DeviceId, &device, can.traces())));
             }
             refused.push(format!("{name} lacks {}", lacks.join(", ")));
+            println!("{REFUSED}{name} lacks {}", lacks.join(", "));
         }
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })
@@ -250,5 +295,47 @@ mod tests {
         assert_eq!((kind("Card 1, driver 32.0, programs for amd-64-rdna2"), kind("Card 1")), ("amd-64-rdna2", ""));
         // (Whatever this PC has: an answer, not a crash.)
         assert!(read(&look()).is_some());
+    }
+
+    #[test]
+    fn a_library_asked_for_by_name_is_windows_own() {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
+        windows_own_libraries();
+        let there = OFTEN_REPLACED.iter().filter(|name| {
+            let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+            let mut path = [0u16; 512];
+            // SAFETY: a name that ends in nought; the library stays, and the buffer has as many units as is said.
+            let len = unsafe {
+                let module = GetModuleHandleW(wide.as_ptr());
+                if module.is_null() { 0 } else { GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) }
+            };
+            let path = String::from_utf16_lossy(&path[..len as usize]).to_ascii_lowercase();
+            assert!(len == 0 || path.ends_with(&format!(r"\system32\{name}")), "{path}");
+            len > 0
+        });
+        // (NVIDIA's is not on every PC.)
+        assert!(there.count() + 1 >= OFTEN_REPLACED.len());
+    }
+
+    #[test]
+    fn a_crash_says_which_card_was_asked_and_in_which_file() {
+        assert_eq!(until("asks: Card 1\r\nrefused: Card 1 lacks mesh shaders\r\nasks: Card 2\r\nfault: driver.dll+0x12\r\n"), ": Card 2, in driver.dll+0x12 (Card 1 lacks mesh shaders)");
+        assert_eq!(until("asks: Card 1\nfault: driver.dll+0x12\n"), ": Card 1, in driver.dll+0x12");
+        assert_eq!([until("fault: beside.dll+0x12\n"), until("")], [", in beside.dll+0x12", ""]);
+        // The same in a process that does crash.
+        let said = Command::new(std::env::current_exe().unwrap()).args(["--exact", "native::card::tests::stands_in_for_a_driver_that_crashes", "--nocapture"]).env("DARNER_TEST_CRASHES", "1").output().unwrap();
+        let text = String::from_utf8_lossy(&said.stdout);
+        let fault = text.lines().find_map(|line| line.split_once(FAULT)).unwrap_or_else(|| panic!("{text}")).1;
+        assert!(!said.status.success() && fault.starts_with("darner") && fault.contains(".exe+0x"), "{fault}");
+    }
+
+    #[test]
+    fn stands_in_for_a_driver_that_crashes() {
+        if std::env::var_os("DARNER_TEST_CRASHES").is_none() {
+            return;
+        }
+        say_where_it_crashes();
+        // SAFETY: none, on purpose.
+        unsafe { std::ptr::without_provenance::<u32>(16).read_volatile() };
     }
 }

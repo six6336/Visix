@@ -4,7 +4,7 @@
 //! `darner run` before the title starts).
 //!
 //! What each row does in this build:
-//! - Console add-ons owned (`DARNER_DLC_OWNED`): the store answers that the
+//! - Find DLC (`DARNER_DLC_OWNED`): the store answers that the
 //!   player owns the title's add-ons, for players who own them on their console
 //!   (`darner_hle` `xstore.rs`; default off).
 //! - Early depth test (`DARNER_EARLY_DEPTH`): the base's early depth test of

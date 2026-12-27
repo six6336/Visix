@@ -13,6 +13,8 @@ bench-remote = []
 [dependencies]
 darner-core.workspace = true
 darner-game.workspace = true
+# The actuators of a Steam Controller of 2026.
+darner-grips.workspace = true
 darner-loader.workspace = true
 # The encoder for the DualSense's speaker over Bluetooth.
 opus-pure.workspace = true

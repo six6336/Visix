@@ -17,7 +17,11 @@ fn shown(each: u32, made: &[Duration]) -> Vec<(u64, One, f64)> {
             planned += 1;
         }
         let done = made.iter().filter(|&&at| start + at <= now).count() as u64;
-        while let Next::Show(of, one) = pace.next(done, now) {
+        loop {
+            let ahead = pace.ahead();
+            let Next::Show(of, one) = pace.next(done, now) else { break };
+            // (Later ones of the same frame, if some were late.)
+            assert!(ahead.is_some_and(|(frame, first)| frame == of && (first == one || first != One::Real)), "{ahead:?}: {of} {one:?}");
             all.push((of, one, (now - start).as_secs_f64() * 1000.0));
         }
     }
@@ -62,7 +66,9 @@ fn late_pictures_are_left_out_but_never_the_engine_s_own() {
     let now = start + ms(264);
     pace.plan(11, 3, 11);
     assert_eq!(pace.next(10, now), Next::Card);
+    assert_eq!(pace.ahead(), Some((11, One::Generated(0))));
     assert_eq!(pace.next(11, now), Next::Show(11, One::Generated(0)));
+    assert_eq!(pace.ahead(), Some((11, One::Generated(1))));
     assert_eq!(pace.next(11, now + ms(5)), Next::At(now + ms(6)));
     assert_eq!(pace.next(11, now + ms(13)), Next::Show(11, One::Generated(2)));
     // The next one is there and waits: no more of this one's.
@@ -83,24 +89,24 @@ fn too_many_frames_that_wait_leave_the_oldest_out_and_the_last_is_shown_when_it_
 #[test]
 fn what_is_asked_for_is_what_the_card_offers_at_the_most() {
     let none = |why: &str| Err::<u32, _>(why.to_owned());
-    assert_eq!(allowed(3, Generator::Dlss, 1, &[Ok(1), Ok(1)]), Ok(1));
-    assert_eq!(allowed(2, Generator::Dlss, 0, &[Ok(3), none("no library")]), Ok(2));
-    assert_eq!(allowed(3, Generator::Fsr, 2, &[Ok(3), Ok(1)]), Ok(1));
-    let neither = [none("an old card"), none("no library")];
+    assert_eq!(allowed(3, Generator::Dlss, 1, &[Ok(1), Ok(1), Ok(1)]), Ok(1));
+    assert_eq!(allowed(2, Generator::Dlss, 0, &[Ok(3), none("no library"), Ok(1)]), Ok(2));
+    assert_eq!(allowed(3, Generator::Fsr, 2, &[Ok(3), Ok(1), Ok(3)]), Ok(1));
+    assert_eq!(allowed(3, Generator::Xess, 5, &[Ok(3), Ok(1), Ok(1)]), Ok(1));
+    let neither = [none("an old card"), none("no library"), none("no files")];
+    assert_eq!(allowed(1, Generator::Xess, 5, &neither), none("XeSS: no files"));
     assert_eq!(allowed(0, Generator::Dlss, 1, &neither), Ok(0));
     assert_eq!(allowed(1, Generator::Dlss, 1, &neither), none("DLSS: an old card"));
     assert_eq!(allowed(1, Generator::Fsr, 2, &neither), none("FSR: no library"));
     assert_eq!(allowed(1, Generator::Dlss, 0, &neither), none("DLSS: an old card; FSR: no library"));
-    assert!(allowed(1, Generator::Later("XeSS"), 3, &[Ok(3), Ok(1)]).is_err());
 }
 
 #[test]
 fn whoever_can_does_it_unless_one_is_named() {
     let who = |number| [[true, true], [true, false], [false, true], [false, false]].map(|can| chosen(number, can));
-    use Generator::{Dlss, Fsr};
+    use Generator::{Dlss, Fsr, Xess};
     assert_eq!(who(0), [Dlss, Dlss, Fsr, Dlss]);
-    assert_eq!((who(1), who(2)), ([Dlss; 4], [Fsr; 4]));
-    assert_eq!(who(3), [Generator::Later("XeSS"); 4]);
+    assert_eq!((who(1), who(2), who(5)), ([Dlss; 4], [Fsr; 4], [Xess; 4]));
 }
 
 #[test]
@@ -117,6 +123,20 @@ fn the_menu_says_what_is_made_or_why_not() {
     assert_eq!(said(1, Generator::Dlss, Ok(0), false), "Frame generation rests while a cutscene plays");
     assert!(said(1, Generator::Fsr, Ok(1), true).starts_with("No frame generation: FSR refuses"));
     assert_eq!(said(1, Generator::Fsr, Err("FSR: no library".into()), true), "No frame generation: FSR: no library");
+    // Who would have it by Streamline hears why that is not there, too.
+    let none = said(1, Generator::Dlss, Err("DLSS: this card has none".into()), false);
+    assert_eq!(with_aside(none.clone(), None), "No frame generation: DLSS: this card has none");
+    assert_eq!(
+        with_aside(none, Some("its last start ended early".into())),
+        "No frame generation: DLSS: this card has none. Streamline is not used in this start: its last start ended early"
+    );
+    // The row's tag is there with each "No frame generation", and with nothing else.
+    for (asked, wanted, refused) in
+        [(0, Ok(0), false), (0, Err("no library".into()), false), (1, Ok(1), false), (1, Ok(0), true), (1, Ok(1), true), (1, Err("no library".into()), false)]
+    {
+        let stands: (u32, Generator, Result<u32, String>) = (asked, Generator::Fsr, wanted);
+        assert_eq!(missing(&stands, refused), told(&stands, refused, false).starts_with("No frame generation"), "{stands:?} {refused}");
+    }
 }
 
 const SAID: Said =
@@ -154,6 +174,10 @@ pub(in super::super) const SAID_SMALL: Said = Said { render: [640, 360], vectors
 
 /// For whoever tries the window with it.
 pub(in super::super) const SAID_LARGE: Said = Said { render: [1280, 720], vectors_size: [1280, 720], ..SAID };
+
+pub(in super::super) fn view_with(at: [f32; 3], near: f32, far: f32, degrees: f32, aspect: f32) -> View {
+    View::of(&Camera { near, far, degrees, aspect, ..camera_at(at, 0.0) }, [far, near], degrees.to_radians(), true).unwrap()
+}
 
 pub(in super::super) fn view_at(x: f32) -> View {
     View::of(&camera_at([x, 0.0, 0.0], 0.0), [900.0, 0.2], 60f32.to_radians(), true).unwrap()

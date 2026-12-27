@@ -9,7 +9,8 @@
 //!   was taken for one, and whole squares of 8 by 8 pixels lost their stains. Ours; its source is beside it in `shaders/programs`;
 //!
 //! and these, from `shaders/replace` (all from VODKA 0.9.0 and 0.9.1, GPL-3.0-or-later; `NOTICE.md` names who found what):
-//! * the shadows of local lights, five programs: a tile's entry in the atlas and its flags reached half of the tile's pixels by luck;
+//! * the shadows of local lights, five programs: a tile's entry in the atlas and its flags reached half of the tile's pixels by luck; and
+//!   (ours, not VODKA's) they count the rays a light asks for through the typed view the title made of that list, where they did so raw;
 //! * their two filters: the sum of nine values, where their mean was meant, does not fit the atlas's byte;
 //! * the masks of materials: the surface's specular colour by the game's own curve. The same program picks its noise by the whole number of the
 //!   frame, so half-rough floors no longer keep a standing grain (Bionov, larp-more-better 552, by way of Hustler by CoinTosser).
@@ -108,6 +109,10 @@ fn on(radv: bool, hash: u64, stage: Stage, code: &[u8]) -> Option<&'static [u8]>
     forms.iter().copied().find(|new| declared(new).as_ref() == Some(&there) && (traces(code) || !traces(new)))
 }
 
+#[cfg(test)]
+mod leaves;
+#[cfg(test)]
+mod nearby;
 #[cfg(test)]
 mod rounds;
 #[cfg(test)]

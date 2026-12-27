@@ -52,6 +52,38 @@ fn the_log_hears_of_a_state_once_and_of_a_wait_only_if_it_lasts() {
 }
 
 #[test]
+fn summary_counts_skips_across_intervals() {
+    use Frame::*;
+    let mut summary = None;
+    let start = Instant::now();
+    let mut at = |ms, frame, hdr, color| {
+        let now = start + Duration::from_millis(ms);
+        summarize(&mut summary, now, frame, hdr, color)
+    };
+    assert_eq!(at(0, Worked { reset: true }, true, DEFAULTS.color), None);
+    assert_eq!(at(100, NoInputs, true, 1.0), None);
+    assert_eq!(at(200, Worked { reset: false }, true, 1.0), None);
+    assert_eq!(at(4900, NoInputs, true, 1.0), None);
+    assert_eq!(
+        at(5000, NoInputs, true, 1.0).unwrap(),
+        "HDR10 color_tone=1 processed=2 skipped=3 no_depth_motion=3 failed_or_refused=0 \
+         resets=1 transitions=3 short_pauses=1"
+    );
+    assert_eq!(at(5100, Worked { reset: false }, false, 0.5), None);
+    assert_eq!(at(6000, Failed, false, 0.5), None);
+    assert_eq!(at(8000, Worked { reset: true }, false, 0.5), None);
+    assert_eq!(
+        at(10000, Worked { reset: false }, false, 0.5).unwrap(),
+        "SDR color_tone=0.5 processed=3 skipped=1 no_depth_motion=0 failed_or_refused=1 \
+         resets=1 transitions=3 short_pauses=1"
+    );
+    // (Nothing happened since: no line, however long it lasts.)
+    for ms in (10_100..30_000).step_by(100) {
+        assert_eq!(at(ms, Worked { reset: false }, false, 0.5), None);
+    }
+}
+
+#[test]
 fn the_reason_names_what_the_player_can_do() {
     let compat = || Some(PathBuf::from("beside.dll"));
     assert!(reason("0x1", true, None, Some([590, 5]), true).contains("590.05"));

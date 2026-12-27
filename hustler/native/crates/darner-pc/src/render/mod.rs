@@ -20,6 +20,7 @@
 //!   [`listing`]: what was drawn, [`figures`]: what the player's panel shows of it, [`crash`]: what the card was at when it stopped, [`driver`]: what the driver does about pipelines,
 //!   [`broken`]: those its compiler crashes on.
 mod ahead;
+mod alike;
 pub mod bindings;
 mod broken;
 pub(crate) mod buffers;
@@ -40,6 +41,7 @@ pub(crate) mod dlss;
 pub(crate) mod neural;
 mod neural_direct;
 mod dlssg;
+mod many;
 pub(crate) mod mfg;
 mod nvidia_files;
 mod device;
@@ -112,7 +114,9 @@ mod sampler_places;
 pub(crate) mod samplers;
 mod sizes;
 pub(crate) mod slow;
+pub(crate) mod smooth;
 pub(crate) mod space;
+mod stale;
 mod start;
 mod stock;
 mod strangers;
@@ -129,6 +133,7 @@ mod tick;
 mod turns;
 pub(crate) mod views;
 pub(crate) mod warp;
+pub(crate) mod xess;
 mod work;
 #[cfg(test)]
 pub(crate) mod testgpu;

@@ -244,7 +244,7 @@ pub(super) fn rebinding(s: &State) -> Option<usize> {
 
 /// Whether the menu is shown (the map's mouse stays out of the way while it is).
 pub fn is_open() -> bool {
-    super::menu_open() || crate::panels::f1::base::modules::offline_store::details_capturing()
+    super::menu_open()
 }
 
 
@@ -272,6 +272,28 @@ fn release_step_bounded(started: Instant, until: Instant, now: Instant, anything
         return None;
     }
     release_step(until.min(cap), now, anything).map(|next| next.min(cap))
+}
+
+#[cfg(test)]
+pub(super) fn suppressed_clicks(click: impl Fn()) {
+    let now = Instant::now();
+    state().as_mut().unwrap().menu.dialog_release = Some((now, now));
+    click();
+    input_with_state(0, 0, &[0x01]); // Left button held past the dialog.
+    assert!(state().as_ref().unwrap().menu.dialog_release.is_some());
+    // Let the quiet period expire without a real-time sleep.
+    state().as_mut().unwrap().menu.dialog_release = Some((now, now));
+    input_with_state(0, 0, &[]);
+    assert!(mouse::take_menu_clicks().is_empty());
+
+    start_rebind(state().as_mut().unwrap(), 0, false);
+    click();
+    input_with_state(CONFIRM, 0, &[0x01]);
+    input_with_state(0, 0, &[]);
+    assert!(mouse::take_menu_clicks().is_empty());
+    state().as_mut().unwrap().menu.rebind = None;
+    mouse::set_capturing_rebind(false);
+    input_with_state(0, 0, &[]);
 }
 
 /// Advances the post-close swallow state when the menu is closed.
@@ -397,17 +419,7 @@ fn view_tap(armed: &mut bool, before: u32, now: u32, open: bool) -> bool {
 /// stick/trigger drift), and `raw_vks` (currently held keyboard virtual keys).
 /// Returns true if the title is to get no input from this poll.
 pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
-    // Keep the settings menu's edge state current while Store details own the poll,
-    // including the closing press, without routing input into the title.
-    let details_blocked = crate::panels::f1::base::modules::offline_store::details_input(held, pad_buttons, raw_vks);
     let mut guard = state();
-    if details_blocked {
-        if let Some(s) = guard.as_mut() {
-            s.menu.held = held;
-        }
-        mouse::clear_menu_clicks();
-        return true;
-    }
     let Some(s) = guard.as_mut() else {
         return false;
     };
@@ -673,8 +685,9 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
     let mask = if typing { !(PREV_PAGE | NEXT_PAGE | RESET | RESET_ALL | BACK) } else { !0 };
     let pressed = held & mask & !s.menu.held;
     s.menu.held = held;
-    // The live card beside the values (fps, the card's memory) is read again every second.
+    // The live card beside the values (fps, the card's memory) is read again every second, and what other keys and the game's prompt changed.
     if s.menu.open && s.menu.look.live_at.is_none_or(|at| now.duration_since(at) >= Duration::from_secs(1)) {
+        super::renew(s);
         super::look::studio::tick(s);
         s.menu.look.live_at = Some(now);
         show(s);
@@ -693,6 +706,7 @@ pub fn input_with_state(held: u32, pad_buttons: u32, raw_vks: &[u8]) -> bool {
             close(s);
         } else {
             if s.menu.values.is_none(){ s.menu.values=Some(super::menu_values(&s.path)); }
+            super::renew(s);
             super::look::studio::opened(s);
             s.menu.open = true;
             super::set_menu_open(true);
@@ -761,6 +775,7 @@ pub(super) fn open_now(s: &mut State) {
     if s.menu.values.is_none() {
         s.menu.values = Some(super::menu_values(&s.path));
     }
+    super::renew(s);
     super::look::studio::opened(s);
     s.menu.open = true;
     super::set_menu_open(true);

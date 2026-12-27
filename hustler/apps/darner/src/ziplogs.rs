@@ -650,17 +650,34 @@ fn add_logs(entries: &mut Vec<(String, Vec<u8>)>, home: Option<&Path>, root: &Pa
     }
 }
 
-/// What each title's folder in `data_dir` has of use: the crashes, and what the player set in F1 and in its trainer (a switch that is on
+/// What each title's folder in `data_dir` has of use: the crashes, and what the player set in F1 (`menu_style.ini` has
+/// the rows that are no settings of the game's, a limit for the card's memory among them) and in its trainer (a switch that is on
 /// there can be what a crash comes from).
 fn add_title_files(entries: &mut Vec<(String, Vec<u8>)>, prefix: &str, data_dir: &Path) {
     let Ok(rd) = fs::read_dir(data_dir) else { return };
     for sub in rd.flatten().map(|ent| ent.path()).filter(|sub| sub.is_dir()) {
         let title_id = sub.file_name().unwrap_or_default().to_string_lossy();
-        for fname in ["crashes.log", "settings.ini", "trainer.ini"] {
+        for fname in ["crashes.log", "settings.ini", "menu_style.ini", "trainer.ini"] {
             let p = sub.join(fname);
             if p.is_file() {
                 add_text_file(entries, format!("{prefix}/{title_id}/{fname}"), &p);
             }
+        }
+    }
+}
+
+/// Native's keys in the Darner folder (`home`), and what TrueKeys wrote of its last runs there, which it does only for who asks (`log = on`).
+fn add_keys(entries: &mut Vec<(String, Vec<u8>)>, home: &Path) {
+    const RUNS: usize = 2;
+    let run = |name: &str| name.strip_prefix("truekeys-run")?.strip_suffix(".log")?.parse::<u32>().ok();
+    let mut runs: Vec<(u32, String)> = fs::read_dir(home)
+        .map(|all| all.flatten().filter_map(|f| f.file_name().into_string().ok()).filter_map(|name| Some((run(&name)?, name))).collect())
+        .unwrap_or_default();
+    runs.sort_unstable_by(|a, b| b.cmp(a));
+    for name in ["truekeys.ini", "truekeys-status.txt"].map(str::to_owned).into_iter().chain(runs.into_iter().take(RUNS).map(|(_, name)| name)) {
+        let path = home.join(&name);
+        if path.is_file() {
+            add_text_file(entries, name, &path);
         }
     }
 }
@@ -688,12 +705,11 @@ pub fn run() -> Result<()> {
     if let Some(controls) = controls_file(explicit.as_deref(), root, bin_dir, std::env::current_dir().ok().as_deref()) {
         add_file("controls.ini".to_owned(), &controls);
     }
-    // (Native's keys, in the Darner folder.)
-    if let Some(keys) = home.as_deref().map(|home| home.join("truekeys.ini")).filter(|p| p.is_file()) {
-        add_file("truekeys.ini".to_owned(), &keys);
+    if let Some(home) = home.as_deref() {
+        add_keys(&mut entries, home);
     }
 
-    // 3. data\*\crashes.log, settings.ini & trainer.ini
+    // 3. data\*\crashes.log, settings.ini, menu_style.ini & trainer.ini
     let configured = darner_core::Config::load().ok().map(|c| c.data_dir);
     let env_set = std::env::var_os("DARNER_DATA_DIR").is_some_and(|v| !v.is_empty());
     for (prefix, data_dir) in data_dirs(configured, env_set, root) {
@@ -1131,7 +1147,7 @@ mod place_tests {
 
 #[cfg(test)]
 mod contents_tests {
-    use super::{PIPELINE_NOTES, add_logs, add_pipeline_notes, add_title_files, pipeline_dirs};
+    use super::{PIPELINE_NOTES, add_keys, add_logs, add_pipeline_notes, add_title_files, pipeline_dirs};
 
     #[test]
     fn aliased_log_dirs_only_add_each_log_once() {
@@ -1183,7 +1199,7 @@ mod contents_tests {
         let data = scratch("title");
         let title = data.join("7952987A");
         std::fs::create_dir_all(title.join("saves")).unwrap();
-        for name in ["crashes.log", "settings.ini", "trainer.ini", "profile.dat", "saves/SGTA50000"] {
+        for name in ["crashes.log", "settings.ini", "menu_style.ini", "trainer.ini", "profile.dat", "saves/SGTA50000"] {
             std::fs::write(title.join(name), "[switches]\nskip_cutscenes = on\n").unwrap();
         }
         let mut entries = Vec::new();
@@ -1191,8 +1207,22 @@ mod contents_tests {
         add_title_files(&mut entries, "data-beside-darner", &data.join("none"));
         std::fs::remove_dir_all(&data).unwrap();
         let names: Vec<_> = entries.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, ["data/7952987A/crashes.log", "data/7952987A/settings.ini", "data/7952987A/trainer.ini"]);
-        assert_eq!(entries[2].1, b"[switches]\nskip_cutscenes = on\n");
+        assert_eq!(names, ["data/7952987A/crashes.log", "data/7952987A/settings.ini", "data/7952987A/menu_style.ini", "data/7952987A/trainer.ini"]);
+        assert_eq!(entries[3].1, b"[switches]\nskip_cutscenes = on\n");
+    }
+
+    #[test]
+    fn the_keys_and_the_last_runs_of_truekeys_are_taken() {
+        let home = scratch("keys");
+        for name in ["truekeys.ini", "truekeys-status.txt", "truekeys-run9.log", "truekeys-run10.log", "truekeys-run11.log", "truekeys-runs.log", "bindings.ini"] {
+            std::fs::write(home.join(name), "x\n").unwrap();
+        }
+        let mut entries = Vec::new();
+        add_keys(&mut entries, &home);
+        std::fs::remove_dir_all(&home).unwrap();
+        add_keys(&mut entries, &home);
+        let names: Vec<_> = entries.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, ["truekeys.ini", "truekeys-status.txt", "truekeys-run11.log", "truekeys-run10.log"]);
     }
 
     /// The folder in use comes first, and one named twice is looked in once.

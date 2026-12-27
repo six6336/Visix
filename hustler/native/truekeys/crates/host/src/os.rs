@@ -282,13 +282,30 @@ pub fn cursor_showing() -> bool {
     unsafe { core::mem::transmute::<usize, extern "system" fn(*mut u32) -> i32>(info)(ci.as_mut_ptr()) != 0 && ci[1] & 1 != 0 }
 }
 
-/// The mouse cursor in `hwnd`'s client area as a share of its size (0..1 each way, clamped), and
+/// (Darner.) Where the game's interface lies in its window: left, top, width and height, of 1 (their bits; all of it until
+/// the host says so). In a window wider than 16:9 the menus and the map have only the middle of it.
+static INTERFACE: [core::sync::atomic::AtomicU32; 4] = [const { core::sync::atomic::AtomicU32::new(0) }; 4];
+
+/// The host tells where the game's interface lies in its window.
+pub fn interface_at(place: [f32; 4]) {
+    INTERFACE.iter().zip(place).for_each(|(to, v)| to.store(v.to_bits(), core::sync::atomic::Ordering::Relaxed));
+}
+
+/// A place in the window as one in the interface that lies at `place`, both 0..1 each way; beside the interface its edge.
+fn in_interface(at: (f32, f32), place: [f32; 4]) -> (f32, f32) {
+    let [left, top, width, height] = if place[2] > 0.0 && place[3] > 0.0 { place } else { [0.0, 0.0, 1.0, 1.0] };
+    (((at.0 - left) / width).clamp(0.0, 1.0), ((at.1 - top) / height).clamp(0.0, 1.0))
+}
+
+/// The mouse cursor in `hwnd`'s client area as a share of the game's interface there (0..1 each way, clamped), and
 /// whether the cursor is showing; None when user32 can't tell.
 pub fn cursor_in_client(hwnd: Hwnd) -> Option<(f32, f32, bool)> {
     let (p, r) = (cursor_pos()?, client_on_screen(hwnd)?);
     let showing = cursor_showing();
-    let share = |i: usize| ((p[i] - r[i]) as f32 / (r[i + 2] - r[i]) as f32).clamp(0.0, 1.0);
-    Some((share(0), share(1), showing))
+    let share = |i: usize| (p[i] - r[i]) as f32 / (r[i + 2] - r[i]) as f32;
+    let place = [0, 1, 2, 3].map(|i| f32::from_bits(INTERFACE[i].load(core::sync::atomic::Ordering::Relaxed)));
+    let (x, y) = in_interface((share(0), share(1)), place);
+    Some((x, y, showing))
 }
 
 pub const WM_SETCURSOR: u32 = 0x0020;
@@ -659,6 +676,21 @@ pub fn api() -> Option<&'static Api> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_cursor_is_where_the_interface_has_it() {
+        let near = |a: (f32, f32), b: (f32, f32)| assert!((a.0 - b.0).abs() < 1e-4 && (a.1 - b.1).abs() < 1e-4, "{a:?} {b:?}");
+        // A picture of 3440x1440 with the interface in the middle 2560.
+        let middle = [440.0 / 3440.0, 0.0, 2560.0 / 3440.0, 1.0];
+        for (pixel, wanted) in [((1720.0, 720.0), (0.5, 0.5)), ((440.0, 0.0), (0.0, 0.0)), ((3000.0, 1440.0), (1.0, 1.0)), ((1080.0, 360.0), (0.25, 0.25))] {
+            near(super::in_interface((pixel.0 / 3440.0, pixel.1 / 1440.0), middle), wanted);
+        }
+        // On the black beside it: its edge.
+        near(super::in_interface((0.02, 0.3), middle), (0.0, 0.3));
+        near(super::in_interface((0.99, 0.3), middle), (1.0, 0.3));
+        // Nobody said where it lies: all of the window.
+        near(super::in_interface((0.2, 0.7), [0.0; 4]), (0.2, 0.7));
+    }
+
     #[test]
     fn a_sony_gamepad_is_told_from_other_devices() {
         // Size, HID, vendor, product, version, usage page 1 | usage 5 (gamepad).

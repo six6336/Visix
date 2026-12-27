@@ -2,6 +2,8 @@
 //!
 //! The pictures are made of the engine's without the interface, which is copied beside it (the engine draws into its own again before the last of
 //! a frame's pictures is shown) and laid over each. A thread of ours shows them, the engine's own last, at even steps from when the card has made them.
+//! Each is drawn into the window's buffer as soon as the one before is shown, and only handed over when its time comes: the card does not leave a long
+//! piece of work for a picture, and one that is drawn when it is to be seen comes late by what is left of that.
 //! A frame that has nothing to be made of (a menu, a film, a load), or nothing before it, is shown as if there were none of this.
 use std::sync::{Condvar, Weak};
 use std::time::Duration;
@@ -52,7 +54,7 @@ impl Feature {
         let library = match of.by {
             Generator::Dlss => Library::Dlss(dlssg::Feature::new(list, of.of)?),
             Generator::Fsr => Library::Fsr(fsrg::Generation::new(device, of.of, of.marks)?),
-            Generator::Later(name) => return Err(format!("{name}'s is not here")),
+            Generator::Xess => return Err("XeSS makes them at the present".into()),
         };
         Ok(Feature { library, of })
     }
@@ -84,6 +86,8 @@ pub(super) struct Generated {
     /// The camera of the frame before, if pictures can be made between it and the next.
     earlier: Option<View>,
     pace: generate::Pace<Arc<Frame>>,
+    /// What the window's next buffer has already, and the signal behind the list that draws it.
+    drawn: Option<(Arc<Frame>, One, u64)>,
     wake: Arc<Condvar>,
     paced: bool,
     made: u64,
@@ -100,12 +104,17 @@ impl Generated {
 
     /// The window's buffers and their queue are other ones from here on.
     pub(super) fn anew(&mut self) {
-        self.even = None;
+        (self.even, self.drawn) = (None, None);
     }
 
     #[cfg(test)]
     pub(super) fn gaps(&self) -> Vec<f64> {
         self.even.iter().flatten().flat_map(|even| even.gaps().to_vec()).collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn late(&self) -> usize {
+        self.even.iter().flatten().map(Even::late).sum()
     }
 
     #[cfg(test)]
@@ -135,7 +144,11 @@ fn paces(screen: Weak<Mutex<State>>, wake: Arc<Condvar>) {
         // SAFETY: a plain query.
         let done = unsafe { s.air.fence.GetCompletedValue() };
         let now = Instant::now();
-        let sleeps = match s.generated.pace.next(done, now) {
+        let next = s.generated.pace.next(done, now);
+        if !matches!(next, Next::Show(..)) && s.draws_ahead() {
+            continue;
+        }
+        let sleeps = match next {
             Next::Nothing => Duration::from_millis(500),
             Next::Card => ASKS,
             Next::At(at) => {
@@ -179,7 +192,7 @@ unsafe fn copy(list: &ID3D12GraphicsCommandList7, from: &ID3D12Resource, to: &ID
 
 impl State {
     /// How many are made to each frame from here on; what changes is said, and what is not needed any more goes.
-    fn each(&mut self) -> u32 {
+    pub(super) fn each(&mut self) -> u32 {
         generate::sweep();
         let now = generate::stands();
         let (count, who) = (now.0, now.1);
@@ -214,7 +227,8 @@ impl State {
 
     /// The thread that shows them, once there are any.
     pub(super) fn has_pacer(&mut self, of: &Arc<Mutex<State>>) {
-        if self.generated.each == 0 || self.generated.paced {
+        // (Intel's shows its own.)
+        if self.generated.each == 0 || self.generated.paced || self.front.is_none() {
             return;
         }
         self.generated.paced = true;
@@ -230,7 +244,10 @@ impl State {
 
     /// Something is shown that is no turn's: the last frame that waits is shown now, and what was generated is left out.
     pub(super) fn catch_up(&mut self) -> Result<(), String> {
-        self.generated.pace.over().map_or(Ok(()), |frame| self.put(&frame, One::Real))
+        let done = self.generated.pace.over().map_or(Ok(()), |frame| self.put(&frame, One::Real));
+        // (What comes next goes into that buffer.)
+        self.generated.drawn = None;
+        done
     }
 
     /// Makes the pictures between the last frame and this one, and begins to show them. `false`: the frame is shown as it is. `plain`: it has to be.
@@ -297,7 +314,8 @@ impl State {
             let field = field.as_ref().map(|f| &f.texture);
             let reads: Vec<_> = [&pictures.real, &inputs.copies.depth, &inputs.copies.vectors].into_iter().chain(field).collect();
             let writes: Vec<_> = pictures.generated.iter().collect();
-            let earlier = earlier.as_ref().unwrap_or(&view);
+            let before = earlier.as_ref();
+            let earlier = before.unwrap_or(&view);
             let (picture, into, inputs, view) = (&pictures.real, &pictures.generated[..], &inputs, &view);
             // SAFETY: as above; the feature is kept with the list too.
             unsafe {
@@ -312,7 +330,7 @@ impl State {
                     }
                     Library::Fsr(feature) => {
                         let swap_chain = self.chain.as_ref().map_or(std::ptr::null_mut(), |c| c.swap.as_raw());
-                        feature.record(&list, &fsrg::Work { swap_chain, picture, into, inputs, view, milliseconds, reset, bright })
+                        feature.record(&list, &fsrg::Work { swap_chain, picture, into, inputs, view, earlier: before, milliseconds, reset, bright })
                     }
                 }
             }
@@ -399,8 +417,35 @@ impl State {
         Ok(made)
     }
 
-    /// One of a frame's pictures goes into the window, with what lies over it.
-    fn put(&mut self, frame: &Frame, one: One) -> Result<(), String> {
+    /// Draws what is shown next, if that is known and not done.
+    fn draws_ahead(&mut self) -> bool {
+        let Some((frame, one)) = self.generated.pace.ahead() else { return false };
+        // (What was drawn may be of a frame that was left out since.)
+        if self.generated.drawn.as_ref().is_some_and(|(of, which, _)| Arc::ptr_eq(of, &frame) && *which == one) {
+            return false;
+        }
+        // (It is tried again when its time comes, and whoever does that says why it fails.)
+        let Ok(until) = self.draw(&frame, one) else { return false };
+        self.generated.drawn = Some((frame, one, until));
+        true
+    }
+
+    /// One of a frame's pictures goes to the window.
+    fn put(&mut self, frame: &Arc<Frame>, one: One) -> Result<(), String> {
+        let until = match self.generated.drawn.take() {
+            Some((of, which, until)) if Arc::ptr_eq(&of, frame) && which == one => until,
+            _ => self.draw(frame, one)?,
+        };
+        self.chain.as_ref().ok_or("there is no window")?.present(true)?;
+        if let Some(Some(even)) = &mut self.generated.even {
+            even.given(until);
+        }
+        frames::given(one != One::Real);
+        Ok(())
+    }
+
+    /// One of a frame's pictures goes into the window's next buffer, with what lies over it. The signal behind the list that does it.
+    fn draw(&mut self, frame: &Frame, one: One) -> Result<u64, String> {
         let chain = self.chain.as_ref().ok_or("there is no window")?;
         let front = self.front.as_mut().ok_or("the window has no queue of its own")?;
         let pictures = &frame.pictures;
@@ -433,12 +478,10 @@ impl State {
             even.mark(&list, until, done);
         }
         front.air.all[n].keeps.push(Box::new(pictures.clone()));
-        // (What makes them has mostly run by now; a frame that is shown before its time waits.)
+        // (What makes them may not have run yet.)
         self.air.before(&front.queue, frame.made)?;
         front.air.fly(n, &front.queue)?;
         self.sheets.iter_mut().filter(|s| s.until == u64::MAX).for_each(|s| s.until = front.air.n);
-        chain.present(true)?;
-        frames::given(one != One::Real);
-        Ok(())
+        Ok(front.air.n)
     }
 }

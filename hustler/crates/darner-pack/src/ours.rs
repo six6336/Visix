@@ -44,14 +44,13 @@ pub(crate) struct Ours {
 /// too; the two programs of the shadow atlas, whose layout five more of ours share; the water's two with guards against broken values; and the
 /// projected decals' (1f1fbd86759b3da2, b96880482a17f632, c4183d3cbee28e8e): translated, the halves of a group meet dozens of times, and the card was
 /// found standing in the first of them for good after the upscaler had been changed in play. Ours meet twice.
-const TRANSLATED: [u64; 21] = [
+const TRANSLATED: [u64; 20] = [
     0x07fb_4c72_3c42_41ed,
     0x0873_f80d_d84a_3c5c, // rays
     0x0908_c3a8_5098_c08c,
     0x1369_8681_2880_cead,
     0x2dc3_64df_5d32_78b8,
     0x32ed_072b_9f84_5048, // rays
-    0x34fb_51b8_a031_2e82,
     0x3592_426e_3e91_42d8, // rays
     0x36f0_4a4e_d0ad_1d9b, // rays
     0x7c14_19b5_888b_6d38,

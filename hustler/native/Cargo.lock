@@ -118,11 +118,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "darner-grips"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+ "windows-sys",
+]
+
+[[package]]
 name = "darner-input"
 version = "0.1.0"
 dependencies = [
  "darner-core",
  "darner-game",
+ "darner-grips",
  "darner-loader",
  "darner-pe",
  "opus-pure",

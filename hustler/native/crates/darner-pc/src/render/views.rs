@@ -1629,14 +1629,31 @@ impl Views {
         self.counts.transient.load(Relaxed)
     }
 
+    /// How many slots name something by a short address now, and how many granules of the second addresses they do name: with those that are given
+    /// out ([`Space::line`]) it says how many could be taken back.
+    fn named(&self) -> (usize, usize) {
+        let (mut slots, mut granules) = (0, vec![false; 1 << 15]);
+        for word in &self.short_of {
+            let word = word.load(Relaxed);
+            if word & BYTES != 0 {
+                slots += 1;
+                if let Some(there) = self.space.second_at(u64::from(word & !BYTES) * 16).and_then(|n| granules.get_mut(n)) {
+                    *there = true;
+                }
+            }
+        }
+        (slots, granules.iter().filter(|&&there| there).count())
+    }
+
     pub(crate) fn line(&self) -> String {
+        let (naming, named) = self.named();
         let c = &self.counts;
         let mut n: Vec<(String, u64)> = self.nulls.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(k, v)| (k.clone(), *v)).collect();
         n.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
         n.truncate(12);
         let (unborn, its, written) = self.unborn().values().fold((0, 0, 0), |(n, all, uav), v| (n + 1, all + v.len(), uav + usize::from(v.iter().any(|v| v.unordered))));
         format!(
-            "views: {} textures ({} MiB) ended with a place that was given back; {unborn} textures nothing was done with yet have {its} ({written} have some for shaders to write); {} records written (highest number {}, {} past the title's slots; {} by the emulation, for want of room; {} kinds of placed textures), {} places of ready tables ({} of them another record's, {} given views of their own when that one changed): {} of buffers, {} of constants ({} off 256 bytes; {} copied, {} KiB, {} of some looked at again had changed), {} of our textures, {} of file textures without memory, {} of others ({} shown; {} waited for by the work that reads them, {} of them in vain, {:.1} ms in all, the longest {:.1}), {} samplers, {} for one draw, {} of memory without a buffer, {} constants without a short address; ring: at most {} of {} blocks in a frame, {} too many; showing nothing: {n:?}",
+            "views: {} textures ({} MiB) ended with a place that was given back; {unborn} textures nothing was done with yet have {its} ({written} have some for shaders to write); {} records written (highest number {}, {} past the title's slots; {} by the emulation, for want of room; {} kinds of placed textures), {} places of ready tables ({} of them another record's, {} given views of their own when that one changed): {} of buffers, {} of constants ({} off 256 bytes; {} copied, {} KiB, {} of some looked at again had changed), {} of our textures, {} of file textures without memory, {} of others ({} shown; {} waited for by the work that reads them, {} of them in vain, {:.1} ms in all, the longest {:.1}), {} samplers, {} for one draw, {} of memory without a buffer, {} constants without a short address; ring: at most {} of {} blocks in a frame, {} too many; showing nothing: {n:?}; {naming} slots name something by a short address, in {named} granules of the second ones",
             c.ended.load(Relaxed),
             c.ended_bytes.load(Relaxed) >> 20,
             c.records.load(Relaxed),
@@ -1950,6 +1967,7 @@ mod tests {
         // Constants up high are named by an address the short form has room for, and can still be named by their slot.
         let short = space.short(address & !255, 300).expect("a short address");
         assert!(v.is_short(8) && !v.is_short(9) && !v.is_short(3));
+        assert_eq!(v.named(), (1, 1));
         assert_eq!((v.word(8, false), v.word(8, true), v.slot_word(8, true), v.va(8)), (short_word(short), short_word(short), 8, space.va(address & !255)));
         // The words of a ready table that begins at record 3, as programs read them.
         for packed in [false, true] {

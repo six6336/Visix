@@ -189,6 +189,8 @@ float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
         dot(select(pos, gB, 0.0f), w));
 }
 
+#include "light_nearby.hlsli"
+
 [WaveSize(32)]
 [numthreads(8, 4, 1)]
 void main(uint3 dtid : SV_DispatchThreadID)
@@ -307,6 +309,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float  blendFactor = 0.0f;
     float  specHistFactor = 1.0f;
     int    effHistCount = 1;
+    int    lightFrames = 1; // of the diffuse light: Darner's (`light_nearby.hlsli`)
+    bool   lightFound = false;
+    bool   lightNearby = false;
     float  negMaxPrevDepth = asfloat(0x80000000u);
     float  prevExp = 0.0f;
     bool4  prevProbe = false;
@@ -394,8 +399,21 @@ void main(uint3 dtid : SV_DispatchThreadID)
         reprojW = select(tapValid, bilinW * (1.0f - disocc), 0.0f);
 
         float wSum = reprojW.x + reprojW.y + reprojW.z + reprojW.w;
-        if (wSum > 0.0f)
+        if (!(wSum > 0.0f))
         {
+            float4 nearby = light_nearby(prevPixF, floor(prevPixF), screenParams.zw, maxCoord, surfaceClass, N, linearZ, depthRejScale, depthBias,
+                asfloat(prevExpBuf.Load(srv_bias(2u))));
+            lightNearby = nearby.w > 0.0f;
+            lightFound = lightNearby;
+            if (lightNearby)
+            {
+                lightFrames = clamp((int)(nearby.w + 0.5f) + 1, 2, max(2, min(select(isMat1Or2, maxHistB, maxHistA), NEARBY_KEEPS)));
+                diffOut = light_released(lerp(light_pressed(curDiff), nearby.xyz, 1.0f - 1.0f / (float)lightFrames));
+            }
+        }
+        else
+        {
+            lightFound = true;
             float invWSum = 1.0f / wSum;
             reprojW *= invWSum;
 
@@ -456,15 +474,23 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
             specHistFactor = specHistScale * roughMod4;
             effHistCount = min((int)max(1.0f, 16.0f * conf * specHistFactor), histCount);
-            int clampedHist = min(select(isMat1Or2, maxHistB, maxHistA), effHistCount);
+            int maxHist = select(isMat1Or2, maxHistB, maxHistA);
+            int clampedHist = min(maxHist, effHistCount);
             blendFactor = 1.0f - (1.0f / (float)clampedHist);
+            // Leaves keep their diffuse light for longer than the title says; all else is mixed as before.
+            lightFrames = surfaceClass == LEAVES ? max(effHistCount, min(LEAVES_KEEP, histCount)) : effHistCount;
+            float lightFactor = 1.0f - (1.0f / (float)min(maxHist, lightFrames));
 
             // Perceptually compressed HDR temporal blend for diffuse GI.
             float3 prevComp = select(prevDiff > 1.0f, sqrt(prevDiff), prevDiff);
             float3 curComp  = select(curDiff  > 1.0f, sqrt(curDiff),  curDiff);
-            float3 blended  = lerp(curComp, prevComp, blendFactor);
+            float3 blended  = lerp(curComp, prevComp, lightFactor);
             diffOut = select(blended > 1.0f, blended * blended, blended);
         }
+    }
+    if ((enableReproj != 0u) & !lightFound)
+    {
+        diffOut = light_released(light_round(int2(pix), int2(maxCoord), surfaceClass, linearZ, cam8.xy, light_pressed(curDiff), expCur.x));
     }
 
     // 6. Store diffuse GI, signed linear depth, octahedral normal, and packed history metadata.
@@ -492,7 +518,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
     outNormalOct[pix]   = float4(encode_oct_unorm(N), 0.0f, 0.0f);
 
     uint rough2Packed = (uint)(0.428571463f * (float)roughBits3);
-    uint metaWord = (surfaceClass << 6u) | (rough2Packed << 4u) | (uint)min(15, effHistCount);
+    if (lightNearby & (hasSpec | hasTrans))
+    {
+        lightFrames = min(lightFrames, NEARBY_KEEPS_MIRRORED);
+    }
+    uint metaWord = (surfaceClass << 6u) | (rough2Packed << 4u) | (uint)min(15, lightFrames);
     outMeta[pix] = asfloat(metaWord).xxxx;
 
     // Lazily compute shared tonemap parameters and view-ray alignment only when needed.

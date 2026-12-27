@@ -80,6 +80,8 @@ pub enum Target {
     /// The share of vehicles on the roads and parked the title spawns
     /// (`darner_hle::population`): 0 to 1.5, 1 the title's own.
     TrafficDensity,
+    /// How far cars keep their detail (`crate::engine::car_detail` of `darner-pc`), as a share of the title's own: 0.1 to 1.5.
+    CarDetailDistance,
     /// How far detail reaches, as a share of the title's own: 0.2 to 1.5,
     /// 1 the title's own. Not a field of its own: it scales the fields
     /// [`DRAW_DISTANCE_KEYS`] name from the title's values
@@ -114,7 +116,7 @@ impl Target {
             Target::FrameWarpReach => Some("1.9°"),
             Target::Language => Some("auto"),
             Target::FirstPerson => Some("off"),
-            Target::CrowdDensity | Target::TrafficDensity | Target::DrawDistance => Some("100%"),
+            Target::CrowdDensity | Target::TrafficDensity | Target::CarDetailDistance | Target::DrawDistance => Some("100%"),
             Target::Other(usual) => Some(usual),
         }
     }
@@ -144,6 +146,7 @@ impl Target {
             | Target::Language
             | Target::CrowdDensity
             | Target::TrafficDensity
+            | Target::CarDetailDistance
             | Target::Other(_) => false,
         }
     }
@@ -232,6 +235,8 @@ const SWITCH: &[Choice] = &[c("off", 0.0), c("on", 1.0)];
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
 /// The crowd and traffic densities offered: none at all up to half again
 /// the title's own, finer below 100% where the CPU is saved.
+const CAR_DETAIL: &[Choice] = &[c("12.5%", 0.125), c("25%", 0.25), c("37.5%", 0.375), c("50%", 0.5), c("62.5%", 0.625), c("75%", 0.75), c("100%", 1.0), c("125%", 1.25), c("150%", 1.5)];
+
 const DENSITY: &[Choice] = &[
     c("0%", 0.0),
     c("10%", 0.10),
@@ -386,6 +391,7 @@ const DARNERS: &[Setting] = &[
         // buffers again for a changed size.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
+            c("5120x2160", size(5120, 2160)),
             c("3840x2160", size(3840, 2160)),
             c("5120x1440", size(5120, 1440)),
             c("3840x1600", size(3840, 1600)),
@@ -436,7 +442,7 @@ const DARNERS: &[Setting] = &[
         key: "upscaler",
         page: Page::Picture,
         label: "Upscaler",
-        about: "What upscales the picture: NVIDIA DLSS (RTX cards) or AMD FSR (FSR 4 where the card has it, else FSR 3.1). Off: the game's own upscaler, by the render scale. XeSS does nothing in this program.",
+        about: "What upscales the picture: NVIDIA DLSS (RTX cards) or AMD FSR (FSR 4 where the card has it, else FSR 3.1). Off: the game's own upscaler, by the render scale.",
         target: Target::Upscaler,
         choices: &[c("off", 0.0), c("dlss", 1.0), c("fsr", 2.0), c("dittosr", 3.0)],
         when: When::Reset,
@@ -567,9 +573,9 @@ const DARNERS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the game's frames: NVIDIA's DLSS (RTX 40 and 50) or AMD's FSR (2x, on any card). XeSS makes none in this program: choose DLSS or FSR.",
+        about: "What generates the pictures between the game's frames: NVIDIA's DLSS (RTX 40 and 50), AMD's FSR (2x, on any card) or Intel's XeSS (2x, on any card).",
         target: Target::FrameGenerator,
-        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0)],
+        choices: &[c("dlss", 1.0), c("fsr", 2.0), c("mvfg", 3.0), c("ditto", 4.0), c("xess", 5.0)],
         when: When::Now,
         env: Some("DARNER_FRAME_GENERATOR"),
     },
@@ -674,6 +680,16 @@ const DARNERS: &[Setting] = &[
         env: Some("DARNER_TRAFFIC_DENSITY"),
     },
     Setting {
+        key: "car_detail_distance",
+        page: Page::Picture,
+        label: "Car detail distance",
+        about: "How far cars keep their full detail, as a share of the game's own (10% to 150%). The game has a distance of its own for cars, which Draw distance and Object detail distance do not change. Lower helps most in fights and explosions with many cars or wrecks around, and little in normal play. At 50% small loose parts of wrecks go sooner; from 37.5% down cars further off get simpler lights and trim; at 25% and lower cars close by look blocky.",
+        target: Target::CarDetailDistance,
+        choices: CAR_DETAIL,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
         key: "draw_distance",
         page: Page::Picture,
         label: "Draw distance",
@@ -710,7 +726,7 @@ const DARNERS: &[Setting] = &[
         key: "taa",
         page: Page::Picture,
         label: "Temporal anti-aliasing",
-        about: "The title's temporal anti-aliasing: 0 turns it off, above 0 on. Under DLSS and FSR the title already runs its FidelityFX path instead of its own TAA2 pass, so leave it at default (the title's own value).",
+        about: "The title's temporal anti-aliasing: 0 turns it off, but only while the upscaler is off: under DLSS and FSR the title's own value stays, because leaves would flicker without it.",
         // graphics.taa: frame_settings_apply_sharpen_taa_fsr (> 0, == 1).
         target: field(0x4CC, Kind::I32),
         choices: &[c("0", 0.0), c("1", 1.0), c("2", 2.0)],
@@ -792,8 +808,8 @@ const DARNERS: &[Setting] = &[
     untested("subsurface_scatter_quality", "Subsurface scattering", "Quality of subsurface scattering (skin and the like).", 0x4c8, Kind::I32, QUALITY, When::Reset),
     untested("tessellation", "Tessellation", "Tessellation level.", 0x4d0, Kind::I32, QUALITY, When::Now),
     untested("texture_quality", "Texture quality", "Texture quality; no reader of it was found.", 0x4d4, Kind::I32, QUALITY, When::Now),
-    untested("volumetrics_quality", "Volumetrics quality", "Quality of volumetric effects (fog, light shafts).", 0x4d8, Kind::I32, QUALITY, When::Now),
-    untested("water_quality", "Water quality", "Quality of water.", 0x4dc, Kind::I32, QUALITY, When::Now),
+    untested("volumetrics_quality", "Volumetrics quality", "Fog and light shafts as a whole. The game leaves this one unused and goes by \"Volumetric lighting quality\" and \"Volumetric ray marching quality\": change those.", 0x4d8, Kind::I32, QUALITY, When::Now),
+    untested("water_quality", "Water quality", "Water as a whole. The game leaves this one unused and goes by \"Water lighting quality\" and \"Water simulation quality\": change those.", 0x4dc, Kind::I32, QUALITY, When::Now),
     untested("async_compute_enabled", "Asynchronous compute", "Lets the title run work on its asynchronous compute queue.", 0x4f0, Kind::Bool, SWITCH, When::Now),
     untested("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", 0x4f4, Kind::I32, QUALITY, When::Now),
     untested("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", 0x4f8, Kind::I32, QUALITY, When::Now),
@@ -847,6 +863,7 @@ const DARNERS: &[Setting] = &[
     untested("vehicle_texture_limit", "Vehicle texture limit", "Highest texture quality of vehicles.", 0x5d8, Kind::I32, QUALITY, When::Now),
     untested("vehicle_hd_count", "High-detail vehicles", "Vehicles in high detail at once.", 0x5dc, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0), c("4", 4.0), c("6", 6.0), c("8", 8.0)], When::Now),
     untested("volumetrics_lighting_quality", "Volumetric lighting quality", "Quality of the lighting of volumetric effects.", 0x5e0, Kind::I32, QUALITY, When::Reset),
+    untested("volumetrics_raymarch_quality", "Volumetric ray marching quality", "How finely fog and light shafts are sampled along each ray.", 0x5e4, Kind::I32, QUALITY, When::Reset),
     untested("volumetrics_raymarch_resolution_unclamped", "Volumetric full resolution", "Ray marching of volumetric effects at an unclamped resolution.", 0x5e8, Kind::Bool, SWITCH, When::Reset),
     untested("water_lighting_quality", "Water lighting quality", "Quality of the lighting of water.", 0x5ec, Kind::I32, QUALITY, When::Reset),
     untested("water_reflection_res_x", "Water reflection width", "Width of the water reflection.", 0x5f0, Kind::I32, &[c("256", 256.0), c("512", 512.0), c("1024", 1024.0), c("2048", 2048.0)], When::Now),
@@ -858,7 +875,7 @@ const DARNERS: &[Setting] = &[
     untested("weapon_texture_limit", "Weapon texture limit", "Highest texture quality of weapons.", 0x610, Kind::I32, QUALITY, When::Now),
     untested("world_height_shadow_quality", "Height-map shadow quality", "Quality of the world height-map shadows.", 0x614, Kind::F32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Now),
     untested("map_msaa", "Map multisampling", "Multisampling of the map.", 0x618, Kind::Bool, SWITCH, When::Now),
-    untested("vrs_enabled", "Variable-rate shading", "Variable-rate shading.", 0x619, Kind::Bool, SWITCH, When::Now),
+    untested("vrs_enabled", "Variable-rate shading", "Variable-rate shading, the console's way to draw parts of the picture coarser. It does nothing on a PC yet: every pixel is shaded.", 0x619, Kind::Bool, SWITCH, When::Now),
     untested("timecycle_quality", "Time-of-day quality", "Quality of the time-of-day effects.", 0x61c, Kind::I32, QUALITY, When::Now),
     untested("texture_level_bias", "Texture level bias", "Texture level bias added by hand (below 0 sharper, above 0 blurrier).", 0x620, Kind::F32, &[c("-2", -2.0), c("-1", -1.0), c("-0.5", -0.5), c("0", 0.0), c("0.5", 0.5), c("1", 1.0)], When::Now),
 ];

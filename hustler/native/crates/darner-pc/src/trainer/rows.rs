@@ -352,6 +352,11 @@ pub(crate) fn run(i: usize) -> String {
         return t("trainer.not_ready");
     }
     trainer::fire(i);
+    // (A switch or a row that keeps its pick says what it is now; what else was asked for is still to be done.)
+    if is_toggle(i) || trainer::is_held_group(i) {
+        let (names, at) = values(i);
+        return format!("{}: {}", label(i), names[at]);
+    }
     darner_core::i18n::format("trainer.asked", &[&label(i)])
 }
 
@@ -389,6 +394,18 @@ pub(crate) fn bind_key(settings: &Path, i: usize, k: u16) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (Set by hand, not fired: whether the trainer is ready is for the whole process.)
+    #[test]
+    fn a_switch_says_what_it_is() {
+        let i = trainer::action_index("invincible").expect("invincible");
+        assert!(is_toggle(i));
+        assert_eq!(values(i).0, [t("menu.choice.off"), t("menu.choice.on")]);
+        for g in (0..ACTIONS.len()).filter(|&g| trainer::is_held_group(g)) {
+            let (names, at) = values(g);
+            assert!(at < names.len(), "{}", ACTIONS[g].key);
+        }
+    }
 
     /// A switch left on when the game closed (noclip) starts off at the next run; the keys
     /// bound to the options are kept.

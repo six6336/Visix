@@ -9,6 +9,7 @@ use darner_game::hooks::{Function, Hooks};
 
 mod beside;
 pub mod budget;
+pub mod car_detail;
 pub mod crowds;
 pub mod cutscene_bars;
 pub mod finer;
@@ -16,6 +17,7 @@ pub mod effects;
 pub mod first_person;
 mod instance_list;
 pub(crate) mod jobs;
+pub mod map_cursor;
 pub(crate) mod order;
 pub mod rain;
 mod rain_range;
@@ -23,15 +25,19 @@ mod ranges;
 mod record_guard;
 mod record_room;
 mod reflection_tiles;
+mod requests;
 pub mod shapes;
+mod shared_shader;
 mod small;
 pub(crate) mod small_fixes;
 mod tables;
 mod textures;
 pub mod threads;
+mod uploads;
 pub mod view_angle;
 mod weather;
 mod weathers;
+pub mod wide_interface;
 
 pub use small::leave_out_levels;
 
@@ -93,9 +99,13 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         first_person::install(base, hooks)?;
         view_angle::install(base)?;
         crowds::install(base, hooks)?;
+        car_detail::install(base, hooks)?;
         rain_range::install(base, hooks)?;
         reflection_tiles::install(base, hooks)?;
         weathers::install(base)?;
+        requests::install(base)?;
+        uploads::install(base)?;
+        shared_shader::install(base)?;
         small_fixes::install(base);
     }
     cutscene_bars::install(base);

@@ -195,6 +195,9 @@ enum Command {
     /// checked against the tested copies) to where darner looks for them
     /// (`<Darner folder>\amd-fidelityfx`).
     GetFsr,
+    /// Fetch Intel's XeSS frame generation files from Intel's GitHub (checked against the
+    /// tested copies) to where darner looks for them (`<Darner folder>\intel-xess`).
+    GetXess,
     /// Inspect or set NVIDIA's shader heap (driver setting `0x001ABC0F`) to
     /// 1024 or 2048 MiB to prevent `0x887A0005` Device Lost crashes.
     #[cfg(windows)]
@@ -367,6 +370,7 @@ fn start(args: Vec<std::ffi::OsString>) -> Result<()> {
         Command::ClearShaders { exe } => left_over::clear_shaders(exe.as_deref()),
         Command::GetDlss => sdk_offer::get_dlss(),
         Command::GetFsr => sdk_offer::get_fsr(),
+        Command::GetXess => sdk_offer::get_xess(),
         #[cfg(windows)]
         Command::NvProfile { mb, remove, exes } => {
             if remove {

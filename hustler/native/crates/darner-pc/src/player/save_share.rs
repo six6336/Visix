@@ -18,6 +18,9 @@ use super::zip;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
 
 /// The folders of `<data>\<title id>` that make a save.
 pub const PARTS: [&str; 2] = ["saves", "storage"];
@@ -357,13 +360,13 @@ pub fn stage(data: &Path, share: &Path, name: &str) -> io::Result<()> {
 
     let pending = data.join(PENDING);
     let previous = scratch.path().join("previous");
-    let had_previous = match std::fs::rename(&pending, &previous) {
+    let had_previous = match rename(&pending, &previous) {
         Ok(()) => true,
         Err(error) if error.kind() == io::ErrorKind::NotFound => false,
         Err(error) => return Err(error),
     };
-    if let Err(error) = std::fs::rename(&replacement, &pending) {
-        if had_previous && let Err(restore_error) = std::fs::rename(&previous, &pending) {
+    if let Err(error) = rename(&replacement, &pending) {
+        if had_previous && let Err(restore_error) = rename(&previous, &pending) {
             let preserved = scratch.keep().join("previous");
             return Err(io::Error::new(
                 error.kind(),
@@ -396,6 +399,27 @@ fn keep_settings(old: &Path, new: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Gives a folder another name, with some patience: Windows refuses that while anybody has a file in it open, as a virus scanner has those that are
+/// new, for a moment.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    const PATIENCE: Duration = Duration::from_secs(3);
+    const PAUSE: Duration = Duration::from_millis(50);
+    let began = Instant::now();
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if matches!(e.raw_os_error().map(|n| n as u32), Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)) && began.elapsed() < PATIENCE => {
+                std::thread::sleep(PAUSE);
+            }
+            done => {
+                if done.is_ok() && began.elapsed() >= PAUSE {
+                    tracing::info!("save import: a folder was in use for {} ms", began.elapsed().as_millis());
+                }
+                return done;
+            }
+        }
+    }
 }
 
 /// Whether an import waits for the next start.
@@ -452,7 +476,7 @@ pub fn apply(data: &Path, share: &Path, stamp: &str) -> io::Result<Option<PathBu
     // replacement is in place. Reverse only the renames that succeeded.
     let mut moves = Vec::with_capacity(2 * parts.len() + 1);
     let mut move_path = |from: PathBuf, to: PathBuf| -> io::Result<()> {
-        std::fs::rename(&from, &to)?;
+        rename(&from, &to)?;
         moves.push((from, to));
         Ok(())
     };
@@ -468,7 +492,7 @@ pub fn apply(data: &Path, share: &Path, stamp: &str) -> io::Result<Option<PathBu
     if let Err(error) = applied {
         let mut restore_error = None;
         for (from, to) in moves.into_iter().rev() {
-            if let Err(error) = std::fs::rename(to, from) {
+            if let Err(error) = rename(&to, &from) {
                 let _ = restore_error.get_or_insert(error);
             }
         }
@@ -489,7 +513,7 @@ pub fn apply(data: &Path, share: &Path, stamp: &str) -> io::Result<Option<PathBu
 
 /// At start, before the title runs: the folders the menu uses (`data`,
 /// `<data>\<title id>`; `Saves` in `game`, the executable's folder), and a
-/// staged import put in place. A line for the console, if one was.
+/// staged import put in place. The player is told on the screen how that went. A line for the console, if one was.
 pub fn start(data: &Path, game: &Path) -> Option<String> {
     let share = game.join("Saves");
     let _ = FOLDERS.set((data.to_path_buf(), share.clone()));
@@ -497,10 +521,13 @@ pub fn start(data: &Path, game: &Path) -> Option<String> {
         Ok(None) => None,
         Ok(Some(backup)) => {
             tracing::info!(backup = %backup.display(), "save import: put in place; the save it replaced was zipped first");
+            crate::panels::notice("Save import", "The imported save is in place.");
             Some(format!("save imported (the save it replaced was zipped to {})", backup.display()))
         }
         Err(e) => {
             tracing::warn!(error = %e, "save import could not be applied");
+            let next = if staged(data) { "The next start tries it again." } else { "The log says why." };
+            crate::panels::lasting_notice("Save import", format!("The save could not be put in place. {next}"));
             Some(format!("the save import failed ({e})"))
         }
     }
@@ -605,6 +632,34 @@ mod tests {
         assert_eq!(read(&data.path().join(SLOT)), "replacement progress");
         assert_eq!(read(&data.path().join(&settings)), "updated settings");
         assert_eq!(read(&live_storage), "replacement storage");
+        assert!(!staged(data.path()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_import_waits_for_who_still_looks_into_a_folder() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+        let data = Scratch::new_in(&std::env::temp_dir(), "larp-save-share-t").unwrap();
+        let share = Scratch::new_in(&std::env::temp_dir(), "larp-save-share-t").unwrap();
+        put(&data.path().join(SLOT), "current progress");
+        put(&share.path().join("replacement").join(SLOT), "replacement progress");
+        stage(data.path(), share.path(), "replacement").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(data.path().join("saves"))
+            .unwrap();
+        assert!(std::fs::rename(data.path().join("saves"), data.path().join("elsewhere")).is_err(), "nobody is in the way");
+        let looks = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            drop(held);
+        });
+        apply(data.path(), share.path(), "waited").unwrap().unwrap();
+        looks.join().unwrap();
+        assert_eq!(read(&data.path().join(SLOT)), "replacement progress");
         assert!(!staged(data.path()));
     }
 

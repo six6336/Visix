@@ -4,6 +4,7 @@ mod aim;
 mod alone;
 pub mod census;
 pub(crate) mod comfort;
+pub(crate) mod cores;
 pub(crate) mod ending;
 mod files;
 mod heap_check;
@@ -132,6 +133,20 @@ fn game() -> &'static Game {
     })
 }
 
+/// Ours in the place of a function of the game's. Another program's hook that was there first (a mod's, an overlay's) goes, for ours needs nothing of
+/// what was there; the log says so. `what`: for the log and for an error.
+///
+/// # Safety
+/// As for [`darner_loader::take`].
+unsafe fn take(what: &str, base: usize, rva: usize, entry: &[u8], ours: usize) -> Result<(), String> {
+    // SAFETY: by this function's contract.
+    let was = unsafe { darner_loader::take(base + rva, entry, ours) }.map_err(|e| format!("{what} at +{rva:x}: {e}"))?;
+    if let Some(was) = was {
+        tracing::warn!("{what} at +{rva:x}: another program's hook was there first (it began {was:02x?}); ours is in its place, and what a mod did there does not work");
+    }
+    Ok(())
+}
+
 /// What the program asks others for and gets from us.
 fn ours(base: usize) -> Vec<Ours> {
     let lists = [
@@ -184,7 +199,7 @@ pub unsafe fn install(hash: &str, base: usize, game: Game) -> Result<(), String>
     // SAFETY: the build all of these are for, by its hash.
     unsafe {
         window::watched(base);
-        files::install(base, &game.folder, &game.temporary)?;
+        files::install(base, &game.folder, &game.temporary, &game.storage)?;
         streams::install(base)?;
         services::install(base, game)?;
         memory::install(base)?;

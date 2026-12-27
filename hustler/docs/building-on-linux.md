@@ -15,9 +15,15 @@ cargo-xwin asks once to accept Microsoft's license for the CRT and SDK it downlo
 accepts it without asking.
 
 ## Build
+`darner.exe` carries the game's Windows program, which has a workspace of its own in `native/`. It is built first, and
+`DARNER_NATIVE_DIR` says where it is (without it `darner.exe` is built too, but cannot start the game):
 ```sh
-cargo xwin build --release -p darner --target x86_64-pc-windows-msvc
+(cd native && cargo xwin build --release --locked -p darner-native --target x86_64-pc-windows-msvc)
+DARNER_NATIVE_DIR="$PWD/native/target/x86_64-pc-windows-msvc/release" \
+  cargo xwin build --release --locked -p darner --target x86_64-pc-windows-msvc
 ```
+(The step in `native/` is the one Windows builds use. Whoever tries it on Linux: please say in an issue how it went.)
+
 The exe is `target/x86_64-pc-windows-msvc/release/darner.exe`. To play it, put it where your Steam shortcut
 points (or point the shortcut at it, then pick Proton Experimental again: editing the Target resets it).
 
@@ -48,9 +54,7 @@ game's cache is in.
 
 State the result as what it is: unit tests under Wine, on which card and driver. A few tests fail under Wine
 on `main` too: in `darner`, `preload::tests::a_silent_child_is_killed_by_the_watchdog` and
-`preload::start::tests::an_empty_cache_gets_the_newest_older_list`; `offline_store`'s
-`query_machine_code_handles_inline_completion_and_failure_without_a_late_state_overwrite` fails about one run in
-three.
+`preload::start::tests::an_empty_cache_gets_the_newest_older_list`.
 
 ## Shaders compiled at run time
 Helper shaders that Darner compiles while it runs (`D3DCompile`) are built under Proton by Wine's own compiler

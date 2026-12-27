@@ -1,5 +1,5 @@
 //! Rows of the menu's own file that another part of this program answers at once: [`crate::rows`]' ("Memory" and "Advanced"), how the F3 panel looks,
-//! and which pads are read. The menu's file keeps them, and they are said again when the program begins ([`begins`]).
+//! how bright the interface is on a screen in HDR, and which pads are read. The menu's file keeps them, and they are said again when the program begins ([`begins`]).
 use std::collections::BTreeMap;
 
 use darner_input::{dualsense, mnk, pads, ways};
@@ -22,18 +22,19 @@ fn of_the_panel(row: &str) -> bool {
 }
 
 fn of_the_rows(row: &str) -> bool {
-    rows::about(row).is_some_and(|r| matches!(r.does, Does::Now(_)))
+    rows::about(row).is_some_and(|r| matches!(r.does, Does::Now(_))) && rows::not_here(row).is_none()
 }
 
 pub(crate) fn is(row: &str) -> bool {
-    of_the_rows(row) || of_the_panel(row) || of_the_mouse(row) || ways::is(row) || dualsense::is(row) || matches!(row, "generic_pads" | "hid_pads")
+    of_the_rows(row) || of_the_panel(row) || of_the_mouse(row) || ways::is(row) || dualsense::is(row) || matches!(row, "generic_pads" | "hid_pads" | "hdr_paper_white")
 }
 
 /// Why such a row cannot be changed.
 pub(crate) fn why(row: &str) -> Option<&'static str> {
     match rows::about(row).map(|r| r.does) {
         Some(Does::Always(why) | Does::Nothing(why)) => Some(why),
-        Some(Does::Now(_)) | None => None,
+        Some(Does::Now(_)) => rows::not_here(row),
+        None => None,
     }
 }
 
@@ -57,6 +58,7 @@ pub(crate) fn set(row: &str, value: &str) -> bool {
     match row {
         "generic_pads" => pads::set_generic(value != "0"),
         "hid_pads" => pads::set_stadia(value != "0"),
+        "hdr_paper_white" => crate::render::hdr::set_white(value),
         _ if of_the_mouse(row) => {
             let on = value != "0";
             if let Err(why) = if row == "native_mouse" { mnk::set_native_aim(on) } else { mnk::set_menu_mouse(on) } {
@@ -103,6 +105,7 @@ mod tests {
             assert!(o.values.iter().all(|v| dualsense::knows(o.key, v.0)), "{}", o.key);
         }
         assert!(STARTS.iter().filter(|o| dualsense::is(o.key)).count() == dualsense::rows().count());
+        assert!(is("hdr_paper_white") && !is("hdr_max_nits"));
         assert!(is("stats_fps") && is("stats_gpu_temp") && why("relay").is_some() && !is("relay"));
     }
 }

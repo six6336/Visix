@@ -110,6 +110,9 @@ fn main() {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
         // A `winmm.dll` proxy beside the program is a mod's: the game's program loads it, not this one while Windows starts it.
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:winmm.dll");
+        // And the libraries Windows loads before this program runs come from Windows' folder alone: a mod's `dxgi.dll` beside it, made for
+        // the game, had Windows refuse the start ("entry point CreateDXGIFactory2 not found"). (LOAD_LIBRARY_SEARCH_SYSTEM32.)
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
         // Windows reads `D3D12SDKVersion` when `d3d12.dll` is loaded: on
         // its first use, after `agility::choose` set it in `main`.
         println!("cargo:rustc-link-arg-bins=/DELAYLOAD:d3d12.dll");

@@ -16,7 +16,9 @@ take what it looks icons up by: the class names (`platform_xbsx.input_icons.Main
   - for a controller in use (`host_pad = auto`), which the runtime swaps the game's numbers for:
     `Main_Button_<3000 + N>` the stick icons as a controller has them (Kenney's Xbox Series
     sticks), `Main_Button_<4000 + N>` every pad and stick icon as a PlayStation controller has
-    it (Kenney's PlayStation Series set);
+    it (Kenney's PlayStation Series set), and `Main_Button_<6000 + N>` every pad icon as a
+    Nintendo Switch Pro Controller or paired Joy-Con has it (Kenney's Xbox Series buttons,
+    with the physical B/A/Y/X, L/R, ZL/ZR and +/- labels from our keycap glyphs);
   - `Main_Button_<5000 + N>`: the left-stick pictures with Z Q S D on them instead of W A S D,
     for a player who walks with those (AZERTY), which the runtime swaps the game's numbers for;
   - extra pictures, `Main_Button_2000`...: a prompt standing for more than one key (the scroll
@@ -70,6 +72,14 @@ PLAYSTATION = {
     30: 'playstation_button_cross', 31: 'playstation_button_circle', 32: 'playstation_button_square', 33: 'playstation_button_triangle',
     34: 'playstation_trigger_l1', 35: 'playstation_trigger_l2', 36: 'playstation_trigger_r1', 37: 'playstation_trigger_r2',
     38: 'playstation5_button_options', 39: 'playstation5_button_create',
+}
+# The pad icons on a Nintendo Switch Pro Controller or paired Joy-Con: the same positions as
+# Xbox, with Nintendo's printed labels. The face buttons are positional like SDL's input.
+NINTENDO_BASE = 6000
+NINTENDO = {
+    30: 'B', 31: 'A', 32: 'Y', 33: 'X',
+    34: 'L', 35: 'ZL', 36: 'R', 37: 'ZR',
+    38: '+', 39: '-',
 }
 assert sorted(PAD_STICKS) == sorted(STICKS) and sorted(PLAYSTATION) == sorted(PAD)
 # Our own icons for prompts that stand for more than one key (2000 + ...): Kenney
@@ -269,6 +279,60 @@ def letter_mask(keycap):
             mp[x, y] = round(255 * max(1 - a / 255, dark * a / 255))
     return m.crop(m.getbbox())
 
+def nintendo_label(text, keycaps_dir):
+    """The dark label mask for Nintendo's printed text, from our keycap glyphs."""
+    masks = []
+    for c in text:
+        name = {'+': 'NumAdd', '-': 'Minus'}.get(c, c)
+        masks.append(letter_mask(Image.open(os.path.join(keycaps_dir, f'{name}.png'))))
+    gap = 1
+    w = sum(m.width for m in masks) + gap * (len(masks) - 1)
+    h = max(m.height for m in masks)
+    out = Image.new('L', (w, h), 0)
+    x = 0
+    for m in masks:
+        out.paste(m, (x, (h - m.height) // 2))
+        x += m.width + gap
+    return out
+
+
+def nintendo_icon(im, label, keycaps_dir):
+    """Kenney's Xbox Series button with its printed label replaced by Nintendo's label."""
+    out = solid(im.convert('RGBA'))
+    px = out.load()
+    # The art is white; the old label is the dark pixels, with a soft antialiased fringe.
+    ink_pixels = [(x, y) for y in range(out.height) for x in range(out.width)
+                  if px[x, y][3] > 40 and sum(px[x, y][:3]) / 3 < 150]
+    if not ink_pixels:
+        sys.exit(f'Nintendo button {im.filename}: no label to replace')
+    xs = [p[0] for p in ink_pixels]
+    ys = [p[1] for p in ink_pixels]
+    box = (min(xs), min(ys), max(xs) + 1, max(ys) + 1)
+    # Clear the label and its fringe: fill the room opaque white so no soft pixels remain.
+    for y in range(max(0, box[1] - 2), min(out.height, box[3] + 2)):
+        for x in range(max(0, box[0] - 2), min(out.width, box[2] + 2)):
+            if px[x, y][3] > 0:
+                px[x, y] = (255, 255, 255, 255)
+    mask = nintendo_label(label, keycaps_dir)
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    scale = min(bw / mask.width, bh / mask.height)
+    nw, nh = max(1, round(mask.width * scale)), max(1, round(mask.height * scale))
+    mask = mask.resize((nw, nh), Image.LANCZOS)
+    left, top = box[0] + (bw - nw) // 2, box[1] + (bh - nh) // 2
+    ink = (24, 24, 28)
+    mp = mask.load()
+    for y in range(nh):
+        for x in range(nw):
+            t = mp[x, y] / 255
+            if t <= 0:
+                continue
+            X, Y = left + x, top + y
+            if 0 <= X < out.width and 0 <= Y < out.height and px[X, Y][3] > 0:
+                r, g, b, a = px[X, Y]
+                px[X, Y] = tuple(round(c * (1 - t) + d * t) for c, d in zip((r, g, b), ink)) + (a,)
+    return out
+
+
 def relabel(im, n, swaps, keycaps_dir):
     """Picture `n` with each letter in `swaps` drawn as its replacement (same height and place)."""
     im = im.convert('RGBA').copy()
@@ -316,7 +380,14 @@ def pictures(glyphs, pack):
         path = os.path.join(xbox, name + '.png')
         if not os.path.exists(path):
             sys.exit(f'{path} missing')
-        out.append((n, fit(bigger(solid(Image.open(path).convert('RGBA')))), f'Kenney Xbox Series {name}'))
+        img = Image.open(path).convert('RGBA')
+        filled = fit(bigger(solid(img)))
+        out.append((n, filled, f'Kenney Xbox Series {name}'))
+        if n in NINTENDO:
+            out.append((NINTENDO_BASE + n, fit(bigger(nintendo_icon(img, NINTENDO[n], glyphs))),
+                        f'Kenney Xbox Series {name}, Nintendo {NINTENDO[n]}'))
+        else:
+            out.append((NINTENDO_BASE + n, filled, f'Kenney Xbox Series {name} (Nintendo unchanged)'))
     for n in STICKS:
         path = os.path.join(glyphs, 'sticks', f'{n}.png')
         if not os.path.exists(path):
@@ -690,8 +761,8 @@ def main():
         sheet.alpha_composite(img, ((i % 16) * 68 + 2, (i // 16) * 68 + 2))
     sheet.save(os.path.join(a.out, 'input_icons_truekeys.png'))
     print(f'{path}: {len(data)} bytes, {len(pics)} icon classes ({len(PAD)} pad, {len(STICKS)} stick, '
-          f'{len(pics) - len(PAD) - 3 * len(STICKS) - len(PLAYSTATION) - len(EXTRA) - len(WALK_LETTERS)} keycaps, '
-          f'{len(EXTRA)} extra, {2 * len(PAD_STICKS) + len(PLAYSTATION)} for a controller in use, '
+          f'{len(pics) - 2 * len(PAD) - 3 * len(STICKS) - len(PLAYSTATION) - len(EXTRA) - len(WALK_LETTERS)} keycaps, '
+          f'{len(EXTRA)} extra, {2 * len(PAD_STICKS) + len(PLAYSTATION) + len(PAD)} for a controller in use, '
           f'{len(WALK_LETTERS)} Z Q S D sticks)')
 
 

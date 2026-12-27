@@ -1001,6 +1001,14 @@ fn gears_of(veh_type: Option<u32>) -> bool {
     veh_type.is_none_or(|t| t > 31 || ((VEH_TYPE_AIRCRAFT_MASK | VEH_TYPE_BOAT_MASK | VEH_TYPE_BICYCLE_MASK) >> t) & 1 == 0)
 }
 
+/// Whether the local player is in a vehicle, in any seat (`darner-pc` `engine::view_angle`, for the angle of the view in a vehicle): [`in_vehicle`]
+/// on the image kept whether or not the keys drive, so it needs no `bindings.ini`. False where that cannot tell.
+pub fn player_in_vehicle() -> bool {
+    let base = IMAGE.load(Ordering::Acquire);
+    // SAFETY: `IMAGE` is set only for the image of build 1.0.2.1.
+    base != 0 && matches!(unsafe { in_vehicle(base) }, Ok(true))
+}
+
 /// A component of the vehicle `handle` by the vehicles' table (`table`: its stride, map and pools), and its size.
 ///
 /// # Safety

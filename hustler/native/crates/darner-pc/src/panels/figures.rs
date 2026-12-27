@@ -8,6 +8,8 @@ pub(super) struct Figures {
     pub(super) frame: Option<f32>,
     /// How many pictures a second the window shows, if some are generated.
     pub(super) shown: Option<u32>,
+    /// Pictures to a frame, asked for and shown, if fewer are shown.
+    pub(super) less: Option<[u32; 2]>,
     /// ... on average the slowest hundredth of the frames of the last minute, the slowest thousandth, and the longest.
     pub(super) slow: Option<[f32; 3]>,
     /// The last frames, one after the other.
@@ -91,6 +93,9 @@ impl Figures {
         };
         if let Some(n) = self.shown {
             line(&mut p, "with generated ones", format!("{n} fps"), TEXT);
+        }
+        if let Some([asked, shown]) = self.less {
+            line(&mut p, "frame generation", format!("{shown}x of {asked}x"), TEXT);
         }
         if let Some([hundredth, thousandth, longest]) = self.slow {
             for (what, t) in [("slowest 1%", hundredth), ("slowest 0.1%", thousandth), ("longest in a minute", longest)] {

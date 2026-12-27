@@ -24,7 +24,6 @@ mod font;
 pub mod perf;
 mod painted;
 pub mod panels;
-pub mod store;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -164,10 +163,9 @@ enum Place {
     /// The start's notice, at the top in the middle (`display`).
     Notice = 5,
     Modal = 6,
-    Catalogue = 7,
 }
 
-const PLACES: [Place; 8] = [Place::Catalogue, Place::Middle, Place::Corner, Place::Top, Place::Line, Place::Advice, Place::Notice, Place::Modal];
+const PLACES: [Place; 7] = [Place::Middle, Place::Corner, Place::Top, Place::Line, Place::Advice, Place::Notice, Place::Modal];
 
 /// A place's panel: whether it shows, and the panel with its number (one
 /// more at each show, over all places).
@@ -188,7 +186,7 @@ enum Content {
     Painted(Painter),
 }
 
-static SLOTS: [Slot; 8] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; 8];
+static SLOTS: [Slot; PLACES.len()] = [const { Slot { shown: AtomicBool::new(false), panel: Mutex::new(None) } }; PLACES.len()];
 /// Whether any panel shows: the one thing the present reads while none does.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 /// Held while a place's flag and [`SHOWN`] change together, so that one
@@ -262,15 +260,6 @@ pub fn show_painted(painter: Painter) {
 /// Shows no panel in the middle from the next present on.
 pub fn hide() {
     take_away(Place::Middle);
-}
-
-/// Decorative Store layer. Native card geometry and input remain unchanged.
-pub fn show_catalogue(painter: Painter) {
-    put_content(Place::Catalogue, Content::Painted(painter));
-}
-
-pub fn hide_catalogue() {
-    take_away(Place::Catalogue);
 }
 
 /// Shows a modal text panel above the other panels without replacing them.
@@ -726,7 +715,7 @@ struct Painting {
 /// A painted picture: its size and its pixels ([`Painter`]).
 type Pixels = (u32, u32, Vec<[u8; 4]>);
 
-static PAINTING: [Mutex<Option<Painting>>; 8] = [const { Mutex::new(None) }; 8];
+static PAINTING: [Mutex<Option<Painting>>; PLACES.len()] = [const { Mutex::new(None) }; PLACES.len()];
 
 /// The picture `paint` paints for panel `number` on `output`, painted on a thread of its
 /// own: a menu at 4K takes 60 to 80 ms to paint, and painted on the present's thread every
@@ -1091,7 +1080,7 @@ mod copy {
         ((dpi as f32 / 96.0 * AT_96_DPI * stretch * 8.0).round() / 8.0).clamp(0.5, 4.0)
     }
 
-    static DRAWN: [Mutex<Option<Drawn>>; 8] = [const { Mutex::new(None) }; 8];
+    static DRAWN: [Mutex<Option<Drawn>>; PLACES.len()] = [const { Mutex::new(None) }; PLACES.len()];
 
     fn texel(format: DXGI_FORMAT) -> Option<Texel> {
         Some(match format {
@@ -1149,7 +1138,7 @@ mod copy {
         let (fx, fy) = (sq.0 as f32 / 4096.0, sq.1 as f32 / 4096.0);
         let draw = |panel: &Panel| {
             let (picture, inset) = match place {
-                Place::Middle | Place::Modal | Place::Catalogue => {
+                Place::Middle | Place::Modal => {
                     let s = scale(panel, width, height);
                     (s > 0).then_some(())?;
                     (raster(panel, Look::menu(s)), 0)
@@ -1227,12 +1216,6 @@ mod copy {
                 kept.extend(named.into_iter().flatten());
                 return Some(kept);
             }
-            // Catalogue decoration surrounds native controls and requires alpha.
-            if place == Place::Catalogue {
-                d.number = number;
-                d.buffer = None;
-                return None;
-            }
             d.blend = false;
             let pitch = (picture.width as u64 * texel.bytes() as u64)
                 .next_multiple_of(u64::from(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT));
@@ -1273,7 +1256,7 @@ mod copy {
         }
         let (x, y) = match place {
             Place::Middle => super::middle_at((f.Width, f.Height), (width, height)),
-            Place::Modal | Place::Catalogue => ((width - f.Width) / 2, (height - f.Height) / 2),
+            Place::Modal => ((width - f.Width) / 2, (height - f.Height) / 2),
             Place::Corner => super::panels::place((f.Width, f.Height), (width, height), inset),
             Place::Top => ((width - f.Width) / 2, inset),
             Place::Line | Place::Advice | Place::Notice => super::display::at(place, (f.Width, f.Height), (width, height)),
@@ -1363,10 +1346,9 @@ mod tests {
     }
 
     #[test]
-    fn store_layers_have_independent_storage_and_draw_order() {
+    fn the_modal_panel_has_a_place_of_its_own_and_is_drawn_last() {
         use super::{Content, PLACES, Place, SLOTS};
         use std::sync::atomic::Ordering;
-        assert_eq!(PLACES.first(), Some(&Place::Catalogue));
         assert_eq!(PLACES.last(), Some(&Place::Modal));
         assert_ne!(Place::Middle as usize, Place::Modal as usize);
         let modal = Panel { columns: 1, rows: vec![] };
@@ -1383,11 +1365,7 @@ mod tests {
         super::show_modal_painted(std::sync::Arc::new(|_, _| Some((1, 1, vec![[1, 2, 3, 255]]))));
         let content = SLOTS[Place::Modal as usize].panel.lock().unwrap().clone().unwrap().1;
         assert!(matches!(content, Content::Painted(_)));
-        super::show_catalogue(std::sync::Arc::new(|_, _| Some((1, 1, vec![[1, 2, 3, 22]]))));
-        assert!(SLOTS[Place::Catalogue as usize].shown.load(Ordering::Acquire));
         super::hide_modal();
-        assert!(SLOTS[Place::Catalogue as usize].shown.load(Ordering::Acquire));
-        super::hide_catalogue();
         assert!(!SLOTS[Place::Modal as usize].shown.load(Ordering::Acquire));
 
     }

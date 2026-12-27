@@ -5,7 +5,7 @@
 //! buffers have ten bits a colour in PQ over BT.2020, for as long as the program runs: what the engine makes for an ordinary screen is brought there by
 //! the present's shader. From Darner's `hdr.rs` (GPL-3.0-or-later).
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Dxgi::Common::*;
@@ -95,9 +95,27 @@ fn metadata([least, most, whole]: [f32; 3]) -> DXGI_HDR_METADATA_HDR10 {
     }
 }
 
+/// How bright the interface's white is since the player changed it in the menu, the bits of it; 0: as it was at the start.
+static WHITE: AtomicU32 = AtomicU32::new(0);
+
+/// How bright the interface's white is from the next present on. (The game's world stays as it is: the engine makes it for the screen.)
+pub(crate) fn set_white(value: &str) {
+    if let Some(white) = as_white(value) {
+        WHITE.store(white.to_bits(), Relaxed);
+    }
+}
+
+fn as_white(value: &str) -> Option<f32> {
+    nits(Some(value), 80.0, 500.0)
+}
+
 /// `DARNER_HDR_PAPER_WHITE`: how bright the interface's white is, 80 to 500 nits.
-fn white() -> f32 {
-    nits(std::env::var("DARNER_HDR_PAPER_WHITE").ok().as_deref(), 80.0, 500.0).unwrap_or(150.0)
+pub(super) fn white() -> f32 {
+    static AT_FIRST: OnceLock<f32> = OnceLock::new();
+    match WHITE.load(Relaxed) {
+        0 => *AT_FIRST.get_or_init(|| std::env::var("DARNER_HDR_PAPER_WHITE").ok().as_deref().and_then(as_white).unwrap_or(150.0)),
+        bits => f32::from_bits(bits),
+    }
 }
 
 fn nits(text: Option<&str>, least: f32, most: f32) -> Option<f32> {
@@ -185,6 +203,11 @@ mod tests {
         assert_eq!([[1420, 0, 2420, 1080], [4000, 0, 4100, 100], [-500, 0, -400, 100]].map(on), [Some(0), Some(1), Some(0)]);
         // Before there is a window: the first screen, wherever it stands in the list.
         assert_eq!((pick([0, 0, 1, 1], &[B, A]), pick(A, &[])), (Some(1), None));
+    }
+
+    #[test]
+    fn the_interfaces_white_keeps_within_its_bounds() {
+        assert_eq!(["80", " 300 ", "20", "9000", "bright", ""].map(as_white), [Some(80.0), Some(300.0), Some(80.0), Some(500.0), None, None]);
     }
 
     #[test]

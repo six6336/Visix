@@ -27,7 +27,7 @@ A PR that adds, moves or removes a crate, app, tool, top-level doc or `docs/` pa
 - `crates/darner-formats/`: console data formats. Topics: texture layouts, tiling, compressed textures, audio codecs.
 - `crates/darner-game/`: title-specific code. Topics: containers, build identities, hooks, signatures, title settings, button prompts.
 - `crates/darner-gpu/`: D3D12.X on host D3D12. Topics: command lists, GPU memory, heaps, descriptors, pipelines, PSO blobs, shader cache, upscalers, DLSS, FSR, frame generation, ray tracing, HDR, overlay, F1 drawing, device removal, residency, texture streaming, memory budgets, Reflex, latency, screenshots.
-- `crates/darner-hle/`: the console system API. Topics: system modules, input, mouse, audio, saves, storage, DirectStorage, Bink video, networking, kernel, achievements, profiles, Offline Store, trainer.
+- `crates/darner-hle/`: the console system API. Topics: system modules, input, mouse, audio, saves, storage, DirectStorage, Bink video, networking, kernel, achievements, profiles, trainer.
 - `crates/darner-loader/`: runs the title's x86-64 image in-process. Topics: loading, relocation, imports, thunks, TLS, threads, title patches, detours, crash handling.
 - `crates/darner-mp/`: the multiplayer wire protocol and sync engine. Topics: online, protocol, synchronisation.
 - `crates/darner-mp-relay/`: the room-code relay and hole-punching server. Topics: online, room codes, relay, NAT.
@@ -47,7 +47,6 @@ A PR that adds, moves or removes a crate, app, tool, top-level doc or `docs/` pa
 - `tools/descriptor_locks.rs`: descriptor lock benchmark. Topics: lock contention, descriptors.
 - `tools/frame-report/`: compares frame timing windows from a log. Topics: frame times, percentiles, compare runs.
 - `tools/measure/`: turns a measured scene run into a report. Topics: measurement, PresentMon, redacted report.
-- `tools/offline-store/`: packaging for the Offline Store launchers. Topics: Offline Store, launchers.
 - `tools/pr-groups/`: groups open PRs to review together. Topics: PR review, overlap.
 - `tools/queue-report/`: when GPU work was recorded and submitted. Topics: queue timing, submission.
 
@@ -68,5 +67,3 @@ A PR that adds, moves or removes a crate, app, tool, top-level doc or `docs/` pa
 - `docs/achievements.md`: achievements. Topics: unlocks, progress, pause menu.
 - `docs/f1-benchmark.md`: the F1 settings benchmark. Topics: settings advisor, tuning, settings profiles.
 - `docs/dstorage-submit-benchmark.md`: a DirectStorage benchmark. Topics: pending commands, capacity.
-- `docs/offline-store.md`: the Offline Store for players. Topics: Store, unlocks.
-- `docs/offline-store-api.md`: the Offline Store for developers. Topics: catalogue, commerce bindings, ownership.

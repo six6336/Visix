@@ -326,6 +326,35 @@ impl Page {
     pub(super) fn open() -> Page {
         Page::All { names: folder().map(|d| list(&d)).unwrap_or_default(), at: 0 }
     }
+
+    /// The pointer is on line `row`: as `super::tools::List::point`.
+    pub(super) fn point(&mut self, row: usize) -> Option<bool> {
+        match self {
+            // (The "none yet" line is no line to pick.)
+            Page::All { names, at } if row < 2 + names.len().max(1) && !(names.is_empty() && row == 1) => Some(std::mem::replace(at, row) != row),
+            Page::One { at, armed, .. } if row <= ONE_BACK => {
+                let other = std::mem::replace(at, row) != row;
+                *armed &= !other;
+                Some(other)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn the_pointer_picks_a_line_of_the_presets() {
+    let mut all = Page::All { names: Vec::new(), at: 0 };
+    // SAVE, "none yet", BACK.
+    assert_eq!([0, 1, 2, 2, 3].map(|row| all.point(row)), [Some(false), None, Some(true), Some(false), None]);
+    let mut all = Page::All { names: vec!["one".to_owned()], at: 0 };
+    assert_eq!([1, 2, 3].map(|row| all.point(row)), [Some(true), Some(true), None]);
+    // What asked for a second press asks again once the pointer was somewhere else.
+    let mut one = Page::One { name: "one".to_owned(), at: DELETE, armed: true };
+    let armed = |page: &Page| matches!(page, Page::One { armed: true, .. });
+    assert!(one.point(DELETE) == Some(false) && armed(&one));
+    assert!(one.point(LOAD) == Some(true) && !armed(&one));
+    assert_eq!(one.point(ONE_BACK + 1), None);
 }
 
 pub(super) fn view(page: &Page) -> ListView {

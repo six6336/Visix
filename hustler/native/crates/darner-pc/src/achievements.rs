@@ -324,7 +324,7 @@ mod tests {
                 assert!(text_in(all, &format!("achievements.hub.{key}")).is_some(), "{tag}: {key}");
             }
         }
-        assert!(std::ptr::eq(language("pt-BR"), TEXTS[7].1) && std::ptr::eq(language("xx"), TEXTS[0].1));
+        assert!(language("pt-BR") == TEXTS[7].1 && language("xx") == TEXTS[0].1);
         assert_eq!(text_in(r#"  "a": "x \"y\" \u00e9\\","#, "a").as_deref(), Some(r#"x "y" é\"#));
     }
 

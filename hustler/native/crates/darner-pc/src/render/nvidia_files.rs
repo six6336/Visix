@@ -8,11 +8,13 @@
 use std::path::{Path, PathBuf};
 
 pub(super) const NEURAL: &str = "nvngx_dlssnr.dll";
+/// DLSS' own.
+pub(super) const UPSCALER: &str = "nvngx_dlss.dll";
 /// Ray Reconstruction's. (A fetch from before Darner fetched it lacks it, and still counts.)
 pub(super) const RAYS: &str = "nvngx_dlssd.dll";
 /// What `darner get-dlss` fetches: only with all of them did it come to its end.
 const FETCHED: [&str; 8] =
-    ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll", "nvngx_dlss.dll", "nvngx_dlssg.dll"];
+    ["sl.interposer.dll", "sl.common.dll", "sl.dlss.dll", "sl.dlss_g.dll", "sl.reflex.dll", "sl.pcl.dll", UPSCALER, "nvngx_dlssg.dll"];
 
 /// The folders there are, in the order they count.
 pub(super) fn folders() -> Vec<PathBuf> {
@@ -27,7 +29,7 @@ pub(super) fn folders() -> Vec<PathBuf> {
 fn there(named: Option<PathBuf>, programs: &[PathBuf], home: Option<PathBuf>) -> Vec<PathBuf> {
     let has = |folder: &PathBuf, file: &str| folder.join(file).is_file();
     let dlss = programs.iter().map(|p| p.join("dlss"));
-    let beside = programs.iter().filter(|p| has(p, NEURAL) || has(p, "nvngx_dlss.dll")).cloned();
+    let beside = programs.iter().filter(|p| has(p, NEURAL) || has(p, UPSCALER)).cloned();
     let fetched = home.map(|h| h.join("nvidia-sdk").join("Streamline").join("bin").join("x64")).filter(|f| FETCHED.iter().all(|file| has(f, file)));
     let mut all: Vec<PathBuf> = Vec::new();
     for folder in named.into_iter().chain(dlss).chain(beside).chain(fetched).filter(|f| f.is_dir()) {

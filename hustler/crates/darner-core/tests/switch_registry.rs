@@ -3,7 +3,7 @@
 //!
 //! - (a) Every `DARNER_` name the non-test code reads as a whole string literal has a row in the
 //!   doc, unless it is in [`EXEMPT`] (build-time names, with a reason) or in [`NOT_YET_DOCUMENTED`].
-//! - (b) Every name in the doc is read in the code, unless it is in [`BUILT`] (names the code
+//! - (b) Every name in the doc is read in the code, that of the game's Windows program (`native/`) included, unless it is in [`BUILT`] (names the code
 //!   builds with `format!`, so no literal holds them).
 //! - (c) The ratchet: every name in [`NOT_YET_DOCUMENTED`] must still be read and still be
 //!   undocumented. When that stops being true the test says to remove it from the list.
@@ -27,6 +27,8 @@ const EXEMPT: &[(&str, &str)] = &[
     ("DARNER_COMMIT", "build.rs input: the commit the build is made from"),
     ("DARNER_COMMIT_BUILT", "set by the build for the header's text, not read from the user's environment"),
     ("DARNER_BUILD", "set by the build for the header's text, not read from the user's environment"),
+    ("DARNER_ENGINE", "asked for a version that is gone; darner.exe only says so"),
+    ("DARNER_NATIVE_RAW_BY", "set by darner.exe for the native program it starts (`render/rr/made.rs` there), not read from the user's environment"),
 ];
 
 /// Documented names that no literal holds, because the code builds them. Keep it honest: the
@@ -41,13 +43,9 @@ const BUILT: &[&str] = &["DARNER_HUD_SIDE"];
 const BUILT_PATTERNS: &[(&str, &str)] =
     &[("crates/darner-gpu/src/overlay/panels.rs", "format!(\"DARNER_{}\", key.to_ascii_uppercase())")];
 
-/// Documented names that are read nowhere in `crates/` or `apps/` and are meant to be. A name
+/// Documented names that are read nowhere in `crates/`, `apps/` or `native/` and are meant to be. A name
 /// goes here only with its reason (for example "read by a launcher script only").
-const DOCUMENTED_NOT_IN_SOURCE: &[(&str, &str)] = &[
-    ("DARNER_DS_SPEAKER", "read by the native program alone (`native/crates/darner-input`)"),
-    ("DARNER_DS_SPEAKER_VOLUME", "read by the native program alone (`native/crates/darner-input`)"),
-    ("DARNER_PC_CONTROLS", "read by the native program alone (`native/crates/darner-input`)"),
-];
+const DOCUMENTED_NOT_IN_SOURCE: &[(&str, &str)] = &[];
 
 /// Names the non-test code reads that have no row in the doc yet. **May only shrink.** To remove
 /// a name, write its row in `docs/environment-variables.md` from what its reader does.
@@ -172,10 +170,10 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn collect(root: &Path) -> BTreeMap<String, Usage> {
+fn collect(root: &Path, folders: &[&str]) -> BTreeMap<String, Usage> {
     let mut names: BTreeMap<String, Usage> = BTreeMap::new();
     let mut files = Vec::new();
-    for dir in ["crates", "apps"] {
+    for dir in folders {
         rust_files(&root.join(dir), &mut files);
     }
     for path in files {
@@ -235,7 +233,9 @@ fn list(names: &[String]) -> String {
 #[test]
 fn every_read_switch_is_documented_and_every_documented_one_is_read() {
     let root = repo_root();
-    let code = collect(&root);
+    let code = collect(&root, &["crates", "apps"]);
+    // (Its own switches are in `native/docs`; what this doc says of them has to be true all the same.)
+    let native = collect(&root, &["native/crates", "native/apps", "native/truekeys"]);
     let doc = doc_names(&std::fs::read_to_string(root.join(DOC)).expect("docs/environment-variables.md"));
     let exempt: BTreeSet<&str> = EXEMPT.iter().map(|e| e.0).collect();
     let built: BTreeSet<&str> = BUILT.iter().copied().collect();
@@ -257,7 +257,7 @@ fn every_read_switch_is_documented_and_every_documented_one_is_read() {
     // (b) documented, so read
     let unread: Vec<String> = doc
         .iter()
-        .filter(|name| !code.contains_key(*name) && !built.contains(name.as_str()) && !allowed.contains(name.as_str()))
+        .filter(|name| !code.contains_key(*name) && !native.contains_key(*name) && !built.contains(name.as_str()) && !allowed.contains(name.as_str()))
         .cloned()
         .collect();
 
@@ -285,7 +285,7 @@ fn every_read_switch_is_documented_and_every_documented_one_is_read() {
     }
     if !unread.is_empty() {
         message += &format!(
-            "\ndocumented in {DOC}, but no `\"DARNER_X\"` literal in crates/ or apps/ (remove the row, or, if the \
+            "\ndocumented in {DOC}, but no `\"DARNER_X\"` literal in crates/, apps/ or native/ (remove the row, or, if the \
              code builds the name, put it in BUILT, or list it in DOCUMENTED_NOT_IN_SOURCE with a reason):\n{}\n",
             list(&unread)
         );

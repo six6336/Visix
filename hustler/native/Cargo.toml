@@ -10,6 +10,7 @@ members = [
     "crates/darner-deflate",
     "crates/darner-formats",
     "crates/darner-game",
+    "crates/darner-grips",
     "crates/darner-loader",
     "crates/darner-opus",
     "crates/darner-pe",
@@ -42,6 +43,7 @@ darner-pe = { path = "crates/darner-pe" }
 darner-loader = { path = "crates/darner-loader" }
 darner-formats = { path = "crates/darner-formats" }
 darner-game = { path = "crates/darner-game" }
+darner-grips = { path = "crates/darner-grips" }
 darner-tracy = { path = "crates/darner-tracy" }
 darner-deflate = { path = "crates/darner-deflate" }
 # BCPack, AVX2 with scalar fallback (MIT OR Apache-2.0). Verify cache parity before updating.

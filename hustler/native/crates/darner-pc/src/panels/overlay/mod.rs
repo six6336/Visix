@@ -11,7 +11,7 @@ mod look;
 mod small;
 mod specs;
 mod stats;
-mod temps;
+pub(super) mod temps;
 
 pub(super) fn pc() -> String {
     specs::line()
@@ -169,6 +169,8 @@ impl Facts {
             let mut rows = vec![strong("FPS", n.frame.map_or("-".into(), rate), theme::CYAN), metric("FRAME", n.frame.map_or("-".into(), |ms| format!("{ms:.1} MS")), theme::TEXT)];
             // (What the window gets, the engine's own among them. While none are made there is no line.)
             rows.extend(n.shown.map(|shown| metric("WITH FRAME GEN", format!("{shown} FPS"), theme::MINT)));
+            // (More were asked for than the card or its driver makes.)
+            rows.extend(n.less.map(|[asked, shown]| metric("FRAME GEN", format!("{shown}X OF {asked}X"), theme::TEXT)));
             match n.slow.filter(|_| n.last.len() >= ENOUGH) {
                 Some([hundredth, thousandth, longest]) => rows.extend([
                     metric("1% LOW", rate(hundredth) + " FPS", theme::TEXT),

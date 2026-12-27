@@ -33,14 +33,17 @@ pub(super) fn able(can: Map) -> Result<u32, String> {
     }
     if number(c"FrameGeneration.Available") != Some(1) {
         let without = arch() == Arch::AmpereTuring && !crate::mods::unlocker_loaded();
-        return Err(none(without, number(c"FrameGeneration.FeatureInitResult")));
+        return Err(none(without, super::mfg::needs_streamline(), number(c"FrameGeneration.FeatureInitResult")));
     }
     Ok(can.get(slot::GET_U32, c"DLSSG.MultiFrameCountMax").unwrap_or(1).clamp(1, MOST))
 }
 
 /// `without`: the card is of a series NVIDIA makes it for only from the next one on. (The driver says the same of that as of a file that is missing,
-/// and a player with a whole one looked for what was broken.)
-fn none(without: bool, why: Option<u32>) -> String {
+/// and a player with a whole one looked for what was broken.) `unlocker`: another maker's library for such a card is there, but was left out this time.
+fn none(without: bool, unlocker: bool, why: Option<u32>) -> String {
+    if without && unlocker {
+        return "on this card it needs the MFG Unlocker, which works through Streamline only. Set Frame generation pacing to auto or Streamline and start the game again".into();
+    }
     if without {
         return "it needs an RTX 40 or 50, and nothing is missing here. FSR's frame generation runs on this card".into();
     }
@@ -129,10 +132,14 @@ fn only_a_want_of_it_on_the_card_holds_for_every_picture() {
 #[cfg(test)]
 #[test]
 fn a_card_without_it_is_told_so_and_not_of_a_missing_file() {
-    let older = none(true, Some(0xbad0_0001));
+    let older = none(true, false, Some(0xbad0_0001));
     assert!(older.contains("RTX 40") && older.contains("FSR") && !older.contains("dll"), "{older}");
-    let other = none(false, Some(0xbad0_0001));
-    assert!(other.contains("nvngx_dlssg.dll") && other.contains("bad00001"), "{other}");
+    let with_the_mod = none(true, true, Some(0xbad0_0001));
+    assert!(with_the_mod.contains("Frame generation pacing") && with_the_mod.contains("Streamline") && !with_the_mod.contains("RTX 40"), "{with_the_mod}");
+    for unlocker in [false, true] {
+        let other = none(false, unlocker, Some(0xbad0_0001));
+        assert!(other.contains("nvngx_dlssg.dll") && other.contains("bad00001"), "{other}");
+    }
 }
 
 /// What one frame's pictures are made of.

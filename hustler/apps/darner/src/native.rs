@@ -6,15 +6,18 @@
 //! - `darner_native.dll`, `darner-native.exe` and Microsoft's `D3D12\D3D12Core.dll` are carried and written there ([`parts`]);
 //! - `render.pack` is made there once from the game's files ([`making`]);
 //! - `render.raw.pack` is made there for players who want raw reflections (`rr_raw`), beside the other, which stays as it is ([`raw`]);
+//! - `render.more.pack` is made there of programs the game asked for that its own files do not have, as mods bring them ([`more`]);
 //! - `render.pipelines`, the list of the engine's pipelines, is no part of the game's files: only the game having run says it. `darner.exe` carries one,
 //!   and it is joined with what the engine created here ([`making::list`]), so a first start has everything made before play ([`prepare`]). A build
 //!   without that list does without: before play only what needs none is made, and the rest once the first session is over;
 //! - `darner.exe`, the game's program, is made by `darner-native.exe` at every start that finds another version of it;
 //! - what this card's driver makes of the pipelines goes into the cache folder before the first play ([`prepare`]).
 //!
+//! Files the game itself lacks are named before all that, and the player decides ([`files`]).
 //! Where any of this cannot be, the game does not start, and the player is told why.
 
 mod card;
+mod files;
 mod label;
 mod making;
 mod parts;
@@ -40,6 +43,8 @@ const BEGINS: &str = "everything is in place; the game begins";
 const START: Duration = Duration::from_secs(90);
 /// Where the program's log is, in its folder, if it could not be made where we want it (`native/crates/darner-core/src/logging.rs`).
 const LOG_BESIDE: &str = "logs/native.log";
+/// How long converting what mods brought may take. (It is seconds.)
+const PATIENCE_FOR_MODS: Duration = Duration::from_secs(180);
 /// Behind it, or without a log, the program is watched for so long.
 const WATCHED: Duration = Duration::from_secs(10);
 
@@ -131,8 +136,12 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
     let config = darner_core::Config::load()?;
     let named = |what: &str| log.map(|log| log.with_file_name(format!("{}-{what}.log", log.file_stem().unwrap_or_default().to_string_lossy())));
     let job = prepare::Job { program: program.clone(), threads, log: named("native-pipelines"), card, cache: config.cache_dir.clone() };
-    if !runs(&program) {
-        // (Before the long work, so that nobody has to wait for the question.)
+    // (Closed a moment ago, it is still there for a little. All that is done before play would be left out.)
+    if gone(&program, CLOSING) {
+        // (Before the long work, so that nobody has to wait for the question; so is the next.)
+        if !files::go_on(game, folder) {
+            return Ok(());
+        }
         if let Some(data) = crate::title::settings_file(game).as_deref().and_then(Path::parent)
             && !crate::profile_pick::before_play(data)
         {
@@ -165,6 +174,9 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
                 making::forget_raw(folder);
             });
         }
+        // (Nor does it need these.)
+        more(game, folder, &made_for, &config.cache_dir.join("pipelines/pc/programs-wanted.bin"))
+            .unwrap_or_else(|why| println!("native         programs of mods are left out: {why:#}"));
         make_program(game, folder, &program)?;
     }
     // (A game that runs already has read its settings, and may write them.)
@@ -177,6 +189,10 @@ fn native(game: &Path, console: Option<crate::Console>, beside: &Path, folder: &
         run.current_dir(folder)
             .env("DARNER_GAME_DIR", game.parent().context("the game's folder")?)
             .envs(folders([&config.data_dir, &config.cache_dir], darner_core::folders::outside));
+        // (It may start itself again with raw reflections turned on, and has them made by us then.)
+        if let Some(by) = std::env::current_exe().ok().and_then(|own| raw_by(&own, game, &made_for)) {
+            run.env(RAW_BY, by);
+        }
         let models = beside.join("dlss");
         if std::env::var_os("DARNER_DLSS_PATH").is_none() && models.is_dir() {
             run.env("DARNER_DLSS_PATH", models);
@@ -341,8 +357,9 @@ fn watch(mut game: std::process::Child, log: Option<&Path>, folder: &Path) -> Re
                 return Ok(());
             }
             let said = said(log, folder);
-            let why = said.as_ref().and_then(|(_, text)| cannot(text)).unwrap_or_else(|| ended.to_string());
+            let why = said.as_ref().and_then(|(_, text)| cannot(text)).unwrap_or_else(|| in_words(ended.code()).map_or_else(|| ended.to_string(), str::to_owned));
             let its = match said {
+                None if wrong_library(ended.code()) => strange_libraries(folder),
                 Some((at, _)) => format!(" (its log: {})", at.display()),
                 None if log.is_some() => match label::says(&folder.join(PROGRAM)) {
                     Some(why) => format!(" ({why})"),
@@ -358,6 +375,30 @@ fn watch(mut game: std::process::Child, log: Option<&Path>, folder: &Path) -> Re
         std::thread::sleep(Duration::from_millis(200));
     }
     Ok(())
+}
+
+/// What an exit code of the game's stands for, where the number alone helps nobody: the one it ends with once the card is lost.
+fn in_words(code: Option<i32>) -> Option<&'static str> {
+    const REMOVED: i32 = 0x887A_0005_u32 as i32;
+    (code == Some(REMOVED)).then_some("the graphics card or its driver stopped answering. Restart the PC, then start the game again")
+}
+
+/// Windows could not put the program together: a library lacks what is asked of it, is missing, or is no 64-bit one.
+fn wrong_library(code: Option<i32>) -> bool {
+    const CODES: [u32; 3] = [0xC000_0139, 0xC000_0135, 0xC000_007B];
+    code.is_some_and(|code| CODES.contains(&(code as u32)))
+}
+
+/// The libraries in the program's folder that are none of ours: Windows takes them in place of its own.
+fn strange_libraries(folder: &Path) -> String {
+    const OURS: [&str; 2] = ["darner_native.dll", "darner_nvngx.dll"];
+    let files = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|file| file.file_name().into_string().ok());
+    let mut names: Vec<_> = files.filter(|name| name.to_ascii_lowercase().ends_with(".dll") && !OURS.iter().any(|ours| name.eq_ignore_ascii_case(ours))).collect();
+    names.sort_unstable();
+    if names.is_empty() {
+        return " (Windows found a library it needs missing or damaged: install Microsoft's Visual C++ Redistributable for x64 again)".to_owned();
+    }
+    format!(" (Windows could not use a library it found. These are not Darner's: {}. Move them out of {} and start again)", names.join(", "), folder.display())
 }
 
 /// What the program has said so far, and where: in the log it was given, else in the one beside it.
@@ -416,14 +457,37 @@ fn wants_raw(settings: Option<&Path>, asked: impl Fn(&str) -> Option<String>) ->
     [("ray_reconstruction", "DARNER_RR"), ("rr_raw", "DARNER_RR_RAW")].iter().all(|(key, var)| is_on(asked(var).as_deref(), kept(key).as_deref()))
 }
 
-/// Has the raw forms of the programs behind the reflections made, in a process of its own: what the converter is told of the card counts for all of a
-/// process. (Some seconds, without a window.)
+/// How the native program has the raw forms made if it finds them missing (`render/rr/made.rs` there): this program, the game's and what they are made
+/// for, with a sign between them that no path has.
+const RAW_BY: &str = "DARNER_NATIVE_RAW_BY";
+
+fn raw_by(own: &Path, game: &Path, build: &str) -> Option<String> {
+    Some([own.to_str()?, game.to_str()?, build].join("|"))
+}
+
+/// Has the raw forms of the programs behind the reflections made.
 fn raw(game: &Path, folder: &Path, build: &str) -> Result<()> {
+    println!("native         made from the game's files now: the programs for raw reflections");
+    unseen("native-raw", game, folder, build)
+}
+
+/// Has the programs converted that the game asked for in vain in earlier runs, if there are new ones: its own files do not have them, so mods brought
+/// them. `wanted`: where the native program wrote them down.
+fn more(game: &Path, folder: &Path, build: &str, wanted: &Path) -> Result<()> {
+    let new = programs::gather(folder, wanted)?;
+    if !making::wants_more(folder, build, new > 0) {
+        return Ok(());
+    }
+    println!("native         programs the game's own files do not have are converted now ({new} new): mods bring such");
+    unseen("native-more", game, folder, build).inspect_err(|_| making::no_more(folder, build))
+}
+
+/// Has a few programs made in a process of its own: what the converter is told of the card counts for all of a process. (Some seconds, without a window.)
+fn unseen(what: &str, game: &Path, folder: &Path, build: &str) -> Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    println!("native         made from the game's files now: the programs for raw reflections");
     let mut other = Command::new(std::env::current_exe()?);
-    let ended = other.arg("native-raw").args([game, folder]).arg(build).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output()?;
+    let ended = other.arg(what).args([game, folder]).arg(build).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output()?;
     let said = String::from_utf8_lossy(&ended.stdout);
     said.lines().filter(|line| line.starts_with("native ")).for_each(|line| println!("{line}"));
     if !ended.status.success() {
@@ -438,6 +502,21 @@ fn runs(program: &Path) -> bool {
     std::fs::OpenOptions::new().write(true).open(program).is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
+/// How long a game that was closed may take to be gone.
+const CLOSING: Duration = Duration::from_secs(8);
+
+/// Whether the program is not running, or no longer after `most`.
+fn gone(program: &Path, most: Duration) -> bool {
+    let since = Instant::now();
+    while runs(program) {
+        if since.elapsed() >= most {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
 /// What a start has done in a process of its own (`darner native-...`, not for players): its exit code. `None`: this process is something else.
 pub(crate) fn helper() -> Option<i32> {
     let mut given = std::env::args_os().skip(1);
@@ -447,7 +526,9 @@ pub(crate) fn helper() -> Option<i32> {
     darner_core::logging::init();
     let came = match (&*what, &given[..]) {
         ("native-card", []) => {
+            card::say_where_it_crashes();
             crate::agility::choose();
+            card::windows_own_libraries();
             // (As the native program does before its device, or a card would be sent away here that has them there.)
             crate::agility::ask_for_upload_heaps();
             println!("{}", card::look());
@@ -456,6 +537,15 @@ pub(crate) fn helper() -> Option<i32> {
         ("native-ready", [game]) => ready(game),
         ("native-make", [game, folder, build]) => making::all(game, folder, &build.to_string_lossy(), &making::STEPS).map(|()| 0),
         ("native-raw", [game, folder, build]) => making::raw(game, folder, &build.to_string_lossy()).map(|()| 0),
+        ("native-more", [game, folder, build]) => {
+            // (What a mod brings may be anything: the game does not wait for ever for it.)
+            std::thread::spawn(|| {
+                std::thread::sleep(PATIENCE_FOR_MODS);
+                println!("{}not done within {} s", preload_ui::FAILED, PATIENCE_FOR_MODS.as_secs());
+                std::process::exit(1);
+            });
+            making::more(game, folder, &build.to_string_lossy()).map(|()| 0)
+        }
         ("native-prepare", job) => prepare::Job::read(job).and_then(|job| job.before_play()),
         ("native-later", job) => prepare::Job::read(job).and_then(|job| job.behind_the_game()),
         _ => return None,
@@ -511,6 +601,33 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_game_that_is_closing_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let at = Scratch::new("gone");
+        let program = at.0.join("darner.exe");
+        assert!(gone(&program, Duration::ZERO), "there is none yet");
+        std::fs::write(&program, b"MZ").unwrap();
+        assert!(gone(&program, Duration::ZERO));
+        // Held as Windows holds the file of a program that runs: nobody may write it.
+        let held = || std::fs::OpenOptions::new().read(true).share_mode(1).open(&program).unwrap();
+        let running = held();
+        assert!(!gone(&program, Duration::from_millis(250)));
+        drop(running);
+        let closing = held();
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(closing);
+        });
+        assert!(gone(&program, Duration::from_secs(20)));
+        ends.join().unwrap();
+    }
+
+    #[test]
+    fn the_native_program_is_told_who_makes_the_raw_forms() {
+        assert_eq!(raw_by(Path::new(r"C:\a b\darner.exe"), Path::new(r"D:\g\game.exe"), "0f nvidia-32").as_deref(), Some(r"C:\a b\darner.exe|D:\g\game.exe|0f nvidia-32"));
     }
 
     #[test]
@@ -590,8 +707,22 @@ mod tests {
         let why = watch(ends("1"), Some(&log), &at.0).unwrap_err().to_string();
         assert!(why.starts_with("the game ended while starting: a crash at darner.exe+0x12 (its log: "), "{why}");
         assert!(watch(ends("3"), None, &at.0).unwrap_err().to_string().contains('3'));
+        // The card was lost: in words, not as a number.
+        std::fs::write(&log, "INFO one\nERROR darner_pc::system::ending: host GPU device removed: a present\n").unwrap();
+        let why = watch(ends(&(0x887A_0005_u32 as i32).to_string()), Some(&log), &at.0).unwrap_err().to_string();
+        assert!(why.contains("Restart the PC") && why.contains("its log: ") && !why.contains("0x887"), "{why}");
+        assert_eq!([None, Some(1), Some(0)].map(in_words), [None; 3]);
         // Without that log: the one beside the program, or that there is none.
         let none = at.0.join("none.log");
+        // Another program's library is in the way: it is named, ours are not.
+        let wrong = || ends(&(0xC000_0139_u32 as i32).to_string());
+        let why = watch(wrong(), Some(&none), &at.0).unwrap_err().to_string();
+        assert!(why.contains("Visual C++"), "{why}");
+        for name in ["darner_native.dll", "winmm.dll", "DXGI.DLL", "notes.txt"] {
+            std::fs::write(at.0.join(name), "").unwrap();
+        }
+        let why = watch(wrong(), Some(&none), &at.0).unwrap_err().to_string();
+        assert!(why.contains("not Darner's: DXGI.DLL, winmm.dll. Move them out of "), "{why}");
         let why = watch(ends("1"), Some(&none), &at.0).unwrap_err().to_string();
         assert!(why.contains("it left no log"), "{why}");
         std::fs::create_dir_all(at.0.join("logs")).unwrap();

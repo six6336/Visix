@@ -7,7 +7,7 @@ use crate::settings::{self, Shown};
 /// Rows by Darner's name for them, and the setting where it has another one here.
 const NAMES: &[(&str, &str)] = &[("sharpener", "upscaler_sharpener"), ("screen_gradient", "dark_edges")];
 
-fn name(row: &str) -> &str {
+pub(crate) fn name(row: &str) -> &str {
     NAMES.iter().find(|(of, _)| *of == row).map_or(row, |(_, name)| name)
 }
 
@@ -30,7 +30,7 @@ const WORDS: &[(&str, &str, &str)] = &[
 ];
 
 /// Which of the setting's choices a value of the row is; the inner nothing: none, so that it is what it is by itself. Nothing: there is no such choice.
-fn choice(row: &str, value: &str, of: &Setting) -> Option<Option<usize>> {
+pub(crate) fn choice(row: &str, value: &str, of: &Setting) -> Option<Option<usize>> {
     let find = |word: &str| of.choices.iter().position(|c| c.text.eq_ignore_ascii_case(word));
     let word = WORDS.iter().find(|(r, v, _)| (*r, *v) == (row, value)).map_or(value, |(.., word)| word);
     if row == "leave_out" && !value.is_empty() {

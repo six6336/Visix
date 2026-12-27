@@ -6,7 +6,8 @@ By Kenney (www.kenney.nl), public domain (Creative Commons Zero). License text:
 `assets/kenney/License.txt`.
 
 - `assets/kenney/`: controller button pictures (Xbox Series set) and the mouse scroll picture,
-  used as they are.
+  used as they are. Nintendo's Switch Pro Controller / paired Joy-Con pictures are those Xbox
+  Series pictures with their labels replaced, in `tools/build_icon_library.py`.
 - `assets/keycaps/`: the keyboard and mouse keycaps are Kenney's "Keyboard & Mouse" pictures with
   their see-through labels filled dark and their content scaled up 20%.
 

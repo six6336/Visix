@@ -63,6 +63,12 @@ const OWN_TRIGGER_STRENGTHS: &[(&str, &str)] = &[
     ("19", "19"), ("20", "20"),
 ];
 
+/// How far the camera turns, of what the controller does.
+const GYRO_AIMS: &[(&str, &str)] = &[
+    ("100", "100%"), ("off", "menu.choice.off"), ("25", "25%"), ("50", "50%"), ("75", "75%"), ("125", "125%"), ("150", "150%"), ("200", "200%"), ("250", "250%"),
+    ("300", "300%"),
+];
+
 /// The light bar's colour while one of the two people is played.
 const OWN_LIGHTBARS: &[(&str, &str)] = &[
     ("same", "look.lightbar.follows"),
@@ -130,6 +136,11 @@ const fn same(a: &str, b: &str) -> bool {
 /// A row's text (`what`: "label" or "about"). Some rows share one, and where Darner's classic way has a row that means another thing here, there is a
 /// text for here.
 pub(super) fn words(row: &str, what: &str) -> &'static str {
+    words_key(row, what).and_then(|key| crate::panels::f1::base::core::i18n::lookup(&key)).unwrap_or("?")
+}
+
+/// The name of that text.
+pub(super) fn words_key(row: &str, what: &str) -> Option<String> {
     let of = match (row, what) {
         ("ds_aim_trigger" | "ds_shoot_trigger" | "ds_brake_trigger" | "ds_gas_trigger", "about") => "ds_own_trigger",
         ("ds_lightbar_first" | "ds_lightbar_second", "about") => "ds_lightbar_own",
@@ -137,8 +148,8 @@ pub(super) fn words(row: &str, what: &str) -> &'static str {
         ("ds_swipe_up_hold" | "ds_swipe_down_hold" | "ds_swipe_left_hold" | "ds_swipe_right_hold", "about") => "ds_swipe_hold",
         _ => row,
     };
-    let there = |end: &str| crate::panels::f1::base::core::i18n::lookup(&format!("look.start.{of}.{what}{end}"));
-    there(".native").or_else(|| there("")).unwrap_or("?")
+    let there = |end: &str| Some(format!("look.start.{of}.{what}{end}")).filter(|key| crate::panels::f1::base::core::i18n::lookup(key).is_some());
+    there(".native").or_else(|| there(""))
 }
 
 /// Rows that only Expert shows, or the page of the controls would be a long one for everybody.
@@ -294,7 +305,13 @@ pub(super) const STARTS: &[Start] = &[
     Start {
         key: "prompts",
         store: Store::Menu,
-        values: &[("auto", "menu.choice.auto"), ("xbox", "Xbox"), ("playstation", "PlayStation"), ("keys", "look.prompts.keys")],
+        values: &[
+            ("auto", "menu.choice.auto"),
+            ("xbox", "Xbox"),
+            ("playstation", "PlayStation"),
+            ("nintendo", "Nintendo"),
+            ("keys", "look.prompts.keys"),
+        ],
         first: Some("DARNER_PROMPTS"),
     },
     Start {
@@ -385,6 +402,8 @@ pub(super) const STARTS: &[Start] = &[
     Start { key: "ds_swipe_down_hold", store: Store::Menu, values: &swipes("off"), first: None },
     Start { key: "ds_swipe_left_hold", store: Store::Menu, values: &swipes("off"), first: None },
     Start { key: "ds_swipe_right_hold", store: Store::Menu, values: &swipes("off"), first: None },
+    Start { key: "sc_haptics", store: Store::Menu, values: ON_OFF, first: None },
+    Start { key: "sc_gyro", store: Store::Menu, values: GYRO_AIMS, first: None },
     Start { key: "mfg_unlocker", store: Store::Menu, values: OFF_ON, first: Some("DARNER_MFG_UNLOCKER") },
     // Automatic (nothing kept): `crate::panels::f1::base::gpu::slfg` picks, Streamline on Windows when its files
     // are complete, else Darner's own path. Darner's path is kept as `darner`, not as the
@@ -460,7 +479,7 @@ pub(super) const STARTS: &[Start] = &[
     },
     Start { key: "hdr", store: Store::Menu, values: OFF_ON, first: Some("DARNER_HDR") },
     // F1 > Display and info > Output: HDR's paper white (menus and HUD) and peak brightness,
-    // `DARNER_HDR_PAPER_WHITE` / `DARNER_HDR_MAX_NITS` (`crate::panels::f1::base::gpu::hdr`), from the next start.
+    // `DARNER_HDR_PAPER_WHITE` / `DARNER_HDR_MAX_NITS` (`crate::render::hdr`): the first at once, the second from the next start.
     Start {
         key: "hdr_paper_white",
         store: Store::Menu,
@@ -558,6 +577,8 @@ pub(super) const STARTS: &[Start] = &[
         first: Some("DARNER_RAM_TRIM"),
     },
     Start { key: "pipeline_release", store: Store::Menu, values: ON_OFF, first: Some("DARNER_PIPELINE_RELEASE") },
+    // One of two chiplets for the game (`crate::system::cores`).
+    Start { key: "cores", store: Store::Menu, values: &[("free", "menu.choice.off"), ("ccd", "menu.choice.on")], first: Some("DARNER_CORES") },
     Start { key: "audio_heap_lock", store: Store::Menu, values: OFF_ON, first: Some("DARNER_AUDIO_HEAP_LOCK") },
     // Darner's PRECOMPILE WORKERS (Tools): the workers of the next shader preload
     // (`darner preload`, `DARNER_PRELOAD_JOBS`); auto is each step's own default.
@@ -684,6 +705,18 @@ pub(super) const STARTS: &[Start] = &[
         ],
         first: Some("DARNER_ASPECT"),
     },
+    Start {
+        key: "ultrawide",
+        store: Store::Menu,
+        values: &[("auto", "menu.choice.auto"), ("enabled", "look.value.uw_enabled"), ("disabled", "look.value.uw_disabled")],
+        first: None,
+    },
+    Start {
+        key: "ultrawide_scale",
+        store: Store::Menu,
+        values: &[("100", "100%"), ("80", "80%"), ("120", "120%")],
+        first: None,
+    },
     // Supersampling (`crate::panels::f1::base::core::supersample`): the title's output at the Resolution times the
     // factor, filtered down to the window at the present.
     Start {
@@ -735,6 +768,8 @@ pub(super) const STARTS: &[Start] = &[
     // Shown by default, unlike the rows above: off (`DARNER_NO_HEAT_HAZE=1`) leaves out the
     // shimmer alone, where the Lighting tab's `leave_out` also skips the heap defrag.
     Start { key: "heat_haze", store: Store::Menu, values: ON_OFF, first: Some("DARNER_NO_HEAT_HAZE") },
+    // The pattern in fog and smoke evened out (`crate::render::smooth`): off by default, at once.
+    Start { key: "fog_filter", store: Store::Menu, values: OFF_ON, first: Some("DARNER_FOG_FILTER") },
     // DLSS Ray Reconstruction (`DARNER_RR=1`): off by default, at the next start.
     Start { key: "ray_reconstruction", store: Store::Menu, values: OFF_ON, first: Some("DARNER_RR") },
     // Its model (`DARNER_RR_PRESET`): NGX's own pick by default, shown as F (what it picks on a
@@ -747,6 +782,8 @@ pub(super) const STARTS: &[Start] = &[
     },
     // Its raw reflections (`DARNER_RR_RAW`): off by default, at the next start.
     Start { key: "rr_raw", store: Store::Menu, values: OFF_ON, first: Some("DARNER_RR_RAW") },
+    // What water mirrors gathered from its rays (`crate::render::smooth`): off by default, at once.
+    Start { key: "water_filter", store: Store::Menu, values: OFF_ON, first: Some("DARNER_WATER_FILTER") },
     Start {
         key: "weather",
         store: Store::Menu,
@@ -1323,28 +1360,6 @@ pub(super) fn set(s: &mut State, i: usize, to: usize) {
     tracing::info!("settings       menu: {} at the next start -> {}", o.key, name(o.values[to].1));
 }
 
-/// Alt+Enter switched the window (`crate::panels::f1::base::gpu::on_alt_enter`): the display
-/// mode is kept as the menu's row keeps it, so the row shows what is on the
-/// screen and the next start opens in it. Nothing is kept while the
-/// environment or the command line fixes the option, as it goes first at the
-/// next start anyway.
-pub(super) fn alt_enter_switched(s: &mut State, borderless: bool) {
-    let Some(i) = STARTS.iter().position(|o| o.key == "display_mode") else {
-        return;
-    };
-    if fixed(i) {
-        return;
-    }
-    let o = &STARTS[i];
-    let wanted = if borderless { "borderless" } else { "windowed" };
-    let to = o.values.iter().position(|(v, _)| *v == wanted).unwrap_or(0);
-    if current(s, i) == to {
-        return;
-    }
-    menu::set_value(s, o.key, (to != 0).then_some(o.values[to].0));
-    tracing::info!("settings       Alt+Enter: display_mode -> {} (kept for the next start)", name(o.values[to].1));
-}
-
 // ---------------------------------------------------------------- restart
 
 /// Starts darner again with the same command line and ends this run. The
@@ -1352,6 +1367,39 @@ pub(super) fn alt_enter_switched(s: &mut State, borderless: bool) {
 /// run reads that file again. False if the new run could not be started.
 pub(super) fn restart() -> bool {
     restart_then(None)
+}
+
+/// Whether Intel's files are on their way ([`fetch_xess_and_restart`]).
+static FETCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn fetches_xess() -> bool {
+    FETCHING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Has Intel's files for XeSS fetched behind the game and starts it again once they are there. Without them it goes on, and the player is told.
+/// False if there is nobody to do it.
+pub(super) fn fetch_xess_and_restart() -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if FETCHING.swap(true, Relaxed) {
+        return true;
+    }
+    let work = || {
+        let said = crate::render::xess::fetch();
+        match &said {
+            Ok(()) => tracing::info!("settings       menu: Intel's files for XeSS were fetched"),
+            Err(why) => tracing::warn!("settings       menu: Intel's files for XeSS were not fetched: {why}"),
+        }
+        FETCHING.store(false, Relaxed);
+        if said.is_err() || !restart() {
+            let key = if said.is_err() { "look.fetch_xess.failed" } else { "look.save_restart.failed" };
+            crate::panels::lasting_notice("XeSS", crate::panels::f1::base::core::i18n::text(key));
+        }
+    };
+    let begun = std::thread::Builder::new().name("fetches XeSS".into()).spawn(work).is_ok();
+    if !begun {
+        FETCHING.store(false, Relaxed);
+    }
+    begun
 }
 
 /// F1's PRELOAD SHADERS (Darner's Tools action): keeps the list of the

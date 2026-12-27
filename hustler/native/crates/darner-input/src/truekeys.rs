@@ -5,6 +5,7 @@
 //! Its keys are in `truekeys.ini` in Darner's folder, which it reads again within a second of a change. Darner's own controls are off meanwhile: both
 //! would answer the same key, and hook the same places.
 
+use std::collections::BTreeMap;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -57,8 +58,23 @@ fn first(beside: Option<String>, before: Option<(f32, bool)>) -> String {
 fn begin(game: &Path) -> std::io::Result<()> {
     let Some(file) = file() else { return Ok(()) };
     if file.exists() {
-        if let Some(text) = boosting(&text_of(&file)?) {
+        let theirs = text_of(&file)?;
+        let boosts = boosting(&theirs);
+        if boosts.is_some() {
             tracing::info!(file = %file.display(), "keyboard and mouse: the key for nitro has the horn's action with it now, without which it did nothing");
+        }
+        let turns = turning(boosts.as_ref().unwrap_or(&theirs));
+        if let Some(how) = unlike(&theirs) {
+            tracing::info!(file = %file.display(), "keyboard and mouse: truekeys.ini is not the usual one: {how}");
+        }
+        if turns.is_some() {
+            tracing::info!(file = %file.display(), "keyboard and mouse: I J K L are the right stick in stores and on screens now");
+        }
+        let leans = leaning(turns.as_ref().or(boosts.as_ref()).unwrap_or(&theirs));
+        if leans.is_some() {
+            tracing::info!(file = %file.display(), "keyboard and mouse: Num8 and Num5 lean on motorbikes and bicycles now");
+        }
+        if let Some(text) = leans.or(turns).or(boosts) {
             crate::mnk::save_atomic(&file, &text)?;
         }
         return Ok(());
@@ -66,6 +82,43 @@ fn begin(game: &Path) -> std::io::Result<()> {
     let beside = text_of(&game.join(FILE)).ok();
     tracing::info!(file = %file.display(), taken_over = beside.is_some(), "keyboard and mouse: truekeys.ini is made");
     crate::mnk::save_first(&file, &first(beside, crate::mnk::look_before()))
+}
+
+/// The lines of a file that set something, but for those about the mouse: section, name, and what it says.
+fn lines_of(text: &str) -> BTreeMap<(String, String), String> {
+    let mut section = String::new();
+    let mut lines = BTreeMap::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(name) = line.strip_prefix('[') {
+            section = name.split(']').next().unwrap_or("").trim().to_ascii_lowercase();
+        } else if let Some((name, what)) = line.split_once('=').filter(|_| section != "mouse") {
+            let what = what.split_whitespace().collect::<Vec<_>>().join(" ").to_ascii_lowercase();
+            // (A key may have several lines: on foot, in a car, in the menus.)
+            let all: &mut String = lines.entry((section.clone(), name.trim().to_ascii_lowercase())).or_default();
+            all.push_str(&what);
+            all.push('\n');
+        }
+    }
+    lines
+}
+
+/// What sets a player's file apart from the usual one, for the log: a file from an older version, or one that came from somewhere else, has keys that
+/// do nothing, and nobody sees why. `None`: they say the same.
+fn unlike(theirs: &str) -> Option<String> {
+    let (usual, theirs) = (lines_of(USUAL), lines_of(theirs));
+    let of = |(section, name): &(String, String)| format!("[{section}] {name}");
+    let missing: Vec<_> = usual.keys().filter(|key| !theirs.contains_key(*key)).map(of).collect();
+    let other: Vec<_> = usual.iter().filter(|(key, what)| theirs.get(*key).is_some_and(|its| its != *what)).map(|(key, _)| of(key)).collect();
+    if missing.is_empty() && other.is_empty() {
+        return None;
+    }
+    let some = |of: &[String]| match of {
+        [] => String::new(),
+        [some @ .., last] if some.len() < 8 => format!(" ({}{}{last})", some.join(", "), if some.is_empty() { "" } else { ", " }),
+        _ => format!(" ({} …)", of[..8].join(", ")),
+    };
+    Some(format!("of its {} keys {} are missing{} and {} say something else{}", usual.len(), missing.len(), some(&missing), other.len(), some(&other)))
 }
 
 /// A file made before the usual one had it, with the horn's action beside the boost's: alone, as a key of the game's own, the boost does nothing.
@@ -110,6 +163,62 @@ fn boosting(text: &str) -> Option<String> {
     lines.splice(at + 1..at + 1, new);
     let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
     Some(lines.join(end) + end)
+}
+
+/// A file made before the usual one had them, with its keys for the right stick on foot. `None`: one of the four is the player's for something else, or
+/// the file has a key for that stick already.
+fn turning(text: &str) -> Option<String> {
+    const STICK: [&str; 3] = ["SCRIPT_RIGHT_AXIS_", "FRONTEND_RIGHT_AXIS_", "GAME_MENU_RIGHT_AXIS_"];
+    const KEYS: [&str; 4] = ["I", "J", "K", "L"];
+    let mut foot = None;
+    for (n, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if let Some(name) = line.strip_prefix('[') {
+            if name.split([']', ':']).next().unwrap_or("").trim().eq_ignore_ascii_case("foot") {
+                foot = Some(n);
+            }
+            continue;
+        }
+        let Some((its, what)) = line.split_once('=') else { continue };
+        // (`key:J` as well, and a setting that is a key.)
+        let named = its.split(|c: char| !c.is_ascii_alphanumeric()).chain(what.split_whitespace().map(|w| w.rsplit(':').next().unwrap_or(w)));
+        if named.into_iter().any(|w| KEYS.iter().any(|k| w.eq_ignore_ascii_case(k))) || STICK.iter().any(|s| what.contains(s)) || what.contains("pad:RS_") {
+            return None;
+        }
+    }
+    let at = foot? + 1;
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    let mut new = vec!["# The right stick in stores and on screens, put in by Darner. (To have none: J = with nothing behind it.)".to_owned()];
+    new.extend(USUAL.lines().filter(|line| line.contains(STICK[0])).map(str::to_owned));
+    lines.splice(at..at, new);
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    Some(lines.join(end) + end)
+}
+
+/// A file made before the usual one had it, with the lean's own actions on the keys that pressed the pad's stick for it, which does not lean.
+/// `None`: those keys are the player's for something else, or the file has no such actions.
+fn leaning(text: &str) -> Option<String> {
+    const KEYS: [(&str, &str, &str); 2] = [("Num8", "pad:LS_UP", "@LEAN_FORWARD"), ("Num5", "pad:LS_DOWN", "@LEAN_BACK")];
+    if !KEYS.iter().all(|(_, _, group)| text.lines().any(|line| named(line, group).is_some())) {
+        return None;
+    }
+    let mut section = "";
+    let mut changed = false;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            let bare = line.split('#').next().unwrap_or("").trim();
+            if let Some(name) = bare.strip_prefix('[') {
+                section = name.split([']', ':']).next().unwrap_or("").trim();
+            }
+            let vehicle = ["vehicle", "motorbike", "bicycle"].iter().any(|s| section.eq_ignore_ascii_case(s));
+            let its = KEYS.iter().find(|(key, stick, _)| vehicle && bare.split_once('=').is_some_and(|(k, what)| k.trim().eq_ignore_ascii_case(key) && what.trim().eq_ignore_ascii_case(stick)));
+            changed |= its.is_some();
+            its.map_or_else(|| line.to_owned(), |(key, _, group)| format!("{key} = {group}"))
+        })
+        .collect();
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    changed.then(|| lines.join(end) + end)
 }
 
 /// Whether a key of the file's section `[native]` has an action.
@@ -266,6 +375,24 @@ mod tests {
     }
 
     #[test]
+    fn the_log_says_how_a_file_differs_from_the_usual_one() {
+        assert_eq!(unlike(USUAL), None);
+        assert_eq!(unlike(&with(USUAL, "sensitivity", "2.50").replace('\n', "\r\n")), None, "the mouse is the player's");
+        let map = USUAL.lines().find(|line| line.starts_with("M = MAP")).expect("the map's key");
+        let total = lines_of(USUAL).len();
+        assert!(total > 50, "{total}");
+        // One of the key's lines, the others are there: it says something else.
+        for other in ["", "M = SOMETHING"] {
+            assert_eq!(unlike(&USUAL.replacen(map, other, 1)).as_deref(), Some(&*format!("of its {total} keys 0 are missing and 1 say something else ([native] m)")));
+        }
+        // Without any it is missing.
+        let gone: String = USUAL.lines().filter(|line| !line.starts_with("M =")).map(|line| format!("{line}\n")).collect();
+        assert!(unlike(&gone).is_some_and(|how| how.contains("[native] m") && how.ends_with(") and 0 say something else")), "{:?}", unlike(&gone));
+        let empty = unlike("").expect("everything is missing");
+        assert!(empty.contains(&format!("{total} are missing (")) && empty.contains(" …)") && empty.len() < 600, "{empty}");
+    }
+
+    #[test]
     fn a_file_from_before_gets_its_boost() {
         // The usual one as it was, with a player's own change in it.
         let before: String = with(USUAL, "sensitivity", "2.50")
@@ -290,6 +417,40 @@ mod tests {
         // His own key for it.
         let own = boosting("[native]\nN = PHONE VEH_CAR_BOOST\n[vehicle]\nA = @STEER_LEFT\n").unwrap();
         assert!(own.starts_with("[native]\nN = PHONE VEH_CAR_BOOST\n[vehicle]\n# Nitro") && own.ends_with("\nN = VEH_CAR_BOOST VEH_HORN\nA = @STEER_LEFT\n"), "{own}");
+    }
+
+    #[test]
+    fn a_file_from_before_gets_keys_for_the_right_stick() {
+        let before: String = with(USUAL, "sensitivity", "2.50").lines().filter(|l| !l.contains("SCRIPT_RIGHT_AXIS_")).map(|l| format!("{l}\r\n")).collect();
+        let after = turning(&before).expect("they are put in");
+        let new: Vec<_> = after.lines().filter(|l| !before.lines().any(|b| b == *l)).collect();
+        assert_eq!(new.iter().skip(1).map(|l| &l[..4]).collect::<Vec<_>>(), ["J = ", "L = ", "I = ", "K = "], "{new:?}");
+        assert_eq!((after.lines().count(), value(&after, "sensitivity")), (before.lines().count() + 5, Some("2.50")));
+        assert!(after.lines().skip_while(|l| *l != "[foot]").nth(2).unwrap().starts_with("J = SCRIPT_RIGHT_AXIS_X*-1 ") && !after.replace("\r\n", "").contains('\n'));
+        // Once, and not in the usual one.
+        assert_eq!((turning(&after), turning(USUAL)), (None, None));
+        // Who has something on one of the keys, or a key for the stick, is left alone.
+        for own in ["[common]\nj = PHONE\n", "[foot]\nJ =\n", "[options]\npressure_key = K\n", "[foot]\nX = tap:key:L\n", "[foot]\nLShift+I = PHONE\n", "[foot]\nN = SCRIPT_RIGHT_AXIS_X\n", "[foot]\nN = pad:RS_LEFT\n"] {
+            assert_eq!(turning(&format!("[foot]\nW = MOVE_UP_ONLY\n{own}")), None, "{own}");
+        }
+        assert_eq!(turning("[vehicle]\nW = VEH_ACCELERATE\n"), None);
+        // (Its other sections' names for the wheel's stick are none of this.)
+        assert!(turning("[foot : common]\nW = tap:HUD_QUICK_SELECT_RIGHT_AXIS_Y # J\n").is_some());
+    }
+
+    #[test]
+    fn a_file_from_before_leans_with_the_actions_for_it() {
+        let own = with(USUAL, "sensitivity", "2.50").replace("\r\n", "\n");
+        let before = own.replace("Num8 = @LEAN_FORWARD", "Num8 = pad:LS_UP").replace("Num5 = @LEAN_BACK", "Num5 = pad:LS_DOWN   # back");
+        assert_ne!(before, own);
+        assert_eq!(leaning(&before.replace('\n', "\r\n")), Some(own.replace('\n', "\r\n")));
+        // Once, not in the usual one, and only what was the usual one's.
+        assert_eq!((leaning(&own), leaning(USUAL)), (None, None));
+        let groups = "[groups]\n@LEAN_FORWARD = A\n@LEAN_BACK = B\n";
+        assert_eq!(leaning(&format!("{groups}[vehicle]\nNum8 = PHONE\nX = pad:LS_UP\n[foot]\nNum8 = pad:LS_UP\n")), None);
+        assert_eq!(leaning("[vehicle]\nNum8 = pad:LS_UP\n"), None);
+        let new = leaning(&format!("{groups}[motorbike : vehicle]\nnum8 = PAD:LS_UP\n")).unwrap();
+        assert!(new.ends_with("[motorbike : vehicle]\nNum8 = @LEAN_FORWARD\n"), "{new}");
     }
 
     #[test]

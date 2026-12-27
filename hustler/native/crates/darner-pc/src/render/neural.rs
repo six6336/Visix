@@ -72,7 +72,7 @@ static WORKED: AtomicBool = AtomicBool::new(false);
 /// The card's device is gone. If the model had a part in this session, the next start is without it, unless the report names something else.
 pub(super) fn lost() {
     if ASKED.load(Relaxed) && WORKED.load(Relaxed) && !super::crash::blamed() {
-        crate::settings::off_after_loss("neural_rendering");
+        crate::settings::off_after_loss(&["neural_rendering"]);
     }
 }
 
@@ -572,17 +572,106 @@ struct Made {
     out: ID3D12Resource,
 }
 
+enum Frame {
+    Worked { reset: bool },
+    NoInputs,
+    Failed,
+}
+
+#[derive(Default)]
+struct Counts {
+    processed: u32,
+    missing: u32,
+    failed: u32,
+    resets: u32,
+    transitions: u32,
+    short: u32,
+}
+
+struct Summary {
+    since: Instant,
+    skipping: Option<Instant>,
+    counts: Counts,
+}
+
+/// What to write down every few seconds: only when it stopped, began again or lost its history meanwhile, as a state that lasts is told once
+/// ([`Told`]). A skip spanning two intervals is kept until the frame that ends it.
+fn summarize(
+    summary: &mut Option<Summary>,
+    now: Instant,
+    frame: Frame,
+    hdr: bool,
+    color: f32,
+) -> Option<String> {
+    let skipped = !matches!(frame, Frame::Worked { .. });
+    let s = summary.get_or_insert_with(|| Summary {
+        since: now,
+        skipping: skipped.then_some(now),
+        counts: Counts::default(),
+    });
+    let c = &mut s.counts;
+    if skipped != s.skipping.is_some() {
+        c.transitions += 1;
+        if let Some(start) = s.skipping {
+            c.short += u32::from(now.duration_since(start) < TOLD_AFTER);
+        }
+        s.skipping = skipped.then_some(now);
+    }
+    match frame {
+        Frame::Worked { reset } => {
+            c.processed += 1;
+            c.resets += u32::from(reset);
+        }
+        Frame::NoInputs => c.missing += 1,
+        Frame::Failed => c.failed += 1,
+    }
+    if now.duration_since(s.since) < Duration::from_secs(5) {
+        return None;
+    }
+    s.since = now;
+    let Counts {
+        processed,
+        missing,
+        failed,
+        resets,
+        transitions,
+        short,
+    } = std::mem::take(c);
+    if transitions == 0 && resets == 0 {
+        return None;
+    }
+    let mode = if hdr { "HDR10" } else { "SDR" };
+    let skipped = missing + failed;
+    Some(format!(
+        "{mode} color_tone={color} processed={processed} skipped={skipped} \
+         no_depth_motion={missing} failed_or_refused={failed} resets={resets} \
+         transitions={transitions} short_pauses={short}"
+    ))
+}
+
 struct Session {
     made: Option<Arc<Made>>,
     refused: Option<Key>,
     /// When the model last worked.
     last: Option<Instant>,
     told: Told,
+    summary: Option<Summary>,
     #[cfg(test)]
     worked: u32,
 }
 
-static SESSION: Mutex<Session> = Mutex::new(Session { made: None, refused: None, last: None, told: Told { last: String::new(), waits: None }, #[cfg(test)] worked: 0 });
+static SESSION: Mutex<Session> = Mutex::new(Session {
+    made: None,
+    refused: None,
+    last: None,
+    summary: None,
+    told: Told {
+        last: String::new(),
+        waits: None,
+    },
+    #[cfg(test)]
+    worked: 0,
+});
 
 /// What the log has heard: each state once, when it begins.
 struct Told {
@@ -617,6 +706,12 @@ impl Told {
 }
 
 impl Session {
+    fn count(&mut self, frame: Frame, hdr: bool, color: f32) {
+        if let Some(line) = summarize(&mut self.summary, Instant::now(), frame, hdr, color) {
+            tracing::info!("neural rendering: {line}");
+        }
+    }
+
     fn say(&mut self, state: &str, sure: bool) {
         if self.told.says(state, sure, Instant::now()) {
             tracing::info!("neural rendering: {state}");
@@ -693,6 +788,7 @@ pub(super) unsafe fn over(
 ) -> Option<(ID3D12Resource, DXGI_FORMAT)> {
     let mut s = held(&SESSION);
     if !ASKED.load(Relaxed) {
+        s.summary = None;
         if s.made.take().is_some() || !s.told.last.is_empty() {
             held(&WAY).let_go();
             (s.refused, s.last) = (None, None);
@@ -704,6 +800,8 @@ pub(super) unsafe fn over(
     let inputs = held(&WAY).ran.take();
     if CORE.get().is_none() {
         NO_USE.store(true, Relaxed);
+        let color = held(&OPTIONS).color;
+        s.count(Frame::Failed, white.is_some(), color);
         s.say("not used, the picture stays as it is: the driver's part of DLSS is not there or was not asked for", true);
         return None;
     }
@@ -721,10 +819,12 @@ pub(super) unsafe fn over(
         laid: color < 1.0,
     };
     if s.refused == Some(key) {
+        s.count(Frame::Failed, key.hdr, color);
         return None;
     }
     NO_USE.store(false, Relaxed);
     let Some(seen) = seen_as(key.format, key.hdr).filter(|_| desc.SampleDesc.Count == 1) else {
+        s.count(Frame::Failed, key.hdr, color);
         s.refuse(key, &format!("it does not take a picture of format {}", key.format));
         return None;
     };
@@ -733,6 +833,7 @@ pub(super) unsafe fn over(
         if s.last.is_some_and(|last| last.elapsed() > IDLE) {
             (s.made, s.last) = (None, None);
         }
+        s.count(Frame::NoInputs, key.hdr, color);
         s.say("waits for a frame with depth and movements (they come with DLSS or FSR as the upscaler)", false);
         return None;
     };
@@ -750,11 +851,12 @@ pub(super) unsafe fn over(
         let reset = inputs.said.reset || s.last.is_none_or(|last| last.elapsed() > GAP);
         // SAFETY: the caller's; what is ours is kept with the list, and lies at home between presents.
         unsafe { made.work(device, list, picture, seen, white, &inputs, reset) }?;
-        Ok((made.out.clone(), made.features.len()))
+        Ok((made.out.clone(), made.features.len(), reset))
     });
     match done {
-        Ok((out, passes)) => {
+        Ok((out, passes, reset)) => {
             s.last = Some(Instant::now());
+            s.count(Frame::Worked { reset }, key.hdr, color);
             #[cfg(test)]
             {
                 s.worked += 1;
@@ -767,6 +869,7 @@ pub(super) unsafe fn over(
             Some((out, seen))
         }
         Err(why) => {
+            s.count(Frame::Failed, key.hdr, color);
             s.refuse(key, &why);
             None
         }

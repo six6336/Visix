@@ -106,6 +106,7 @@ pub(crate) fn rows(settings: &Path) {
     if controls.is_none_or(|(of, _)| *of != "mnk") && darner_input::kept_in_controls_ini("enabled").is_some_and(|on| matches!(on.trim(), "0" | "off" | "false")) {
         give("DARNER_MNK", "0", "mouse and keyboard are off");
     }
+    crate::engine::budget::configure(kept.get("ultrawide").map(String::as_str), kept.get("ultrawide_scale").map(String::as_str));
     super::at_once::begins(&kept);
     crate::settings::say_the_view(kept.get("view_notice").is_none_or(|v| v != "0"));
     crate::render::generate::rest_in_cutscenes(kept.get("cutscene_gate").is_some_and(|v| v == "1"));

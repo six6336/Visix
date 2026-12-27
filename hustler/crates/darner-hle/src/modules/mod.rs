@@ -23,7 +23,6 @@ pub mod icon;
 pub mod lifecycle;
 pub mod media;
 pub mod net;
-pub mod offline_store;
 pub mod placement;
 mod soundlate;
 pub mod speech;

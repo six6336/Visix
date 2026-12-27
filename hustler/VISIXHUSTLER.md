@@ -3,7 +3,7 @@
 (Called VisixNative until 26 December 2026.)
 
 A variation of Darner's native version, which is built on CoinTosser's Hustler: the game runs as a Windows program with a Direct3D 12 renderer of its own, and none of the console's
-commands are translated. The base is Darner `main` at `b71ed859` (2026-12-26). What is ours:
+commands are translated. The base is Darner v2026.12.26.01 (`152ae6a2`, 2026-12-26). What is ours:
 
 | what | where | off with |
 |---|---|---|
@@ -15,7 +15,7 @@ commands are translated. The base is Darner `main` at `b71ed859` (2026-12-26). W
 | A child entity that is gone is passed over in place of a crash (Visix) | `engine/small_fixes.rs` | `DARNER_CHILD_GUARD=0` |
 | Glass seen from under water shows what is behind it (Coroq, Victory Fidelity) | `engine/small_fixes.rs` | `DARNER_WATER_GLASS=0` |
 | Hair is in the sun's own shadows at the lowest quality of other lights' shadows too (LARPing Man Bad) | `engine/small_fixes.rs` | `DARNER_HAIR_SUN_SHADOWS=0` |
-| Far trees and plants: the two halves of a group wait for each other before the plants kept are counted; up to 16 of a batch were gone for a frame (manupa14, larp-more-better 571, by way of Suspect 2.3.0). Not yet seen in the game | `darner-shader/src/emit/by_hash/code.rs`; `render.pack` version 7 | |
+| Far trees and plants: the two halves of a group wait for each other before the plants kept are counted; up to 16 of a batch were gone for a frame (manupa14, larp-more-better 571, by way of Suspect 2.3.0). Not yet seen in the game | `darner-shader/src/emit/by_hash/code.rs`; `render.pack` version 7 on (8 is Darner's own next, for its light on leaves and its reflections) | |
 | A thing just made has no speed, so the sun's ray traced shadows of still things show no dots (manupa14, larp-more-better 578, by way of Suspect) | `engine/small_fixes.rs` | `DARNER_FIRST_SPEED=0` |
 | A search for a type that finds nothing, and the handle of no model, are answered in place of a crash (tomk134's Polka; the Kelvaroq contributors; both by way of Suspect) | `engine/small_fixes.rs` | `DARNER_KIND_LOOKUP_GUARD=0`, `DARNER_MODEL_NONE_GUARD=0` |
 | The filters of lamps' shadows: a pixel that finishes early hands its neighbours its value (MaximiliumM, larp-more-better 683, by way of Suspect) | `shaders/replace/b1eb…`, `c078…` | |
@@ -27,6 +27,7 @@ commands are translated. The base is Darner `main` at `b71ed859` (2026-12-26). W
 | With that rule on, what is over the card's limit goes to the PC's memory with 768 MiB of it free, not 2 GiB, and the log says how often there was none | `render/limit.rs` | |
 | The budgets for textures and models (Darner's) grow only while the card is not near its limit, whatever else may go beside it | `render/mod.rs` | |
 | The menu (F1 or F10) and the counter (F3 or F9) have Visix's logo, name and colours; the entry in the game's pause menu is "Visix Menu". Screenshots for the pictures folder go to `Pictures\Visix` | `panels/`, `locales/` | |
+| The launcher's detailed settings have this menu's rows: a test writes their list, `launcher/hustler-settings.txt` | `panels/f1/launcher_list.rs` | |
 | The renderer's tests take the fast card of a laptop, not the processor's | `render/testgpu.rs` | |
 
 ## Left out, and why

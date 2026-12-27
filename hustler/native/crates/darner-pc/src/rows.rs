@@ -5,7 +5,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 use crate::render::{self, limit};
-use crate::system::trim;
+use crate::system::{cores, trim};
 
 /// What a row can do here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +47,9 @@ pub static ROWS: &[Row] = &[
     now("what_limits_fps", "DARNER_WHAT_LIMITS_FPS", &["0", "1"]),
     now("advisor", "DARNER_ADVISOR", &["1", "0"]),
     now("fps_line", "DARNER_FPS_LINE", &["1", "0"]),
+    now("cores", "DARNER_CORES", &["free", "ccd"]),
+    now("fog_filter", "DARNER_FOG_FILTER", &["0", "1"]),
+    now("water_filter", "DARNER_WATER_FILTER", &["0", "1"]),
     always("rebar", "The game writes straight into the card's memory. The renderer needs that and has no other way."),
     always("wc_no_back", "Only the few pictures the game itself reads are copied back."),
     always("inplace_view", "The card reads the game's memory where it is; nothing is copied for it first."),
@@ -96,6 +99,12 @@ pub fn about(key: &str) -> Option<&'static Row> {
     find(key).map(|i| &ROWS[i])
 }
 
+/// Why this computer has nothing the row could change, where another has.
+pub fn not_here(key: &str) -> Option<&'static str> {
+    (key == "cores" && !cores::there())
+        .then_some("For processors made of two parts with a cache each, such as a Ryzen 9 with 12 or 16 cores. Here there is nothing to choose.")
+}
+
 /// The value it has.
 pub fn is(key: &str) -> Option<&'static str> {
     let i = find(key)?;
@@ -115,6 +124,9 @@ pub fn set(key: &str, value: &str) -> bool {
         "rrb" => limit::set_beside(on),
         "ram_trim" => trim::set(trim::Mode::named(value).unwrap_or(trim::Mode::Off)),
         "pipeline_release" => render::pipelines_stay(!on),
+        "cores" => cores::keep(value == "ccd"),
+        "fog_filter" => render::smooth::ask_fog(on),
+        "water_filter" => render::smooth::ask_water(on),
         "audio_heap_lock" => darner_sound::stays(on),
         "skip_title_asserts" => {
             let Some(&(base, bytes)) = TITLE.get() else { return false };

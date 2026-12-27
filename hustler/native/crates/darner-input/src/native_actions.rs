@@ -652,6 +652,11 @@ pub(crate) fn installed() -> bool {
     BASE.load(Ordering::Acquire) != 0
 }
 
+/// Where the program updates its input, once a frame, and how that begins.
+pub(crate) fn update() -> (usize, &'static [u8]) {
+    (INPUT_UPDATE, &INPUT_UPDATE_PROLOGUE)
+}
+
 /// Installs the surgical native-action and active-context hook when `mnk` is active.
 ///
 /// # Safety

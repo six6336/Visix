@@ -11,8 +11,17 @@ const USED: [&str; 2] = [LIBRARY, UPSCALER];
 /// What `darner get-fsr` fetches: only with all of them did it come to its end.
 const FETCHED: [&str; 3] = [LIBRARY, UPSCALER, PART];
 
+/// Where Intel's for its frame generation are looked for: the same places, by other names.
+pub(in super::super) fn places_of_intels(home: Option<&Path>) -> Vec<Place> {
+    use super::super::xess::{LATENCY, PART};
+    const FILES: [&str; 2] = [PART, LATENCY];
+    let program = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
+    let fetched = Place { what: "what darner get-xess fetches", folder: home.map(|h| h.join("intel-xess")), files: &FILES };
+    beside(Place { what: "DARNER_XESS_PATH", folder: of("DARNER_XESS_PATH"), files: &FILES }, "xess", program.as_deref(), fetched)
+}
+
 /// A folder to look in, what it is, and the files it has to have.
-pub(super) struct Place {
+pub(in super::super) struct Place {
     what: &'static str,
     folder: Option<PathBuf>,
     files: &'static [&'static str],
@@ -23,7 +32,7 @@ fn of(name: &str) -> Option<PathBuf> {
 }
 
 /// The Darner folder: `darner.exe` sets `DARNER_HOME` where the player has moved it.
-pub(super) fn home() -> Option<PathBuf> {
+pub(in super::super) fn home() -> Option<PathBuf> {
     of("DARNER_HOME").or_else(|| Some(of("LOCALAPPDATA")?.join("darner")))
 }
 
@@ -33,20 +42,24 @@ pub(super) fn places(home: Option<&Path>) -> Vec<Place> {
 }
 
 fn all(named: Option<PathBuf>, program: Option<&Path>, home: Option<&Path>) -> Vec<Place> {
+    let fetched = Place { what: "what darner get-fsr fetches", folder: home.map(|h| h.join("amd-fidelityfx")), files: &FETCHED };
+    beside(Place { what: "DARNER_FSR_PATH", folder: named, files: &USED }, "fsr", program, fetched)
+}
+
+/// The folder that is `named`, those called `folder` beside the program and beside `darner.exe`, and the one with what was `fetched`.
+fn beside(named: Place, folder: &str, program: Option<&Path>, fetched: Place) -> Vec<Place> {
+    let files = named.files;
     let above = program.filter(|p| p.file_name().is_some_and(|name| name.eq_ignore_ascii_case("native"))).and_then(Path::parent);
-    let mut all = vec![
-        Place { what: "DARNER_FSR_PATH", folder: named, files: &USED },
-        Place { what: "beside the program", folder: program.map(|p| p.join("fsr")), files: &USED },
-    ];
+    let mut all = vec![named, Place { what: "beside the program", folder: program.map(|p| p.join(folder)), files }];
     if let Some(above) = above {
-        all.push(Place { what: "beside darner.exe", folder: Some(above.join("fsr")), files: &USED });
+        all.push(Place { what: "beside darner.exe", folder: Some(above.join(folder)), files });
     }
-    all.push(Place { what: "what darner get-fsr fetches", folder: home.map(|h| h.join("amd-fidelityfx")), files: &FETCHED });
+    all.push(fetched);
     all
 }
 
 /// The first folder with its files, and in words those before it that are there without them; or in words where it was looked for.
-pub(super) fn first(places: &[Place]) -> Result<(PathBuf, String), String> {
+pub(in super::super) fn first(places: &[Place]) -> Result<(PathBuf, String), String> {
     let (mut looked, mut passed) = (Vec::new(), Vec::new());
     for Place { what, folder, files } in places {
         let Some(folder) = folder else {

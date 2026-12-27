@@ -5,7 +5,7 @@ Darner is free software under the **GNU General Public License, version 3 or lat
 ## Visix Hustler
 
 This copy is **Visix Hustler** (called VisixNative before), a variation of **Darner** by TrustNo1 and its contributors, `git.gtahub.st/TrustNo1/Darner`
-(`main` at `b71ed859`, 2026-12-26), GPL-3.0-or-later as Darner is. Darner's native version is built on **Hustler** by CoinTosser, which gave this copy
+(v2026.12.26.01, `152ae6a2`), GPL-3.0-or-later as Darner is. Darner's native version is built on **Hustler** by CoinTosser, which gave this copy
 half of its name. The menu and the counter are Darner's; only their logo, name and colours are Visix's. What is changed is in
 [VISIXHUSTLER.md](VISIXHUSTLER.md). It takes from:
 
@@ -61,6 +61,7 @@ half of its name. The menu and the counter are Darner's; only their logo, name a
   - **A script's clean-up and a search among entities without their data** (`darner-loader` `script_guard.rs` of the native version, `DARNER_SCRIPT_NULL`): Vodka 0.9.1's `script_guard.rs`. The answer for the search is from the LinkoArts fork of larp, the layout of the interpreter's frame from clancy-larp by ka1qux (commits `c1b11e4a1` and `14749f486`); all GPL-3.0-or-later.
   - **The reflections' second list of tiles after the finest global illumination** (`darner-pc` `engine/reflection_tiles.rs`): Vodka 0.9.0's `reflection_tiles`, found and made by man4red (`github.com/skuza-oss/vodka` pull requests 5188 and 5189), GPL-3.0-or-later.
   - **A frame's jobs wait for a context** (`darner-loader` `frame_contexts.rs` of the native version): Vodka 0.9.1's `frame_batch_take.rs`: the recovery by switchboy (#1428), brought there by BigBungus1234 (#3402); GPL-3.0-or-later.
+  - **The title's own 1P/3P prompt for the first-person view** (`darner-pc` `engine/first_person.rs` of the native version, `darner_game::hooks::FirstPerson`): Vodka's native first-person prompt pull request by OZeT, after LarpCity pull request 2767 by Stygia, reqlay and ExzoTikStyle (GPL-3.0-or-later): the `view_state::Update` hook, the prompt's unlock and registration, and the suppressed camera blink.
   - **Dark and lit 8x8 blocks in the shadows of local lights** (`shaders/replace`: `002e93a6cc2aa355`, `07c93bfb77fecebb`, `0e64f14fae060d04`, `96ccb14ef981fd85`, `dbdbf36298727135`, `trace_shadow_rays.hlsli`): Vodka 0.9.1 (#1601), adapted there from hodenbaer (#2460). **The mean of nine values in their two filters** (`b1eb5db361c10621`, `c07823591d4c66c0`): Zedjones (Vodka #4057). **The specular colour in the masks of materials** (`f0c91b4d2578f5bf`): fromthemoonx (Vodka #4684). All GPL-3.0-or-later. `darner-pc` `render/renewed.rs`, which runs them without a new pack, is our own.
   - **Deformed faces on AMD cards under Proton** (native renderer: `0aa7934094794dbf` in `darner-pc` `shaders/programs`; its choice in `render/renewed.rs`): iws322112 (LarpCity #183) and lanjak (LarpCity #5459), brought on by lucasreis1 (vodka-rdna #51) and m0rsec (Vodka #1192), from Vodka's `shaders/replace` and `face_rig_supported`; GPL-3.0-or-later. Its bindings and the ends of its loops are our own.
   - **The care AMD's cards want in the native version** (`darner_shader` `emit::set_radeon`, `emit/bitcode/opt/more.rs` `views_of_the_first_lane`, `darner_pack::is_rdna2`; `darner-pc` `render/card.rs` `Radeon`, `render/rays.rs`, `render/structures.rs`, `render/pipelines.rs` `GLASS`): from Vodka's `larp-shader` and `larp-gpu` (`vendor.rs`, `rt.rs`), GPL-3.0-or-later. A pixel program's place in a heap read of the first lane before it is bounded is by iceboerg00 (`larp-amd`); killed pixels that go on by SousaTrashBin; the one program whose places differ between lanes on RX 6000 cards by ka1qux (`clancy-larp`); structures of instances always built anew, few builds beside each other on RX 6000 cards and the glass pass left out by VGLALALA (`vodka-rdna`) and Vados2343 (#3699).
@@ -82,6 +83,8 @@ half of its name. The menu and the counter are Darner's; only their logo, name a
   - **A tick waits by our own reckoning while we make pictures** (`darner-pc` `render/lead.rs`, `render/reflex.rs`): made and measured for Baphomet, given to Darner as a patch.
   - **Small heaps for the chunks of reserved buffers** (`darner_gpu::heaps` `RtTiles` and `GeometryTiles`, `darner_gpu::sparse` `idle_us`): the kinds, their sizes and the shorter unmap wait over the card's budget are those of Vodka's `CardTilesFixed` and `CardGeometryTiles`, the first after LarpCity pull request 5692 (`github.com/larpcity/larp`, GPL-3.0-or-later); the making ahead, the release on the worker and the rule for small cards are our own.
   - **Raw reflections for Ray Reconstruction** ("Beer RR", `rr_raw`; `darner_shader` `emit/lower/raw_rays.rs`, `darner-pack` `build.rs`, and the native renderer's `rr/light.rs` and `rr_light.hlsl`): after larp-more-better v0.8.1 and VODKA, whose raw reflections are by Beer (GPL-3.0-or-later). Theirs are the places in the five programs, the numbers for each pixel and frame, every ray kept, the certain rays of the material pass, the cleaned picture and the spark mask, and from the same source the order of the normals' two numbers in the native guides. The pack of its own for those five programs and the change to and fro during play are our own.
+  - **The light with raw reflections** (`darner_shader` `emit/lower/raw_light.rs`, and the count of the frames the programs get for it): its random places in order, and the mean of four cones and four probes where the engine takes one. By ntsthay, first made for larp-more-better (GPL-3.0-or-later).
+  - **The indirect light of leaves at night** (`shaders/replace/light_nearby.hlsli`): the three steps are those larp-more-better takes there, as LooN described them on our issue 1216; the code is our own, none of theirs was read.
   - **The title's shadow denoiser kept on under Ray Reconstruction** (`darner_game::KnownBuild::rr_patches`) follows Vodka 0.4.1, which stopped turning it off; no code was taken.
   - The **AMD ray query and branch guards**: a ray query's committed triangle is read only behind a committed hit, in the translator (`darner_shader::emit::rayquery`) and in thirteen replacement shaders (Vodka 0.8.0, #2060 by slashkeyvalue and ddxsuperman, ported there by FrancescoGrazioso; #3699 by Vados2343 with LiquidChrist's analysis), and on AMD cards branches are written on the plain condition (`emit/bitcode/opt.rs`, `branch_on_plain_conditions`: iceboerg00, LeagueRaINi and VGLALALA, for every shader by silverspell03 in #3969).
   - The **water's light in the tiles of local lamps** (`shaders/replace/6f225b641c5b0708.compute.hlsl` and the `WATER_LAMP_TILES` parts of `water_transmission.hlsli`): Vodka 0.7.7's tiled entry to the shared water body, by Elijah-J (`github.com/skuza-oss/vodka` pull request 2585, GPL-3.0-or-later); here with Darner's safeguards, `precise` arithmetic and heap layouts, and the title's own lane vote.
@@ -127,6 +130,10 @@ half of its name. The menu and the counter are Darner's; only their logo, name a
   VODKA 0.9.2 (GPL-3.0-or-later), whose controller speaker comes from Chris346logo/dualsense-ps5-parity 1.3
   (GPL-3.0-or-later), with its integration and Bluetooth by twinsticks. The Bluetooth report with sound follows
   vingt-2/dualsense-companion (MIT); the haptics report was first worked out by egormanga/SAxense.
+- **Steam Controller of 2026** (native `darner-grips`, and `sdl/gyro.rs` of `darner-input`): the haptics of the grips, the
+  touchpads' trigger vibration and the gyro aiming are SMT's patch for Darner (GPL-3.0-or-later), adapted. What the
+  reports hold is known from iczero/steam-controller-stuff (MIT) and SDL's driver for the controller (zlib); no code
+  of either was copied.
 - **NVIDIA Reflex Frame Warp** (`darner_gpu::dlss::framewarp`): the runtime's NGX feature
   number, its parameter names and the order of its two cameras follow reflex2-framewarp-reshade
   by chasmlol (`github.com/chasmlol/reflex2-framewarp-reshade`, MIT, Copyright (c) 2026
@@ -135,6 +142,29 @@ half of its name. The menu and the counter are Darner's; only their logo, name a
   halves of a group (manupa14, larp-more-better 571), no speed for a thing just made (manupa14, larp-more-better 578), the search for a type
   that finds nothing (tomk134's Polka), the handle of no model (the Kelvaroq contributors, Kelvaroq-Resurrectum 0.4.0), and what a pixel that
   finishes early hands on in the filters of lamps' shadows (MaximiliumM, larp-more-better 683). All GPL-3.0-or-later.
+- **The interface of wide pictures** (native `darner-pc`: `engine/wide_interface.rs`): that the title's interface goes by 16:9 at two
+  places, and which, was found by outcome's VI-Ultrawide. No code was copied. The interface's picture, its size and its
+  rows in F1 are LooN's patch for Darner.
+- **The filters for fog and for water's reflections** (native `darner-pc`: `render/smooth.rs`, `shaders/fog_even.hlsl`, `shaders/water_gather.hlsl`):
+  from **PengVIn** 0.3.3, commit `868b0c8` (`external/fog`, `external/water`; radicle.network, `rad:z2K8fticzSEZb5PF9YDFk2GHY3V3b`, GPL-3.0),
+  the port for Linux. The filters, their numbers and the places in the title's programs are PengVIn's; Darner wrote them for Direct3D 12, behind
+  the title's own steps instead of in the place of one.
+- **The map's cursor on wide pictures** (native `darner-pc`: `engine/map_cursor.rs`): follows LazyRedCat's patch for Darner, which is
+  adapted from the map fix of outcome's VI-Ultrawide (MIT License, Copyright (c) 2026 PicaroDL):
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files
+  (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge,
+  publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so,
+  subject to the following conditions: The above copyright notice and this permission notice shall be included in all copies or substantial
+  portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
+  THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS
+  BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+  CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+- **Intel XeSS frame generation** (native `darner-pc`: `render/xess.rs`): the calls into Intel's library and the order they come in are from
+  Vodka's `larp-gpu/src/xefg.rs` (GPL-3.0-or-later), which ported them from MrEikka's jaxe (`jaxe-gpu/src/xefg.rs`, GPL-3.0). Intel's
+  library itself is not part of this repository; `darner get-xess` fetches it from Intel, under Intel's licence.
+- **Sunlight in pictures more than 4096 pixels wide** (`darner_shader` `emit/by_hash/code.rs`, "Lighting tiles", and the same word in
+  sixteen programs of `shaders/replace`): the places in the title's programs and the wider word are kelvaroq's, by fablinoo and
+  contributors (GPL-3.0-or-later), by way of Vodka (`github.com/skuza-oss/vodka` pull request 3916 by challi1337, GPL-3.0-or-later).
 
 Darner's own contributors are in the git history.
 

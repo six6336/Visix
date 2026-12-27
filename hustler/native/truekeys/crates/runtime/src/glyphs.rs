@@ -565,11 +565,20 @@ unsafe fn kbm_icons(list: *mut u32, count: usize) {
     }
 }
 
-/// The picture for a game icon number while a controller is in use: its sticks, and a
-/// PlayStation controller's buttons.
+/// The picture for a game icon number while a controller is in use: its sticks and the
+/// game's own buttons, or the buttons of the controller in use.
 fn pad_icon(icon: u32) -> u32 {
     if PAD_PICTURES.load(Ordering::Relaxed) {
-        icons::pad_icon(icon, truekeys_controls::runtime::pad_is_playstation())
+        use truekeys_controls::runtime::{forced_prompts, pad_is_nintendo, pad_is_playstation};
+        let style = match forced_prompts() {
+            1 => icons::PadPrompts::Xbox,
+            2 => icons::PadPrompts::PlayStation,
+            3 => icons::PadPrompts::Nintendo,
+            _ if pad_is_playstation() => icons::PadPrompts::PlayStation,
+            _ if pad_is_nintendo() => icons::PadPrompts::Nintendo,
+            _ => icons::PadPrompts::Xbox,
+        };
+        icons::pad_icon(icon, style)
     } else {
         icon
     }

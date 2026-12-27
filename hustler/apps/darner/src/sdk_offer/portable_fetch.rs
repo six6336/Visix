@@ -16,6 +16,7 @@ const NV_URL: &str = "https://github.com/NVIDIA-RTX/Streamline/releases/download
 // SHA-256 of the x64 asset published by NVIDIA-RTX. It covers the archive, including the licenses.
 const NV_SHA: &str = "32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b";
 const NV_LIMIT: u64 = 300_000_000;
+const INTEL_LIMIT: u64 = 1_000_000_000;
 const DLL_LIMIT: u64 = 100_000_000;
 const NV_ENTRIES: &[&str] = &[
     "license.txt",
@@ -56,6 +57,13 @@ const AMD_ENTRIES: &[(&str, &str, &str)] = &[
         "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb",
     ),
 ];
+
+const INTEL_URL: &str = "https://github.com/intel/xess/releases/download/v3.0.2/XeSS_SDK_3.0.2.zip";
+// Of the archive Intel published; it covers the licence too.
+const INTEL_SHA: &str = "88b8a373f30e33f3558a77a93e634f11b8132fc3047ea1a8edeead32b8471990";
+/// Where each file lies in it, and what it is called here.
+const INTEL_ENTRIES: &[(&str, &str)] =
+    &[("bin/libxess_fg.dll", "libxess_fg.dll"), ("bin/libxell.dll", "libxell.dll"), ("LICENSE.txt", "intel-xess-license.txt")];
 
 fn digest(path: &Path) -> Result<String> {
     let mut hash = Sha256::new();
@@ -200,6 +208,19 @@ pub(super) fn install_with(
                 check_digest(&file, expected)?;
             }
             let names: Vec<_> = AMD_ENTRIES.iter().map(|(_, name, _)| *name).collect();
+            publish(&stage, to, &names)?;
+            Ok(to.to_path_buf())
+        }
+        Kind::Intel => {
+            let archive = staging.path().join("xess.zip");
+            fetch(INTEL_URL, &archive, INTEL_LIMIT)?;
+            let inside: Vec<_> = INTEL_ENTRIES.iter().map(|(inside, _)| *inside).collect();
+            let unpacked = staging.path().join("unpacked");
+            extract(&archive, INTEL_SHA, &unpacked, &inside)?;
+            for (inside, name) in INTEL_ENTRIES {
+                fs::rename(unpacked.join(inside), stage.join(name))?;
+            }
+            let names: Vec<_> = INTEL_ENTRIES.iter().map(|(_, name)| *name).collect();
             publish(&stage, to, &names)?;
             Ok(to.to_path_buf())
         }

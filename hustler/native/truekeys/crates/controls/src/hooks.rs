@@ -897,6 +897,18 @@ pub fn install(base: usize, size: usize, notes: &mut alloc::vec::Vec<String>) ->
     done
 }
 
+/// The source of the action's first binding, as a real press puts it into a row (`source << 8 | 1`;
+/// RB 0x300b -> 0x00300b01). `None`: the action has no list of bindings. (From Badjo's patch.)
+///
+/// # Safety
+/// `action` is a live action object, as from [`action_state`] (state - 0xD0).
+pub unsafe fn binding_source(action: usize) -> Option<u32> {
+    let m = ((action + 0x10) as *const usize).read_unaligned();
+    let list = if m > 0x10000 { ((m + 0x10) as *const usize).read_unaligned() } else { 0 };
+    let entry = if list > 0x10000 { ((list + 8) as *const usize).read_unaligned() } else { 0 };
+    (entry > 0x10000).then(|| ((entry as *const u32).read_unaligned() << 8) | 1)
+}
+
 /// The action object's state (`action+0xD0`) for action `id` in the player's pad, if the
 /// current control scheme binds it.
 pub unsafe fn action_state(base: usize, id: usize) -> Option<usize> {

@@ -57,12 +57,14 @@ pub(super) const STEPS: [Step; 1] = [
     // (Visix Hustler: 6 for both. The projected decals' tiles by our own programs, and lamps past the sixteenth of a tile. Not 5: a file of VisixNative's
     // version 4 is not one this may take programs from.)
     // (7 for both: the six programs that cull far trees and plants, whose halves of a group did not wait for each other. All else is taken from 6's.)
-    Step { file: "render.pack", tag: b"HUSTLER2", version: 7, nvidia: 7, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
+    // (8 for both: what Darner's 5 changed: the programs that count in a buffer they also read by its format, those of the lists of lighting tiles, the
+    // light grid's, the shadow mask builders, and our own programs. All else is taken from 7's.)
+    Step { file: "render.pack", tag: b"HUSTLER2", version: 8, nvidia: 8, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
 /// The raw forms of the programs behind the reflections, for players who want those (`rr_raw`): the program does without. The other pack stays as it
 /// is, so nobody waits for that again.
-const RAW: [Step; 1] = [Step { file: "render.raw.pack", tag: b"HUSTLER2", version: 1, nvidia: 1, label: "native.step.programs", room: 64 << 20, make: Some(super::programs::make_raw) }];
+const RAW: [Step; 1] = [Step { file: "render.raw.pack", tag: b"HUSTLER2", version: 2, nvidia: 2, label: "native.step.programs", room: 64 << 20, make: Some(super::programs::make_raw) }];
 
 /// Whether the raw forms are still to be made.
 pub(super) fn wants_raw(folder: &Path, build: &str) -> bool {
@@ -77,6 +79,30 @@ pub(super) fn forget_raw(folder: &Path) {
 /// Makes them.
 pub(super) fn raw(game: &Path, folder: &Path, build: &str) -> Result<()> {
     all(game, folder, build, &RAW)
+}
+
+/// The programs mods bring, which the game's own files do not have ([`super::programs::gather`]): a small pack beside the big one, of the same converter.
+const MORE: [Step; 1] =
+    [Step { file: "render.more.pack", tag: b"HUSTLER2", version: STEPS[0].version, nvidia: STEPS[0].nvidia, label: "native.step.programs", room: 64 << 20, make: Some(super::programs::make_more) }];
+
+/// Whether it is still to be made. `new`: there are programs since that are not in it.
+pub(super) fn wants_more(folder: &Path, build: &str, new: bool) -> bool {
+    if new {
+        // (With an old note the old one would count as whole.)
+        let _ = std::fs::remove_file(folder.join(MORE[0].file));
+    }
+    super::programs::has_others(folder) && !missing(folder, build, &MORE).is_empty()
+}
+
+/// Makes it.
+pub(super) fn more(game: &Path, folder: &Path, build: &str) -> Result<()> {
+    all(game, folder, build, &MORE)
+}
+
+/// It cannot be made: one with nothing in it stands there, so that not every start tries again.
+pub(super) fn no_more(folder: &Path, build: &str) {
+    let nothing = [&MORE[0].tag[..], &[0; 8]].concat();
+    let _ = super::put(&folder.join(MORE[0].file), &nothing).and_then(|()| super::put(&MORE[0].note(folder), MORE[0].from(build, nothing.len() as u64).as_bytes()));
 }
 
 /// The list of the engine's pipelines, which the program can do without.
@@ -304,6 +330,24 @@ mod tests {
         std::fs::write(RAW[0].note(&folder), RAW[0].from(GAME, 8)).unwrap();
         assert!(!wants_raw(&folder, GAME) && wants_raw(&folder, OTHER));
         assert!(missing(&folder, GAME, &STEPS).is_empty());
+    }
+
+    /// The pack for mods is made where there is something for it, again when more came, and with the big one's version.
+    #[test]
+    fn programs_of_mods_are_made_when_new_ones_came() {
+        let at = Scratch::new("more");
+        let (folder, wanted) = (at.0.join("native"), at.0.join("wanted.bin"));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(!wants_more(&folder, GAME, false));
+        let wants = |program: &[u8; 4]| std::fs::write(&wanted, [&b"VICPSHD1"[..], &4u32.to_le_bytes(), program].concat()).unwrap();
+        wants(b"some");
+        assert!(super::super::programs::gather(&folder, &wanted).unwrap() == 1 && wants_more(&folder, GAME, true));
+        // It could not be made: nobody tries again until there is another program, game or version.
+        no_more(&folder, GAME);
+        assert!(!wants_more(&folder, GAME, false) && wants_more(&folder, OTHER, false));
+        wants(b"more");
+        assert!(super::super::programs::gather(&folder, &wanted).unwrap() == 1 && wants_more(&folder, GAME, true));
+        assert_eq!((MORE[0].version, MORE[0].nvidia), (STEPS[0].version, STEPS[0].nvidia));
     }
 
     #[test]

@@ -37,7 +37,7 @@ pub(super) fn watch() {
     });
 }
 
-/// Those of `loaded` that are neither Windows' or a driver's (both lie in Windows' folder) nor the program itself nor NVIDIA's own as it signed them,
+/// Those of `loaded` that are neither Windows' or a driver's (both lie in Windows' folder) nor the program itself nor NVIDIA's and Intel's own as signed,
 /// each named once.
 fn strangers(loaded: Vec<PathBuf>, windows: &Path, own: &Path, seen: &mut HashSet<String>, signed: impl Fn(&Path) -> bool) -> Vec<String> {
     let low = |p: &Path| p.to_string_lossy().to_lowercase();
@@ -52,8 +52,9 @@ fn strangers(loaded: Vec<PathBuf>, windows: &Path, own: &Path, seen: &mut HashSe
         }
         let file = name.rsplit('\\').next().unwrap_or(name);
         let nvidias = file.starts_with("nvngx") || file.starts_with("sl.");
+        let intels = [super::xess::PART, super::xess::LATENCY].contains(&file);
         match signed(&path) {
-            true if nvidias => {}
+            true if nvidias || intels => {}
             true => new.push(path.display().to_string()),
             false => new.push(format!("{} (not signed)", path.display())),
         }

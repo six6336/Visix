@@ -56,7 +56,11 @@ fn name(card: &str, folder: &Path) -> String {
         let time = is.as_ref().and_then(|m| m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_nanos());
         format!("{} {time}", is.map_or(0, |m| m.len()))
     };
-    let of = [card, &folder.to_string_lossy(), &file("render.pack"), &file("render.pipelines"), &file("D3D12/D3D12Core.dll")].join("\n");
+    let mut of = [card, &folder.to_string_lossy(), &file("render.pack"), &file("render.pipelines"), &file("D3D12/D3D12Core.dll")].join("\n");
+    // (What mods brought. Named only where it is, so that nobody else has everything looked through again.)
+    if folder.join("render.more.pack").is_file() {
+        of += &format!("\n{}", file("render.more.pack"));
+    }
     blake3::hash(of.as_bytes()).to_hex().to_string()
 }
 
@@ -464,7 +468,10 @@ mod tests {
         assert_eq!(before, name("card", &folder));
         assert_ne!(before, name("card, driver 2", &folder));
         std::fs::write(folder.join("render.pack"), b"x").unwrap();
-        assert_ne!(before, name("card", &folder));
+        let without = name("card", &folder);
+        assert_ne!(before, without);
+        std::fs::write(folder.join("render.more.pack"), b"x").unwrap();
+        assert_ne!(without, name("card", &folder));
     }
 
     /// The other process of the test below: this test program once more, which does what the game's does with the page.
