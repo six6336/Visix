@@ -175,7 +175,11 @@ impl Mapper {
 
     /// Tells the queue of what it does not know yet.
     pub(super) fn tell(&self) -> Result<(), String> {
-        let _one = self.telling.lock().unwrap_or_else(|e| e.into_inner());
+        let one = self.telling.lock().unwrap_or_else(|e| e.into_inner());
+        self.tell_locked(&one)
+    }
+
+    fn tell_locked(&self, _one: &MutexGuard<'_, ()>) -> Result<(), String> {
         let (asked, value) = {
             let mut p = self.pending();
             if p.rows.is_empty() {
@@ -185,21 +189,42 @@ impl Mapper {
             p.wanted = false;
             (std::mem::take(&mut p.rows), p.value - 1)
         };
+        self.submit_rows(&asked);
+        // SAFETY: our queue and fence.
+        unsafe { self.queue.Signal(&self.fence, value) }.map_err(err("the mapping's signal"))?;
+        self.told.store(value, Release);
+        Ok(())
+    }
+
+    fn submit_rows(&self, asked: &[Asked]) {
         // The common case is a contiguous region, sometimes thousands of
         // tiles long. No conflict resolution, tile expansion or sorting needed.
-        if let [a] = asked.as_slice() {
+        if let [a] = asked {
             if a.row.tiles != 0 {
                 self.call(&a.buffer, a.heap.as_ref(), std::slice::from_ref(&a.row));
             }
-        } else {
+        } else if !asked.is_empty() {
             let heap = |a: &Asked| a.heap.as_ref().map_or(0, |h| h.as_raw() as usize);
             let rows: Vec<_> = asked.iter().map(|a| (a.buffer.as_raw() as usize, heap(a), a.row)).collect();
             for (n, rows) in calls(&rows) {
                 self.call(&asked[n].buffer, asked[n].heap.as_ref(), &rows);
             }
         }
-        // SAFETY: our queue and fence.
-        unsafe { self.queue.Signal(&self.fence, value) }.map_err(err("the mapping's signal"))?;
+    }
+
+    /// Signals the mapping fence behind an executed copy list, flushing any rows that arrived in the same epoch so no caller observes a signal before its mappings are submitted.
+    fn signal_copy(&self, _one: &MutexGuard<'_, ()>) -> Result<(), String> {
+        let (asked, value) = {
+            let mut p = self.pending();
+            let v = p.value;
+            p.value += 1;
+            p.wanted = false;
+            self.requested.store(v, Release);
+            (std::mem::take(&mut p.rows), v)
+        };
+        self.submit_rows(&asked);
+        // SAFETY: our queue and fence, serialized by `telling`.
+        unsafe { self.queue.Signal(&self.fence, value) }.map_err(err("the moving tiles' signal"))?;
         self.told.store(value, Release);
         Ok(())
     }
@@ -310,8 +335,8 @@ impl Mapper {
         if let Some(c) = &self.carrier {
             c.settle(|own| self.mapped(own))?;
         }
-        self.tell()?;
-        let _one = self.telling.lock().unwrap_or_else(|e| e.into_inner());
+        let one = self.telling.lock().unwrap_or_else(|e| e.into_inner());
+        self.tell_locked(&one)?;
         // SAFETY: plain creations and copy commands on our copy queue; buffers and returned objects stay alive until `settle`.
         unsafe {
             let mut device: Option<ID3D12Device> = None;
@@ -325,15 +350,7 @@ impl Mapper {
             }
             list.Close().map_err(err("moving tiles"))?;
             self.queue.ExecuteCommandLists(&[Some(list.clone().into())]);
-            let value = {
-                let mut p = self.pending();
-                let v = p.value;
-                p.value += 1;
-                self.requested.store(v, Release);
-                v
-            };
-            self.queue.Signal(&self.fence, value).map_err(err("the moving tiles' signal"))?;
-            self.told.store(value, Release);
+            self.signal_copy(&one)?;
             Ok(Some((allocator, list)))
         }
     }
@@ -500,6 +517,41 @@ pub(super) mod tests {
         m.requested.store(3, Release);
         assert!(m.before_known(&other, &mut b).is_err());
         assert_eq!(b, 2);
+    }
+
+    #[test]
+    fn copy_tiles_flushes_pending_rows_before_signaling_their_fence() {
+        const TILE: u64 = 65536;
+        let Some(gpu) = Gpu::get() else { return };
+        let m = Mapper::new(&gpu.device).expect("a mapper");
+        // SAFETY: plain test creations.
+        let (buffer, heap) = unsafe {
+            let mut buffer: Option<ID3D12Resource> = None;
+            gpu.device.CreateReservedResource(&buffer_desc(4 * TILE, D3D12_RESOURCE_FLAG_NONE), D3D12_RESOURCE_STATE_COMMON, None, &mut buffer).unwrap();
+            let desc = D3D12_HEAP_DESC {
+                SizeInBytes: TILE,
+                Properties: D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() },
+                Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS,
+                ..Default::default()
+            };
+            let mut heap: Option<ID3D12Heap> = None;
+            gpu.device.CreateHeap(&desc, &mut heap).unwrap();
+            (buffer.unwrap(), heap.unwrap())
+        };
+        // Simulate a concurrent map() arriving in the current epoch right before copy_tiles signals.
+        let one = m.telling.lock().unwrap_or_else(|e| e.into_inner());
+        m.map(&buffer, Some(&heap), &[Row { to: 1, from: 0, tiles: 1 }]);
+        let epoch = m.sent();
+        assert_eq!((epoch, m.calls.load(Relaxed)), (1, 0));
+        m.signal_copy(&one).expect("copy signal");
+        drop(one);
+        assert!(m.pending().rows.is_empty(), "pending rows from this epoch must be submitted before signaling");
+        assert_eq!(m.calls.load(Relaxed), 1);
+        assert_eq!(m.told.load(Acquire), epoch);
+        m.settle();
+        gpu.write_buffer(&buffer, TILE + 64, &[0x42; 4]);
+        assert_eq!(gpu.read_buffer(&buffer, TILE + 64, 4), [0x42; 4]);
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
     }
 
     #[test]
