@@ -502,6 +502,55 @@ namespace Visix
         }
     }
 
+    /// Whether a newer Visix is out: asked of its releases page once, when the launcher opens. It only says so;
+    /// nothing is downloaded, and nothing but the request itself goes out. `updates = off` in launcher.ini ends it.
+    static class Updates
+    {
+        public const string Page = "https://github.com/six6336/Visix/releases/latest";
+        public static string Url = "https://api.github.com/repos/six6336/Visix/releases/latest";
+        /// The newer version found, else null.
+        public static string Newer;
+        static bool asked;
+
+        public static bool First()
+        {
+            bool first = !asked && Ini.Get(Paths.LauncherIni, "updates") != "off";
+            asked = true;
+            return first;
+        }
+
+        /// No connection, or an answer that is not understood: no news.
+        public static void Look()
+        {
+            try
+            {
+                ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                WebRequest q = WebRequest.Create(Url);
+                q.Timeout = 10000;
+                var h = q as HttpWebRequest;
+                if (h != null) { h.UserAgent = "Visix"; h.ReadWriteTimeout = 10000; }
+                using (WebResponse r = q.GetResponse())
+                using (var s = new StreamReader(r.GetResponseStream(), Encoding.UTF8))
+                    Newer = Read(s.ReadToEnd(), Assembly.GetExecutingAssembly().GetName().Version);
+            }
+            catch (Exception) { }
+        }
+
+        /// The version the page's answer names, if it is above `own`.
+        public static string Read(string answer, Version own)
+        {
+            Match m = Regex.Match(answer, "\"tag_name\"\\s*:\\s*\"v?(\\d{1,5}\\.\\d{1,5}\\.\\d{1,5})\"");
+            return m.Success && new Version(m.Groups[1].Value) > new Version(own.Major, own.Minor, own.Build) ? m.Groups[1].Value : null;
+        }
+
+        /// The window about it comes once for each version; the button stays.
+        public static bool Told
+        {
+            get { return Ini.Get(Paths.LauncherIni, "update_told") == Newer; }
+            set { if (value) Ini.Set(Paths.LauncherIni, "visix", "update_told", Newer); }
+        }
+    }
+
     /// MFG Unlocker by dashdogy, for 3x and 4x on RTX 20 and 30. Not in the package;
     /// taken from its author's release when the player asks, and only that release.
     static class MfgUnlocker
@@ -1724,7 +1773,7 @@ namespace Visix
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
             quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox(), preset = new ComboBox();
         readonly Dictionary<string, Option> options = OptionTab.ByKey();
-        readonly Button play = new Button(), first = new Button(), second = new Button(), unlocker = new Button(), xemfg = new Button(), details = new Button(), mods = new Button();
+        readonly Button play = new Button(), first = new Button(), second = new Button(), unlocker = new Button(), xemfg = new Button(), update = new Button(), details = new Button(), mods = new Button();
         readonly Label framesName, title, note, hustler;
         Label presetName;
         readonly Label status = new Label();
@@ -1768,6 +1817,17 @@ namespace Visix
             AddChoice("", language, 454, 6, Array.ConvertAll(Say.Codes, delegate(string c) { return new Choice(c, Say.Texts(c)["name"]); }));
             Pick(language, Say.Code, "en");
             language.SelectionChangeCommitted += delegate { Language(); };
+            Theme.Flat(update, true); update.Visible = false;
+            update.SetBounds(S(454), S(56), S(206), S(26));
+            update.Click += delegate { Open(Updates.Page); };
+            Controls.Add(update);
+            ShowUpdate();
+            Shown += delegate {
+                if (!Updates.First()) return;
+                var t = new Thread(delegate() { Updates.Look(); if (Updates.Newer != null) Ui(TellUpdate); });
+                t.IsBackground = true;
+                t.Start();
+            };
             Controls.Add(new PictureBox { Image = Logo(S(78)), Bounds = new Rectangle(S(20), S(5), S(78), S(78)) });
 
             game = AddStep(Say.S("step.game"), Say.S("pick"), 86);
@@ -1973,6 +2033,22 @@ namespace Visix
             Work(false, delegate { backup = Saves.Install(found); }, delegate {
                 status.Text = Say.S("save.done") + (backup == null ? "" : " " + Say.S("save.kept", backup));
             });
+        }
+
+        void ShowUpdate()
+        {
+            update.Visible = Updates.Newer != null;
+            // (Not by Visible, which stays false until the window is up.)
+            if (Updates.Newer != null) update.Text = Say.S("update", Updates.Newer);
+        }
+
+        /// Not over a download or the game: the button alone then, and the window the next time.
+        void TellUpdate()
+        {
+            ShowUpdate();
+            if (Updates.Told || busy || running || GameOpen() || !CanFocus) return;
+            try { Updates.Told = true; } catch (Exception) { }
+            if (MessageBox.Show(this, Say.S("update.ask", Updates.Newer), "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes) Open(Updates.Page);
         }
 
         /// Set when the window closes to come back in another language.
