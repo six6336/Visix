@@ -420,7 +420,8 @@ impl Recorder {
         // (What the open list wrote counts too: this goes behind it.)
         let own = self.tracker.written();
         self.r.textures.wrote(own);
-        let written = self.r.textures.written();
+        let mut written = self.r.textures.written();
+        written.retain(|t| !self.r.textures.leaves(t));
         // SAFETY: the caller's.
         if written.is_empty() || !unsafe { self.begin() } {
             return;
@@ -452,8 +453,9 @@ impl Recorder {
             self.r.textures.wrote(vec![t.clone()]);
             return;
         }
-        if let Err(why) = self.rows_to(list, t, 0, p.rows, shown) {
-            self.r.why_of(why.split(':').next().unwrap_or(&why), || format!("{why}: {:?} at {:#x}", t.title, p.rows.address));
+        match self.rows_to(list, t, 0, p.rows, shown) {
+            Ok(()) => self.r.textures.brought(t),
+            Err(why) => self.r.why_of(why.split(':').next().unwrap_or(&why), || format!("{why}: {:?} at {:#x}", t.title, p.rows.address)),
         }
     }
 

@@ -8,8 +8,8 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{
-    AtomicU8, AtomicU32, AtomicU64,
-    Ordering::{AcqRel, Acquire, Relaxed},
+    AtomicBool, AtomicU8, AtomicU32, AtomicU64,
+    Ordering::{AcqRel, Acquire, Relaxed, SeqCst},
 };
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Instant;
@@ -20,7 +20,7 @@ use windows::core::{HSTRING, Interface};
 
 use super::decode::{self, Part, family, members, pc_format, typeless};
 use super::fast::Map;
-use super::resources::{self, What};
+use super::resources::{self, Name, Way, What};
 use super::{sizes, stale};
 use super::space::{Space, Wants};
 use crate::d3d::err;
@@ -87,14 +87,27 @@ impl Shape {
 
 /// Where the title's processor reads a texture that the card writes: in the title's memory, row by row, as in a buffer of the card's. (On the
 /// console it is the texture itself that lies there. What a frame wrote goes there at its end, `Recorder::rows_in_place`: the title looks a frame
-/// or more later.)
+/// or more later.) It does read there only if it knows where that is, which its object can tell ([`InPlace::asked`]).
 pub(crate) struct InPlace {
     pub(crate) rows: Rows,
+    /// The title's object.
+    name: Name,
+    /// So many copies were made, and so many were left out.
+    copies: AtomicU32,
+    left: AtomicU32,
+    /// What was written last was left out.
+    owed: AtomicBool,
     /// [`InPlace::NOT_YET`], [`InPlace::SHOWN`] or [`InPlace::GIVEN_UP`].
     stage: AtomicU8,
     /// Frames' ends at which the card still had memory of its own there.
     waited: AtomicU8,
 }
+
+/// So many copies of a texture are made before anybody asks where it lies. (Whoever has it made and drawn into, and looks after some frames, finds what he
+/// would without all this. This and what goes with it: Tequila 0.7.2, `render/textures.rs`, GPL-3.0-or-later.)
+const UNASKED: u32 = 64;
+/// Of so many textures the log hears how the title came by their address.
+const TOLD: u32 = 60;
 
 /// Rows of a texture in the title's memory.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,6 +127,24 @@ impl InPlace {
     /// The card has memory of its own there: whether that may go soon, and the rows are to be brought there at a later frame's end.
     pub(crate) fn waits(&self) -> bool {
         self.waited.fetch_update(AcqRel, Acquire, |n| (n < Self::WAITS).then_some(n + 1)).is_ok()
+    }
+
+    /// Somebody has the address, or could have it.
+    fn asked(&self) -> bool {
+        self.name.asked().is_some_and(|(way, _)| way != Way::NotSoFar)
+    }
+
+    /// How the title came by the address, for the log.
+    fn way(&self) -> String {
+        let Some((way, by)) = self.name.asked() else { return "its object is gone".into() };
+        let way = match way {
+            Way::NotSoFar => return format!("nobody asked for its address so far, and unless somebody does only the first {UNASKED} copies are made"),
+            Way::Made => return "whoever had it made may have its address".into(),
+            Way::Address => "its address was asked for",
+            Way::Lock => "it was locked",
+        };
+        let by: Vec<_> = by.iter().take_while(|&&at| at != 0).map(|at| format!("{at:#x}")).collect();
+        if by.is_empty() { way.into() } else { format!("{way} at title+{}", by.join(" < ")) }
     }
 
     /// The title's memory there is shown to the card from now on, for as long as the engine has the texture. `Ok(false)`: not now, because the card
@@ -434,6 +465,8 @@ pub(crate) struct Textures {
     next: AtomicU32,
     /// Those with a place in the title's memory ([`Tex::in_place`]) that the frame's lists wrote so far.
     wrote: Mutex<Vec<Arc<Tex>>>,
+    /// Of how many the log heard ([`TOLD`]).
+    told: AtomicU32,
     pub(crate) counts: Counts,
     /// The last few creations that failed, for the report.
     failed: Mutex<Vec<String>>,
@@ -468,6 +501,9 @@ pub(crate) struct Counts {
     pub(crate) row_bytes: AtomicU64,
     /// Copies put off to the next frame's end, because the card had memory of its own there.
     pub(crate) rows_later: AtomicU64,
+    /// Copies left out, because nobody has the address, and their bytes.
+    pub(crate) rows_left: AtomicU64,
+    pub(crate) left_bytes: AtomicU64,
     /// Bytes given up so far.
     given_up: AtomicU64,
     /// Bytes made and given up until the frame before.
@@ -490,6 +526,7 @@ impl Textures {
             copied: RwLock::default(),
             next: AtomicU32::new(1),
             wrote: Mutex::default(),
+            told: AtomicU32::new(0),
             counts: Counts::default(),
             failed: Mutex::new(Vec::new()),
             gone: Mutex::new(VecDeque::new()),
@@ -640,7 +677,15 @@ impl Textures {
         // SAFETY: plain questions about a live texture.
         unsafe { self.cards.device.GetCopyableFootprints(&t.resource.GetDesc(), 0, 1, 0, Some(&mut at), Some(&mut rows), None, None) };
         let bytes = u64::from(at.Footprint.RowPitch) * u64::from(rows);
-        Some(InPlace { rows: Rows { address, bytes, footprint: at.Footprint }, stage: AtomicU8::new(InPlace::NOT_YET), waited: AtomicU8::new(0) })
+        Some(InPlace {
+            rows: Rows { address, bytes, footprint: at.Footprint },
+            name: Name::of(object),
+            copies: AtomicU32::new(0),
+            left: AtomicU32::new(0),
+            owed: AtomicBool::new(false),
+            stage: AtomicU8::new(InPlace::NOT_YET),
+            waited: AtomicU8::new(0),
+        })
     }
 
     /// The texture of the title's object at `object`, if something was done with it already. (One of another object that had the address
@@ -754,6 +799,64 @@ impl Textures {
                 all.retain(|o| o.id != t.id);
                 all.push(t);
             }
+        }
+    }
+
+    /// The rows of one of them are on their way to the title's memory.
+    pub(super) fn brought(&self, t: &Tex) {
+        if let Some(p) = &t.in_place {
+            p.copies.fetch_add(1, Relaxed);
+        }
+    }
+
+    /// Whether one that was written stays where it is, because nobody has the address of the title's memory for it.
+    pub(super) fn leaves(&self, t: &Tex) -> bool {
+        let Some(p) = &t.in_place else { return false };
+        if p.copies.load(Relaxed) < UNASKED || p.asked() {
+            return false;
+        }
+        // (If somebody asks at this moment, either he finds this or it is found here that he did.)
+        p.owed.store(true, SeqCst);
+        if p.asked() {
+            p.owed.store(false, SeqCst);
+            return false;
+        }
+        self.counts.rows_left.fetch_add(1, Relaxed);
+        self.counts.left_bytes.fetch_add(p.rows.bytes, Relaxed);
+        if p.left.fetch_add(1, Relaxed) == 0 {
+            self.tell(t, "left out from now on", p);
+        }
+        true
+    }
+
+    /// The title has the address of the texture at `object` from now on ([`Way`]). What was left out before goes there at the next frame's end.
+    pub(crate) fn asked(&self, object: usize) {
+        if let Some(t) = self.get(object)
+            && let Some(p) = &t.in_place
+        {
+            if p.left.load(Relaxed) != 0 {
+                self.tell(&t, "copied again", p);
+            }
+            if p.owed.swap(false, SeqCst) {
+                self.wrote(vec![t.clone()]);
+            }
+        }
+    }
+
+    fn tell(&self, t: &Tex, what: &str, p: &InPlace) {
+        if self.told.fetch_add(1, Relaxed) < TOLD {
+            tracing::info!(
+                "PC renderer: rows for the title's processor: tex{} {}x{} format {}, {} KiB at {:#x}, is {what} ({} copied, {} left out): {}",
+                t.id,
+                t.title.width,
+                t.title.height,
+                t.title.format,
+                p.rows.bytes >> 10,
+                p.rows.address,
+                p.copies.load(Relaxed),
+                p.left.load(Relaxed),
+                p.way()
+            );
         }
     }
 
@@ -933,7 +1036,7 @@ impl Textures {
         let (there, bytes) = self.by_object.read().unwrap_or_else(|e| e.into_inner()).values().fold((0, 0), |(n, all), t| (n + 1, all + t.bytes));
         format!(
             "textures: {there} there with {} MiB; {} made ({} at a used address, {} released, {} failed, {} depth ones with another for shaders to write, {} in place of a file's), {} MiB asked for in all; {} the title's processor \
-             reads, for which {} copies carried {} MiB ({} put off by a frame){}",
+             reads, for which {} copies carried {} MiB ({} put off by a frame), and {} with {} MiB were left out as nobody has the address{}",
             bytes >> 20,
             c.made.load(Relaxed),
             c.again.load(Relaxed),
@@ -946,6 +1049,8 @@ impl Textures {
             c.rows.load(Relaxed),
             c.row_bytes.load(Relaxed) >> 20,
             c.rows_later.load(Relaxed),
+            c.rows_left.load(Relaxed),
+            c.left_bytes.load(Relaxed) >> 20,
             self.old_ones()
         )
     }
