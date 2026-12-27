@@ -1381,11 +1381,34 @@ impl InstanceList {
     }
 }
 
+/// Hot spinlock, MPMC job-queue pop, and transient-heap contention fixes
+/// (`DARNER_TTAS_SPINFIX` / `LARP_TTAS_SPINFIX`, default ON), from larp-more-better v0.6.3
+/// (GPL-3.0-or-later).
+#[derive(Debug, Clone, Copy)]
+pub struct SpinFixes {
+    /// `sysCriticalSectionToken::Lock` (`0x4B40`, 14,586 call sites): the
+    /// global recursive critical section, a raw 1,000-iteration
+    /// `LOCK CMPXCHG` spin loop with no `PAUSE` (each probe takes the line
+    /// for ownership).
+    pub critical_lock: Function,
+    /// Slow waiter helper (`0xA7_C330`) called once the spin budget expires.
+    pub critical_slow_wait: usize,
+    /// `GetCurrentThreadId` IAT thunk (`0x10D_65A0`) and the title's TLS
+    /// cache of it (`0x1454` into its static TLS block).
+    pub get_current_tid: usize,
+    pub tls_tid_at: usize,
+    /// Bounded 2048-slot Vyukov MPMC job-queue pop (`0x4D9_DA60`) with no
+    /// `PAUSE` on its retries.
+    pub mpmc_pop: Function,
+}
+
 /// The hooks of one build.
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
     /// BLAKE3 of the original executable, hex.
     pub blake3: &'static str,
+    /// The engine's lock and its jobs' queue, which wait without giving way (`darner-pc`, `engine/spins.rs`, `DARNER_TTAS_SPINFIX`).
+    pub spin_fixes: Option<SpinFixes>,
     pub pieces: Option<Pieces>,
     pub streamed: Option<StreamedChunks>,
     pub stream_pager: Option<StreamPager>,
@@ -2379,6 +2402,24 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     // ja +326h becomes nops (fast mouse turns keep full motion vectors).
     turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
+    // larp-more-better v0.6.3 (GPL-3.0-or-later), byte-for-byte.
+    spin_fixes: Some(SpinFixes {
+        // push r15, r14, rsi, rdi, rbp, rbx; sub rsp, 28h.
+        critical_lock: Function {
+            rva: 0x4B40,
+            entry: &[0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28],
+            rip_relative: &[],
+        },
+        critical_slow_wait: 0xA7_C330,
+        get_current_tid: 0x10D_65A0,
+        tls_tid_at: 0x1454,
+        // mov eax, [rcx+4]; mov r8d, eax; mov edx, eax.
+        mpmc_pop: Function {
+            rva: 0x4D9_DA60,
+            entry: &[0x8B, 0x41, 0x04, 0x41, 0x89, 0xC0, 0x89, 0xC2],
+            rip_relative: &[],
+        },
+    }),
     weather: Some(Weather {
         // `mov r8b, 1` -> `mov r8b, bl` inside SET_WEATHER_TYPE (honors bPersist=0 on overtime transitions).
         overtime_persist_patch: Load {

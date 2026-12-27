@@ -16,8 +16,11 @@ pub mod finer;
 pub mod effects;
 mod far_objects;
 pub mod first_person;
+mod futex;
+mod hotspots;
 mod instance_list;
 pub(crate) mod jobs;
+mod joinwake;
 pub mod map_cursor;
 pub(crate) mod order;
 pub mod rain;
@@ -31,6 +34,7 @@ pub mod shapes;
 mod shared_shader;
 mod small;
 pub(crate) mod small_fixes;
+mod spins;
 mod tables;
 mod textures;
 pub mod threads;
@@ -82,6 +86,15 @@ pub(crate) fn thread_block() -> usize {
     }
 }
 
+/// The last changes, behind everybody else's: others compare the lock's first bytes and call it, which is replaced here. (After Tequila 0.7.2.)
+///
+/// # Safety
+/// As for [`install`], with everything else in place.
+pub unsafe fn finish(base: usize, info: &darner_pe::ImageInfo) {
+    spins::install(base);
+    hotspots::install(base, info);
+}
+
 /// Puts all of them in place.
 ///
 /// # Safety
@@ -94,6 +107,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         tables::install(base, hooks)?;
         textures::install(base)?;
         small::install(base, hooks)?;
+        // (It compares places that the next one changes.)
+        joinwake::install(crate::title::BUILD, base);
         jobs::install(base)?;
         order::install(base, hooks)?;
         effects::install(base)?;
