@@ -986,7 +986,7 @@ fn view(s: &State) -> View {
                 t("look.preset.label").to_owned(),
                 t("look.preset.about").to_owned(),
                 Preset::ALL.iter().map(|&p| (p.name().to_owned(), p == now)).collect(),
-                vec![t("look.preset.next").to_owned()],
+                vec![t("look.preset.next").to_owned(), t("look.preset.soft").to_owned()],
             )
         }
         Some(Item::Console) => {

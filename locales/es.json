@@ -89,6 +89,7 @@
         "look.preset.performance.restore": "Restaurar valores anteriores",
         "look.preset.performance.restored": "Se restauraron los ajustes gráficos anteriores.",
         "look.preset.set": "Aplicado: {0}",
+        "look.preset.soft": "PS5 Pro: si la imagen parpadea o tiene grano en interiores, pon \"Sombras suaves\" en \"alto\".",
         "look.prompts.keys": "Teclado",
         "look.res.needs_upscaler": "Solo se usa con DLSS o FSR activo; si no, el juego renderiza a 2/3 de la salida.",
         "look.res.output": "Salida: {0}. Cada valor muestra la resolución interna que da.",

@@ -91,6 +91,7 @@
         "look.preset.performance.restore": "Vorherige Werte wiederherstellen",
         "look.preset.performance.restored": "Vorherige Grafikeinstellungen wiederhergestellt.",
         "look.preset.set": "Eingestellt: {0}",
+        "look.preset.soft": "PS5 Pro: Flimmert oder rauscht das Bild in Gebäuden, \"Weiche Schatten\" auf \"hoch\" stellen.",
         "look.prompts.keys": "Tastatur",
         "look.res.needs_upscaler": "Nur mit DLSS oder FSR aktiv; sonst rendert das Spiel mit 2/3 der Ausgabe.",
         "look.res.output": "Ausgabe: {0}. Jeder Wert zeigt die sich ergebende Rendergröße.",

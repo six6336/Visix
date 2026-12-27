@@ -457,6 +457,24 @@ mod tests {
         assert_eq!(of(&s, "ambient_lighting_quality", t("menu.choice.low")), format!("{} ({sd})", t("menu.choice.low")));
     }
 
+    /// The PS5 Pro preset's low soft shadows flicker indoors for some; its note names the option
+    /// and the value as the menu does.
+    #[test]
+    fn the_soft_shadows_note_names_the_option_and_value() {
+        for (tag, _) in larp_core::i18n::languages() {
+            let file = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../locales/{tag}.json"));
+            let text = std::fs::read_to_string(&file).expect("a locale");
+            let of = |key: &str| {
+                let line = text.lines().find(|l| l.trim_start().starts_with(&format!("\"{key}\":"))).expect(key);
+                line.split_once("\": \"").expect(key).1.trim_end().trim_end_matches(',').trim_end_matches('"').to_owned()
+            };
+            let note = of("look.preset.soft");
+            for part in [of("setting.shadow_soft_shadows.label"), of("menu.choice.high")] {
+                assert!(note.contains(&format!("\\\"{part}\\\"")), "{tag}: {note}");
+            }
+        }
+    }
+
     #[test]
     fn a_preset_is_what_its_values_are_and_the_players_own_come_back() {
         let dir = folder("presets");

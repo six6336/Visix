@@ -87,6 +87,7 @@
         "look.preset.performance.restore": "Przywróć poprzednie",
         "look.preset.performance.restored": "Przywrócono poprzednie ustawienia grafiki.",
         "look.preset.set": "Ustawiono: {0}",
+        "look.preset.soft": "PS5 Pro: jeśli obraz w budynkach migocze lub ma ziarno, ustaw \"Miękkie cienie\" na \"wysoka\".",
         "look.prompts.keys": "Klawiatura",
         "look.res.needs_upscaler": "Używane tylko z włączonym DLSS lub FSR; w przeciwnym razie gra renderuje w 2/3 wyjścia.",
         "look.res.output": "Wyjście: {0}. Każda wartość pokazuje wynikowy rozmiar renderowania.",

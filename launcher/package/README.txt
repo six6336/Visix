@@ -45,6 +45,8 @@ Settings (Visix)
   says whose default it is: "High (Series X default, PS5 Pro)".
   "Graphics preset" sets every graphics option as on Series S, Series X or PS5 Pro. The resolution is
   free; changing another option makes it Custom. The PS5 Pro preset was made by feroz.
+  If the picture flickers or looks grainy indoors with the PS5 Pro preset, set "Soft shadows" to "high"
+  (the preset sets it to "low").
   Your own settings are kept and come back with Custom.
   "Visix recommended" chooses settings for your card; nothing changes until you press Save.
   What you change with F10 is shown in the launcher when the game closes.
