@@ -2258,6 +2258,10 @@ namespace Visix
             AddLink(Say.S("link.shortcut"), delegate { Shortcut(); });
             AddLink(Say.S("link.folder"), delegate { Open(Paths.Root); });
             AddLink(Say.S("link.help"), delegate { Open(Path.Combine(Paths.Root, Say.S("readme"))); });
+            // The version, read from the program's own version info, small in the bottom left corner.
+            Version own = Assembly.GetExecutingAssembly().GetName().Version;
+            Controls.Add(new Label { Text = "v" + own.ToString(3), ForeColor = Theme.Wait, Font = new Font("Segoe UI", 7.5f),
+                TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(S(8), S(628), S(200), S(15)) });
             // The maker's mark, small in the bottom right corner.
             Controls.Add(new Label { Text = "made by six#0189 on Fluxer", ForeColor = Theme.Wait, Font = new Font("Segoe UI", 7.5f),
                 TextAlign = ContentAlignment.MiddleRight, Bounds = new Rectangle(S(400), S(628), S(272), S(15)) });
