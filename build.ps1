@@ -2,22 +2,26 @@
 #
 #   powershell -ExecutionPolicy Bypass -File build.ps1
 #
-# makes dist\Visix: Visix.exe (the launcher), Visix and Visix Hustler. It needs Windows 10 or 11, Rust (rustup), the
+# makes Visix-build\Visix beside this folder (Visix does not run inside its own source): Visix.exe (the
+# launcher), Visix and Visix Hustler. It needs Windows 10 or 11, Rust (rustup), the
 # Visual Studio 2022 C++ build tools and a Windows SDK; it says what is missing. The first run takes long (half an hour or
 # more), about 25 GB of disk and an internet connection.
 #
 #   -VisixOnly   without Visix Hustler
-#   -Zip         also dist\Visix-<version>.zip
+#   -Zip         also Visix-build\Visix-<version>.zip
 #   -Version     the zip's version
-#   -Out         another folder than dist
+#   -Out         another folder than Visix-build; not one inside the source
 #   -PipelineList <file>   a list of the engine's pipelines for Visix Hustler to carry (`darner pipeline-list --carry`):
 #                its first preparation is then more complete. Without one it works too.
-param([string]$Out, [string]$Version = '1.0.2', [switch]$Zip, [switch]$VisixOnly, [string]$PipelineList)
+param([string]$Out, [string]$Version = '1.0.3', [switch]$Zip, [switch]$VisixOnly, [string]$PipelineList)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
-if (-not $Out) { $Out = Join-Path $root 'dist' }
+if (-not $Out) { $Out = Join-Path ([IO.Path]::GetDirectoryName($root)) 'Visix-build' }
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
+for ($d = $Out; $d; $d = [IO.Path]::GetDirectoryName($d)) {
+    if (Test-Path -LiteralPath (Join-Path $d '.larp-root')) { throw "$Out is inside a copy of the Visix source ($d), where Visix does not run. Name a folder outside it with -Out." }
+}
 if (Test-Path (Join-Path $Out 'Visix')) {
     throw "$Out\Visix exists already. It may hold your saves, so it is not replaced: move it away, or name another folder with -Out."
 }

@@ -77,7 +77,8 @@ cd C:\Visix-source
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-The result is `dist\Visix\Visix.exe`. The first build takes half an hour or more. `-VisixOnly` leaves Visix Hustler
+The result is `Visix-build\Visix\Visix.exe`, beside the source folder: Visix does not run from inside its own source
+(`-Out` names another place). The first build takes half an hour or more. `-VisixOnly` leaves Visix Hustler
 out and `-Zip` makes a package to pass on, with the source in it. What is missing on your computer is named at the start.
 
 The script fetches AMD's FSR files and Microsoft's Direct3D 12 runtime from AMD and Microsoft and checks them; the

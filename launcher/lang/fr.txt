@@ -67,6 +67,7 @@ heap.done = Anti-plantage appliqué ({0} Mo).
 heap.failed = Anti-plantage non appliqué (code {0}).
 vc.ask = Les composants Microsoft Visual C++ manquent sur cet ordinateur ; le jeu ne peut pas démarrer sans eux.\n\nOuvrir le programme d'installation de Microsoft dans le navigateur ?\n{0}\n\nAprès l'installation, appuyez de nouveau sur JOUER.
 write.failed = Impossible d'écrire dans le dossier Visix. Déplacez-le dans un endroit simple comme C:\\Visix.
+in.source = Visix se trouve dans le dossier de son propre code source ({0}) et ne peut pas y fonctionner. Déplacez le dossier Visix en dehors, dans un endroit simple comme C:\\Visix, et lancez-le de là.
 start.failed = Le jeu n'a pas pu être lancé.
 starting = Le jeu démarre. Le premier lancement est long : les shaders sont préparés et l'ordinateur peut sembler figé. Ne fermez pas, patientez.
 crashed = Le jeu s'est fermé de façon inattendue (code {0}).
