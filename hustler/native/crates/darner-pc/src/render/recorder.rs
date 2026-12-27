@@ -237,6 +237,11 @@ counts! {
     tables,
     table_words,
     ready_copied,
+    /// Those whose words were in the tables' buffer already, and how many that spared.
+    tables_reused,
+    words_reused,
+    /// The same for a program's words behind a constant view.
+    spills_reused,
     /// Tables the engine has made itself, bound anew.
     ready,
     runs,
@@ -451,7 +456,7 @@ impl Renderer {
         format!(
             "recorded: {} draws, {} dispatches ({} of both with arguments of the card's), {} clears ({} of a depth that is only tested: kept), {} copies in {} lists ({} with nothing in them); left out {} ({} of them because the engine has no pipeline for them yet) and {} by \
              their quad mask; {} tables of {} words, {} ready ones ({} copied); {} runs of views copied, {} in place, {} copied before in the frame; {} entries of ready tables written; {} constants copied for a list ({} KiB); pieces: at most {} a frame, {} too \
-             many; {whys:?}",
+             many; {} tables of {} words and {} blocks of constants were there already; {whys:?}",
             n(&c.draws),
             n(&c.dispatches),
             n(&c.indirect),
@@ -475,6 +480,9 @@ impl Renderer {
             n(&c.beside_bytes) >> 10,
             n(&self.pieces.most),
             n(&self.pieces.over),
+            n(&c.tables_reused),
+            n(&c.words_reused),
+            n(&c.spills_reused),
         ) + &format!(
             "; {} barriers with {} changes of layouts ({} at the beginning of a list, {} by a copy)",
             n(&c.barriers),
@@ -561,40 +569,184 @@ impl Table {
     }
 }
 
+/// A small two-way cache of immutable, frame-local upload offsets. The shader receives
+/// the same words even when two different layouts happen to encode them alike.
+/// Keep a CPU copy: the upload buffer is write-combined, never read it back here.
+const SHORT_TABLE: usize = 16;
+const UPLOAD_BUCKETS: usize = 256;
+// Keep larger material tables out of the hot short-table cache. A separate
+// 16 KiB of word storage covers 64 tables of up to 256 bytes each.
+const WIDE_TABLE: usize = 64;
+const WIDE_BUCKETS: usize = 64;
+
+// Keep the 256-byte aligned CBV arena separate from the 16-byte aligned tables.
+// Both refer to immutable slices in the current frame's pieces.
+type Upload = SavedWords<SHORT_TABLE>;
+type WideUpload = SavedWords<WIDE_TABLE>;
+type Spill = SavedWords<64>;
+const SPILL_BUCKETS: usize = 64;
+
+/// Rebuilt material tables often have the same size and contents as the
+/// previous draw. The hint names a cache entry, never a GPU offset. Validate
+/// the complete entry even if a different length has since evicted it.
+#[derive(Default)]
+struct UploadHints {
+    tables: [u8; 16],
+    wide: [u8; 16],
+    spills: [u8; 16],
+}
+
+impl UploadHints {
+    #[inline]
+    fn find<const N: usize>(hints: &mut [u8; 16], cache: &[SavedWords<N>], frame: u64, words: &[u32]) -> Result<u64, usize> {
+        let hint = &mut hints[words.len() & 15];
+        if let Some(entry) = cache.get(*hint as usize)
+            && entry.matches(frame, words)
+        {
+            return Ok(entry.at);
+        }
+        let result = SavedWords::locate(cache, frame, words);
+        *hint = result.0 as u8;
+        result.1.ok_or(result.0)
+    }
+}
+
+#[derive(Clone)]
+struct SavedWords<const N: usize> {
+    frame: u64,
+    at: u64,
+    len: usize,
+    words: [u32; N],
+}
+
+impl<const N: usize> Default for SavedWords<N> {
+    fn default() -> Self {
+        Self { frame: 0, at: 0, len: 0, words: [0; N] }
+    }
+}
+
+impl<const N: usize> SavedWords<N> {
+    #[inline]
+    fn bucket(words: &[u32]) -> usize {
+        let mut sum = super::fast::Sum::default();
+        words.hash(&mut sum);
+        sum.finish() as usize % UPLOAD_BUCKETS
+    }
+
+    /// The bucket on a miss lets the caller publish a freshly allocated
+    /// offset without hashing a large table a second time.
+    #[cfg(test)]
+    fn lookup(cache: &[Self], frame: u64, words: &[u32]) -> Result<u64, usize> {
+        let (index, found) = Self::locate(cache, frame, words);
+        found.ok_or(index)
+    }
+
+    #[inline]
+    fn locate(cache: &[Self], frame: u64, words: &[u32]) -> (usize, Option<u64>) {
+        debug_assert!(cache.len().is_power_of_two() && cache.len() <= UPLOAD_BUCKETS);
+        let b = Self::bucket(words) & (cache.len() - 1);
+        let entry = &cache[b];
+        if entry.matches(frame, words) {
+            return (b, Some(entry.at));
+        }
+        // Prefer the home bucket. Its opposite half can hold a colliding
+        // immutable upload, but never trust just the hash or a stale frame.
+        let other = b ^ (cache.len() >> 1);
+        let spare = &cache[other];
+        if spare.matches(frame, words) {
+            return (other, Some(spare.at));
+        }
+        let free = if entry.frame == frame && entry.len != 0 && (spare.frame != frame || spare.len == 0) { other } else { b };
+        (free, None)
+    }
+
+    /// A collision can only evict an entry. Neither the hash nor the table's
+    /// original record addresses suffice to establish identity.
+    #[inline]
+    fn matches(&self, frame: u64, words: &[u32]) -> bool {
+        self.frame == frame && self.len == words.len() && self.words[..self.len] == *words
+    }
+
+    #[inline]
+    fn remember(&mut self, frame: u64, at: u64, words: &[u32]) {
+        self.words[..words.len()].copy_from_slice(words);
+        (self.frame, self.at, self.len) = (frame, at, words.len());
+    }
+}
+
+/// Whether what is the same as before in the frame is taken again (`DARNER_PC_RENDER_REUSE=0`: words and runs of views are always put together anew).
+fn reuses() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("DARNER_PC_RENDER_REUSE").is_ok_and(|v| v.trim() == "0"))
+}
+
 /// What one kind of root arguments is set to in the list.
 struct Set {
     signature: usize,
     system: bool,
-    values: [u64; 64],
-    /// Parameters of `values` that were set for this signature.
     valid: u64,
-    /// The root constants: at which parameter and how many ([`NONE`]: none yet), and the words. (A stage has one block of them, and there are two at most.)
-    blocks: [(u32, u32); 2],
+    values: [u64; 64],
+    /// The signature puts the two stages' word blocks first. Zero length means unset.
+    lengths: [usize; 2],
     words: [[u32; 64]; 2],
 }
 
 impl Default for Set {
     fn default() -> Self {
-        Set { signature: 0, system: false, values: [0; 64], valid: 0, blocks: [(NONE, 0); 2], words: [[0; 64]; 2] }
+        Set { signature: 0, system: false, valid: 0, values: [0; 64], lengths: [0; 2], words: [[0; 64]; 2] }
     }
 }
 
 impl Set {
     /// Another root signature is set: nothing of its arguments is.
     fn anew(&mut self, signature: usize) {
-        (self.signature, self.system, self.valid, self.blocks) = (signature, false, 0, [(NONE, 0); 2]);
+        (self.signature, self.system, self.valid, self.lengths) = (signature, false, 0, [0; 2]);
     }
 
-    /// The constants at a parameter are to be these. Whether they are already.
-    fn has(&mut self, param: u32, words: &[u32]) -> bool {
-        let Some(n) = self.blocks.iter().position(|b| b.0 == param).or_else(|| self.blocks.iter().position(|b| b.0 == NONE)) else { return false };
-        let kept = &mut self.words[n][..words.len()];
-        if self.blocks[n] == (param, words.len() as u32) && *kept == *words {
-            return true;
+    /// Root descriptors have no sentinel. A signature switch invalidates all
+    /// bindings at once, without touching eight cache lines of old addresses.
+    #[inline]
+    fn update(&mut self, param: u32, value: u64) -> bool {
+        let old = &mut self.values[param as usize];
+        let bit = 1u64 << param;
+        if self.valid & bit != 0 && *old == value {
+            return false;
         }
-        self.blocks[n] = (param, words.len() as u32);
+        *old = value;
+        self.valid |= bit;
+        true
+    }
+
+    /// One contiguous write covers all changed root constants. A view can stay bound
+    /// when identical, but any change needs a fresh, complete, immutable upload.
+    #[inline]
+    fn change(&mut self, at: WordsAt, words: &[u32]) -> std::ops::Range<usize> {
+        let n = match at {
+            WordsAt::Constants { param } | WordsAt::View { param } => param as usize,
+        };
+        let Some(len) = self.lengths.get_mut(n) else { return 0..words.len() };
+        let kept = &mut self.words[n][..words.len()];
+        if *len == words.len() {
+            if *kept == *words {
+                return 0..0;
+            }
+            if matches!(at, WordsAt::Constants { .. }) {
+                let mut first = 0;
+                let mut end = words.len();
+                // At least one word differs, so neither scan can pass it.
+                while kept[first] == words[first] {
+                    first += 1;
+                }
+                while kept[end - 1] == words[end - 1] {
+                    end -= 1;
+                }
+                kept[first..end].copy_from_slice(&words[first..end]);
+                return first..end;
+            }
+        }
+        *len = words.len();
         kept.copy_from_slice(words);
-        false
+        0..words.len()
     }
 }
 
@@ -685,6 +837,11 @@ pub(crate) struct Recorder {
     /// Graphics, compute.
     sets: [Set; 2],
     tables: [[Table; 4]; 2],
+    /// What lies in the tables' buffer already, of this frame and this recorder.
+    uploads: Box<[Upload]>,
+    wide_uploads: Box<[WideUpload]>,
+    spills: Box<[Spill]>,
+    upload_hints: UploadHints,
     stamps: u64,
     fixed: Fixed,
     vertices: VertexBindings,
@@ -766,6 +923,10 @@ impl Recorder {
             tally: Tally::default(),
             sets: Default::default(),
             tables: Default::default(),
+            uploads: vec![Upload::default(); UPLOAD_BUCKETS].into_boxed_slice(),
+            wide_uploads: vec![WideUpload::default(); WIDE_BUCKETS].into_boxed_slice(),
+            spills: vec![Spill::default(); SPILL_BUCKETS].into_boxed_slice(),
+            upload_hints: UploadHints::default(),
             stamps: 0,
             fixed: Fixed::default(),
             vertices: VertexBindings::default(),
@@ -898,7 +1059,7 @@ impl Recorder {
         }
         self.worked = false;
         self.calls = 0;
-        self.sets = Default::default();
+        self.sets.iter_mut().for_each(|set| set.anew(0));
         self.fixed = Fixed::default();
         self.vertices.bound = 0;
         self.state = 0;
@@ -1832,13 +1993,9 @@ impl Recorder {
 
     #[inline]
     fn set(&mut self, list: &ID3D12GraphicsCommandList7, n: usize, param: u32, kind: Kind, value: u64) {
-        let bit = 1u64 << param;
-        let set = &mut self.sets[n];
-        if set.valid & bit != 0 && set.values[param as usize] == value {
+        if !self.sets[n].update(param, value) {
             return;
         }
-        set.valid |= bit;
-        set.values[param as usize] = value;
         let handle = D3D12_GPU_DESCRIPTOR_HANDLE { ptr: value };
         // SAFETY: a parameter of the root signature in place, of this kind (the plan is made with it), and a value for it.
         unsafe {
@@ -2234,10 +2391,31 @@ impl Recorder {
                     words.push(word);
                 }
             }
-            let (at, to) = self.room(u64::from(count.max(1)) * 4, 16);
-            std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len());
+            // (All views are made by now, whether the words are there already or not. When pieces are taken again too early nothing in them is trusted.)
+            let wide = words.len() > SHORT_TABLE;
+            let lookup = ((1..=WIDE_TABLE).contains(&words.len()) && reuses() && r.pieces.over.load(Relaxed) == 0).then(|| {
+                if wide {
+                    UploadHints::find(&mut self.upload_hints.wide, &self.wide_uploads, self.frame, &words)
+                } else {
+                    UploadHints::find(&mut self.upload_hints.tables, &self.uploads, self.frame, &words)
+                }
+            });
+            let at = if let Some(Ok(at)) = lookup {
+                self.tally.tables_reused += 1;
+                self.tally.words_reused += u64::from(count);
+                at
+            } else {
+                let (at, to) = self.room(u64::from(count.max(1)) * 4, 16);
+                std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len());
+                match lookup {
+                    Some(Err(b)) if wide => self.wide_uploads[b].remember(self.frame, at, &words),
+                    Some(Err(b)) => self.uploads[b].remember(self.frame, at, &words),
+                    _ => {}
+                }
+                self.tally.table_words += u64::from(count);
+                at
+            };
             self.word_scratch = words;
-            self.tally.table_words += u64::from(count);
             self.tables[n][i].words.push((key, at));
             at
         }
@@ -2354,23 +2532,33 @@ impl Recorder {
                 }
             }
             let words = &words[..(w.count as usize).min(64)];
+            let changed = self.sets[n].change(w.at, words);
+            if changed.start == changed.end {
+                return;
+            }
             match w.at {
                 WordsAt::Constants { param } => {
-                    if self.sets[n].has(param, words) {
-                        return;
-                    }
+                    let (first, words) = (changed.start as u32, &words[changed]);
                     if n == 0 {
-                        list.SetGraphicsRoot32BitConstants(param, words.len() as u32, words.as_ptr().cast(), 0);
+                        list.SetGraphicsRoot32BitConstants(param, words.len() as u32, words.as_ptr().cast(), first);
                     } else {
-                        list.SetComputeRoot32BitConstants(param, words.len() as u32, words.as_ptr().cast(), 0);
+                        list.SetComputeRoot32BitConstants(param, words.len() as u32, words.as_ptr().cast(), first);
                     }
                 }
                 WordsAt::View { param } => {
-                    if self.sets[n].has(param, words) {
-                        return;
-                    }
-                    let (at, to) = self.room(256, 256);
-                    std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len());
+                    let lookup = (reuses() && r.pieces.over.load(Relaxed) == 0)
+                        .then(|| UploadHints::find(&mut self.upload_hints.spills, &self.spills, self.frame, words));
+                    let at = if let Some(Ok(at)) = lookup {
+                        self.tally.spills_reused += 1;
+                        at
+                    } else {
+                        let (at, to) = self.room(256, 256);
+                        std::ptr::copy_nonoverlapping(words.as_ptr(), to, words.len());
+                        if let Some(Err(b)) = lookup {
+                            self.spills[b].remember(self.frame, at, words);
+                        }
+                        at
+                    };
                     self.set(list, n, param, Kind::Constants, r.views.tables.va + at);
                 }
             }

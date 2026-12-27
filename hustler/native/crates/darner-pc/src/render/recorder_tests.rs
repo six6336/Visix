@@ -1630,6 +1630,298 @@ fn barrier_batches_keep_callback_order_and_reuse_both_buffers() {
     assert_eq!(scratch, [first]);
 }
 
+#[test]
+fn short_and_wide_hints_remain_independent_for_aliasing_lengths() {
+    let mut hints = UploadHints::default();
+    let mut short = vec![Upload::default(); UPLOAD_BUCKETS];
+    let mut wide = vec![WideUpload::default(); WIDE_BUCKETS];
+    let a = [17; 6];
+    let b = [23; 22];
+    let i = UploadHints::find(&mut hints.tables, &short, 1, &a).unwrap_err();
+    short[i].remember(1, 16, &a);
+    let j = UploadHints::find(&mut hints.wide, &wide, 1, &b).unwrap_err();
+    wide[j].remember(1, 48, &b);
+    assert_eq!((hints.tables[6], hints.wide[6]), (i as u8, j as u8));
+    assert_eq!(UploadHints::find(&mut hints.tables, &short, 1, &a), Ok(16));
+    assert_eq!(UploadHints::find(&mut hints.wide, &wide, 1, &b), Ok(48));
+    assert!(UploadHints::find(&mut hints.wide, &wide, 2, &b).is_err());
+}
+
+#[test]
+fn upload_hints_match_full_lookup_under_eviction_and_length_aliases() {
+    fn replay<const N: usize>(size: usize) {
+        let mut hints = [0; 16];
+        let mut cache = vec![SavedWords::<N>::default(); size];
+        for frame in 0..3 {
+            for i in 0..3400usize {
+                let len = 1 + (i / 3 * 17) % N;
+                let mut words = [42; N];
+                words[len / 2] = ((i / 3) % 97) as u32;
+                let words = &words[..len];
+                let reference = SavedWords::lookup(&cache, frame, words);
+                let found = UploadHints::find(&mut hints, &cache, frame, words);
+                assert_eq!(found, reference);
+                if let Err(index) = found {
+                    cache[index].remember(frame, (i as u64 + 1) * 256, words);
+                }
+            }
+        }
+    }
+    replay::<SHORT_TABLE>(UPLOAD_BUCKETS);
+    replay::<WIDE_TABLE>(WIDE_BUCKETS);
+    replay::<64>(2);
+}
+
+#[test]
+fn table_uploads_require_all_words_and_the_same_frame_even_on_collision() {
+    let mut entry = Upload::default();
+    for len in 1..=SHORT_TABLE {
+        let mut words = vec![0; len];
+        entry.remember(3, 0x100, &words);
+        assert!(entry.matches(3, &words));
+        assert!(!entry.matches(4, &words));
+        assert!(!entry.matches(3, &words[1..]));
+        for i in 0..len {
+            words[i] = 0x8000_0000;
+            assert!(!entry.matches(3, &words));
+            words[i] = 0;
+        }
+    }
+    let mut seen = [None; UPLOAD_BUCKETS];
+    for n in 0..=UPLOAD_BUCKETS as u32 {
+        let key = [1, n, 3];
+        let b = Upload::bucket(&key);
+        if let Some(old) = seen[b].replace(key) {
+            entry.remember(7, 0x200, &old);
+            assert!(!entry.matches(7, &key));
+            entry.remember(7, 0x300, &key);
+            assert!(!entry.matches(7, &old));
+            assert!(entry.matches(7, &key));
+            return;
+        }
+    }
+    unreachable!("more keys than buckets");
+}
+
+#[test]
+fn wide_material_tables_compare_every_word_before_reusing_an_offset() {
+    // One bucket forces all lengths, changed words and frames to collide.
+    let mut cache = [WideUpload::default()];
+    for len in SHORT_TABLE + 1..=WIDE_TABLE {
+        let mut words = vec![42; len];
+        assert_eq!(WideUpload::lookup(&cache, 3, &words), Err(0));
+        cache[0].remember(3, 0x300, &words);
+        assert_eq!(WideUpload::lookup(&cache, 3, &words), Ok(0x300));
+        assert_eq!(WideUpload::lookup(&cache, 4, &words), Err(0));
+        for i in 0..len {
+            words[i] ^= 1;
+            assert_eq!(WideUpload::lookup(&cache, 3, &words), Err(0));
+            words[i] ^= 1;
+        }
+    }
+}
+
+#[test]
+fn spilled_constants_require_matching_frame_size_and_all_64_words() {
+    let mut spill = Spill::default();
+    let mut words = [7; 64];
+    spill.remember(0, 0x100, &words);
+    assert!(spill.matches(0, &words));
+    assert!(!spill.matches(1, &words));
+    assert!(!spill.matches(0, &words[..63]));
+    for i in 0..64 {
+        words[i] ^= 0x8000_0000;
+        assert!(!spill.matches(0, &words));
+        words[i] ^= 0x8000_0000;
+    }
+}
+
+#[test]
+fn root_updates_replay_every_changed_span() {
+    let at = WordsAt::Constants { param: 1 };
+    for count in [4usize, 16, 64] {
+        let mut set = Set::default();
+        let mut words = vec![0u32; count];
+        let mut card = words.clone();
+        assert_eq!(set.change(at, &words), 0..count);
+        for first in 0..count {
+            for last in first..count {
+                words[first] ^= 0x8000_0000;
+                words[last] ^= 1;
+                let change = set.change(at, &words);
+                assert_eq!(change, first..last + 1);
+                card[change.clone()].copy_from_slice(&words[change]);
+                assert_eq!(card, words);
+                assert_eq!(set.change(at, &words), 0..0);
+            }
+        }
+    }
+}
+
+#[test]
+fn spilled_words_are_reused_only_for_an_identical_bound_block() {
+    let mut set = Set::default();
+    let view = WordsAt::View { param: 0 };
+    let inline = WordsAt::Constants { param: 1 };
+    let mut words = [0; 64];
+    assert_eq!(set.change(view, &words), 0..64);
+    assert_eq!(set.change(inline, &words[..4]), 0..4);
+    assert_eq!(set.change(view, &words), 0..0);
+    words[2] = 17;
+    assert_eq!(set.change(view, &words), 0..64);
+    assert_eq!(set.change(inline, &words[..4]), 2..3);
+    assert_eq!(set.change(view, &words[..32]), 0..32);
+    assert_eq!(set.change(view, &words[..32]), 0..0);
+    set.anew(17);
+    assert_eq!(set.change(view, &words[..32]), 0..32);
+    assert_eq!(set.change(inline, &words[..4]), 0..4);
+    assert_eq!(Set::default().change(view, &words[..32]), 0..32);
+}
+
+#[test]
+fn repeated_dispatch_reuses_a_spilled_block_without_overwriting_it() {
+    let Some(code) = compiled(
+        "cs_6_6",
+        "
+        cbuffer W : register(b0) { uint4 values[16]; };
+        RWByteAddressBuffer o : register(u4, space1);
+        [numthreads(1, 1, 1)] void main() { o.InterlockedAdd(0, values[15].w); }",
+    ) else {
+        return;
+    };
+    // The last of 64 words plus a UAV forces b0 into a constant buffer view.
+    let data = Data {
+        stage: COMPUTE,
+        words: vec![[63, u32::from(CONSTANTS), FROM_CONSTANTS, 0]],
+        roots: [vec![], vec![], vec![ROOT_UAV]],
+        ..Data::default()
+    };
+    let hash = 0xc0df;
+    let object = Object { programs: vec![(5, hash)], parts: vec![] };
+    let Some(mut d) = Desk::new("spilled", &[(hash, 3, 0, data.written(), code)], &[object]) else { return };
+    let program = d.m.take(0x130);
+    put(program + 0x108, [0xffu8; 4]);
+    put(program + 0x10e, [CONSTANTS, 1]);
+    put(program + 0x112, [ROOT_UAV, 1]);
+    put(program + 0x120, 1usize);
+    d.set(at::PROGRAM, program);
+    d.set(Pipe::Compute.values().3, RESULTS);
+    d.write(RESULTS, &[0]);
+    d.set(Pipe::Compute.values().1, 7u32);
+    // SAFETY: the test context owns the program and the output buffer throughout.
+    unsafe {
+        d.rec.dispatch([1; 3], None);
+        let first = d.rec.piece;
+        d.rec.tracker.memory();
+        d.rec.dispatch([1; 3], None);
+        assert_eq!(d.rec.piece, first);
+        d.rec.tracker.memory();
+        d.set(Pipe::Compute.values().1, 11u32);
+        d.rec.dispatch([1; 3], None);
+        assert_ne!(d.rec.piece, first);
+        let second = d.rec.piece;
+        d.rec.tracker.memory();
+        d.set(Pipe::Compute.values().1, 7u32);
+        d.rec.dispatch([1; 3], None);
+        assert_eq!(d.rec.piece, second);
+    }
+    assert_eq!(d.results(1), [7 + 7 + 11 + 7]);
+    assert_eq!(d.count(|c| &c.spills_reused), 1);
+    d.quiet();
+}
+
+#[test]
+fn rebuilding_a_table_with_the_same_words_reuses_its_upload() {
+    let source = "
+        cbuffer W : register(b0) { uint table_word; };
+        RWByteAddressBuffer o : register(u4, space1);
+        [numthreads(1, 1, 1)] void main() { o.InterlockedAdd(0, plain_raw(entry(table_word, 0), 0)); }";
+    let Some(code) = compiled("cs_6_6", &format!("{FINDS}{source}")) else { return };
+    let data = Data { words: vec![[0, u32::from(TABLE_A), TABLE, 0]], roots: [vec![], vec![252, 253], vec![ROOT_UAV]], ..Data::of(COMPUTE) };
+    let hash = 0xc0e0;
+    let object = Object { programs: vec![(5, hash)], parts: vec![] };
+    let Some(mut d) = Desk::new("table-reuse", &[(hash, 3, 0, data.written(), code)], &[object]) else { return };
+    let program = d.m.take(0x130);
+    put(program + 0x108, [TABLE_A, 0xff, 0xff, 0xff]);
+    put(program + 0x112, [ROOT_UAV, 1]);
+    put(program + 0x120, 1usize);
+    d.set(at::PROGRAM, program);
+    d.set(Pipe::Compute.values().3, RESULTS);
+    d.write(RESULTS, &[0]);
+    d.arena_words(0x100, &[7]);
+    d.arena_words(0x200, &[11]);
+    // Rebuild identical tables on both sides of each cache boundary, then
+    // change the first entry. Oversized tables must still upload every time.
+    let sizes = [1u16, SHORT_TABLE as u16, SHORT_TABLE as u16 + 1, WIDE_TABLE as u16, WIDE_TABLE as u16 + 1];
+    let mut uploaded = 0u64;
+    let mut reused = 0u64;
+    for size in sizes {
+        put(program + 0xe8, d.layout(size, &[], &[], &[(1, 0)]));
+        for offset in [0x100, 0x100, 0x200] {
+            d.constants(1, ARENA + offset, 16);
+            d.raise(engine::table_bits(0));
+            // SAFETY: the test context owns the program, arena and output throughout.
+            unsafe { d.rec.dispatch([1; 3], None) };
+            d.rec.tracker.memory();
+        }
+        if usize::from(size) <= WIDE_TABLE {
+            uploaded += 2 * u64::from(size);
+            reused += u64::from(size);
+        } else {
+            uploaded += 3 * u64::from(size);
+        }
+    }
+    assert_eq!(d.results(1), [(7 + 7 + 11) * sizes.len() as u32]);
+    d.rec.tell();
+    assert_eq!(d.count(|c| &c.table_words), uploaded);
+    assert_eq!(d.count(|c| &c.tables_reused), 4);
+    assert_eq!(d.count(|c| &c.words_reused), reused);
+    d.quiet();
+}
+
+#[test]
+fn root_bindings_invalidate_on_signature_and_list_changes() {
+    let mut set = Set::default();
+    for signature in [1, 2, 1, 0, 0, 3] {
+        set.anew(signature);
+        assert_eq!(set.lengths, [0; 2]);
+        assert!(!set.system);
+        for i in 0..64 {
+            assert!(set.update(i, u64::MAX));
+            assert!(!set.update(i, u64::MAX));
+            assert!(set.update(i, 0));
+        }
+        for i in (0..64).rev() {
+            assert!(!set.update(i, 0));
+        }
+        set.system = true;
+        set.lengths = [5, 6];
+    }
+}
+
+#[test]
+fn uploads_hold_two_collisions_and_never_reuse_an_old_frame() {
+    fn check<const N: usize>(size: usize) {
+        let mut cache = vec![SavedWords::<N>::default(); size];
+        let colliding = (0..100_000u32).map(|k| [k; N]).filter(|w| SavedWords::<N>::bucket(w) % size == 0).take(3).collect::<Vec<_>>();
+        assert_eq!(colliding.len(), 3);
+        for i in 0..2 {
+            let at = SavedWords::lookup(&cache, 7, &colliding[i]).unwrap_err();
+            cache[at].remember(7, 0x100 * (1 + i as u64), &colliding[i]);
+        }
+        for i in 0..32 {
+            assert_eq!(SavedWords::lookup(&cache, 7, &colliding[i % 2]), Ok(0x100 * (1 + i as u64 % 2)));
+        }
+        assert!(SavedWords::lookup(&cache, 7, &colliding[2]).is_err());
+        for v in &colliding {
+            assert!(SavedWords::lookup(&cache, 8, v).is_err());
+        }
+    }
+    check::<SHORT_TABLE>(UPLOAD_BUCKETS);
+    check::<64>(SPILL_BUCKETS);
+    check::<WIDE_TABLE>(WIDE_BUCKETS);
+}
+
 #[path = "device_tests.rs"]
 mod device;
 
