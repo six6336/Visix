@@ -1,0 +1,13 @@
+[package]
+name = "larp-wide"
+description = "Wide-screen layout: camera aspect, UI projection, loading art and field of view for outputs that are not 16:9."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

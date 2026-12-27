@@ -628,6 +628,32 @@ pub fn item_free(block: usize) -> bool {
     true
 }
 
+/// The row pitch and the slice pitch for a layout of the title's that reads an item's block and was set up with
+/// `orig_pitch` and `orig_rows`: the block's own, where its rows are padded and there are as many. None: as it is.
+pub fn linear_layout_pitches(
+    orig_pitch: u32,
+    orig_rows: u32,
+    block_pitch: u32,
+    block_rows: u32,
+) -> Option<(u32, u32)> {
+    if block_pitch > orig_pitch && block_rows == orig_rows && block_rows > 0 {
+        Some((block_pitch, block_pitch.checked_mul(block_rows)?))
+    } else {
+        None
+    }
+}
+
+/// The row pitch and the rows of the item's block at `block`; none if it is no block of ours, or no longer one.
+pub fn item_pitch_and_rows(block: usize) -> Option<(u32, u32)> {
+    if block == 0 {
+        return None;
+    }
+    kept()
+        .items
+        .get(&block)
+        .map(|b| (b.footprint.Footprint.RowPitch, b.rows))
+}
+
 /// Whether an item's block follows its texture's writes behind each
 /// submission while the item lives (`LARP_PHOTO_COPY_BEHIND=0`: only the
 /// copy at the title's point in its list, as before).

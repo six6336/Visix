@@ -35,7 +35,8 @@ $w.Close()
 
 $refs = 'System.dll', 'System.Core.dll', 'Microsoft.CSharp.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll', 'System.IO.Compression.FileSystem.dll', 'System.Web.Extensions.dll' | ForEach-Object { "-r:$_" }
 $res = @("-resource:$PSScriptRoot\logo.png,logo.png") + (Get-ChildItem "$PSScriptRoot\lang\*.txt" | ForEach-Object { "-resource:$($_.FullName),$($_.Name)" }) +
-    (Get-ChildItem "$PSScriptRoot\..\locales\*.json" | ForEach-Object { "-resource:$($_.FullName),menu.$($_.Name)" }) + @("-resource:$PSScriptRoot\settings.txt,settings.txt", "-resource:$PSScriptRoot\..\crates\larp-hle\src\settings\consoles.txt,consoles.txt")
+    (Get-ChildItem "$PSScriptRoot\..\locales\*.json" | ForEach-Object { "-resource:$($_.FullName),menu.$($_.Name)" }) +
+    (Get-ChildItem "$PSScriptRoot\..\locales\*.json" | ForEach-Object { "-resource:$PSScriptRoot\..\hustler\locales\$($_.Name),hustler.$($_.Name)" }) + @("-resource:$PSScriptRoot\settings.txt,settings.txt", "-resource:$PSScriptRoot\hustler-settings.txt,hustler-settings.txt", "-resource:$PSScriptRoot\..\crates\larp-hle\src\settings\consoles.txt,consoles.txt")
 $src = Join-Path $PSScriptRoot 'Launcher.cs'
 & $csc -nologo -codepage:65001 -target:winexe -platform:x64 -optimize+ "-win32icon:$ico" "-win32manifest:$PSScriptRoot\app.manifest" @res "-out:$Out\Visix.exe" @refs $src
 if ($LASTEXITCODE) { throw 'launcher did not build' }

@@ -191,10 +191,18 @@ fn parallel_jobs() -> usize {
 }
 
 fn replacements() {
+    let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("target").join("shader-replace");
+    replacements_of("replace", &out);
+    // Read only while `steady_light` is on (`shader_replace::ask_steady`).
+    replacements_of("steady", &out.join("steady"));
+}
+
+/// Compiles the programs of `shaders/<folder>` into `out`.
+fn replacements_of(folder: &str, out: &Path) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
     let shaders = repo.join("shaders");
-    let sources = shaders.join("replace");
-    let out = repo.join("target").join("shader-replace");
+    let sources = shaders.join(folder);
+    let out = out.to_owned();
     println!("cargo:rerun-if-changed={}", shaders.display());
     println!("cargo:rerun-if-changed={}", out.display());
     println!("cargo:rerun-if-env-changed=DXC");

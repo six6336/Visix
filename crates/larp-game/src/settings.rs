@@ -93,6 +93,10 @@ pub enum Target {
     FullReflections,
     /// Hair in the sun's own tiled hair shadows (`apps/larp` `hair`): 0 the title's own, 1 on.
     HairTileShadows,
+    /// The indirect light's resolve with a longer memory (`larp_gpu::shader_replace::ask_steady`): 0 the title's own, 1 on.
+    SteadyLight,
+    /// Larger shadow maps for lamps (`apps/larp` `lamp_shadows`): 0 the title's own, 1 on.
+    LampShadows,
     /// Whether the swap chain presents from a queue of its own (`larp_gpu::host::present_queue_wanted`).
     PresentQueue,
     /// DLSS Ray Reconstruction in place of DLSS (`larp-gpu` `rr`).
@@ -138,6 +142,7 @@ impl Target {
             Target::TextureFiltering => Some("off"),
             Target::FullReflections => Some("off"),
             Target::HairTileShadows => Some("off"),
+            Target::SteadyLight | Target::LampShadows => Some("on"),
             Target::PresentQueue => Some("auto"),
             Target::RayReconstruction => Some("off"),
             Target::ReflectionClarity => Some("off"),
@@ -170,6 +175,8 @@ impl Target {
             | Target::TextureFiltering
             | Target::FullReflections
             | Target::HairTileShadows
+            | Target::SteadyLight
+            | Target::LampShadows
             | Target::PresentQueue
             | Target::RayReconstruction
             | Target::ReflectionClarity
@@ -320,7 +327,9 @@ pub const SETTINGS: &[Setting] = &[
             c("3840x2160", size(3840, 2160)),
             c("5120x1440", size(5120, 1440)),
             c("3440x1440", size(3440, 1440)),
+            c("2560x1600", size(2560, 1600)),
             c("2560x1440", size(2560, 1440)),
+            c("1920x1200", size(1920, 1200)),
             c("1920x1080", size(1920, 1080)),
             c("1664x936", size(1664, 936)),
             c("1280x720", size(1280, 720)),
@@ -611,6 +620,26 @@ pub const SETTINGS: &[Setting] = &[
         choices: SWITCH,
         when: When::Start("one place of the title's code is changed before it starts"),
         env: Some("LARP_HAIR_TILE_SHADOWS"),
+    },
+    Setting {
+        key: "lamp_shadows",
+        page: Page::Picture,
+        label: "Finer lamp shadows",
+        about: "Lamps and headlights get larger shadow maps, so the edges of their shadows show fewer blocks. Costs a little of the card's time and memory. Off: the game's own. Takes effect at the next start.",
+        target: Target::LampShadows,
+        choices: SWITCH,
+        when: When::Start("a few places of the title's code are changed before it starts"),
+        env: Some("LARP_LAMP_SHADOWS"),
+    },
+    Setting {
+        key: "steady_light",
+        page: Page::Picture,
+        label: "Steady indirect light",
+        about: "Light reflected from walls, floors and leaves keeps a longer memory, so it does not flicker indoors or while the camera turns. If light or shadow trails behind moving things, turn it off. Takes effect at the next start; one shader is compiled again.",
+        target: Target::SteadyLight,
+        choices: SWITCH,
+        when: When::Start("the program is chosen once, at start"),
+        env: Some("LARP_STEADY_LIGHT"),
     },
     Setting {
         key: "present_queue",

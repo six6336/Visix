@@ -1987,15 +1987,27 @@ extern "system" fn clear_dsv(
         format!("depth flags {flags:#x} to {depth} stencil {stencil}, {count} rectangles")
     });
     const DEPTH_WRITE: u32 = 0x10;
-    uses(list, record.resource, DEPTH_WRITE);
-    if crate::resource::depth_and_unordered(record.resource) {
-        crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let desc = record.depth_desc();
+    // A second whole clear of a lamp's finished shadow map goes to a texture of the list's own.
+    let private = list.local_shadow.clear(
+        list,
+        &host.device,
+        record.resource as usize,
+        texture,
+        desc.as_ref(),
+        flags == 1 && depth == 1.0 && stencil == 0 && rects.is_none(),
+    );
+    if private.is_none() {
+        uses(list, record.resource, DEPTH_WRITE);
+        if crate::resource::depth_and_unordered(record.resource) {
+            crate::resource::DEPTH_UNORDERED[2].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     let clear_flags = flags as i32 & 3;
     if clear_flags == 0 {
         return;
     }
-    let Some(dsv) = host.dsv(texture, record.depth_desc().as_ref()) else {
+    let Some(dsv) = private.or_else(|| host.dsv(texture, desc.as_ref())) else {
         return;
     };
     crate::barriers::flush(list);

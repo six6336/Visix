@@ -13,6 +13,7 @@ publish = false
 # Internal crates
 larp-core = { path = "crates/larp-core" }
 larp-pe = { path = "crates/larp-pe" }
+larp-wide = { path = "crates/larp-wide" }
 larp-loader = { path = "crates/larp-loader" }
 larp-hle = { path = "crates/larp-hle" }
 larp-gpu = { path = "crates/larp-gpu" }

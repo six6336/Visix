@@ -116,6 +116,7 @@ pub use host::{ask_present_queue, present_queue_status};
 pub mod nvapi;
 mod indirect;
 pub mod list;
+mod local_shadow;
 #[cfg(feature = "diagnostics")]
 mod loopreport;
 pub mod object;

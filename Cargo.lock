@@ -221,6 +221,7 @@ dependencies = [
  "larp-recomp",
  "larp-shader",
  "larp-tracy",
+ "larp-wide",
  "memchr",
  "mimalloc",
  "tracing",
@@ -366,6 +367,10 @@ dependencies = [
  "tracy-client-sys",
  "windows-sys",
 ]
+
+[[package]]
+name = "larp-wide"
+version = "0.1.0"
 
 [[package]]
 name = "lazy_static"

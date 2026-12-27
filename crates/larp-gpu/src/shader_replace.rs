@@ -279,6 +279,18 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
     entry(hash, stage).and_then(pick_heap_variant)
 }
 
+/// The folder of the programs that are used only with [`ask_steady`].
+const STEADY: &str = "steady";
+
+/// Whether [`STEADY`] is read.
+static STEADY_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The `steady_light` option (`LARP_STEADY_LIGHT`): the indirect light's resolve with a longer memory in place of
+/// the title's. Asked before [`open`].
+pub fn ask_steady(on: bool) {
+    STEADY_ASKED.store(on, Relaxed);
+}
+
 /// Reads the folder, once. Called at the start of `larp run` and
 /// `translate`, before any program is translated; each stops on the error,
 /// which names the folders looked for.
@@ -506,6 +518,9 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         }
     }
     attach_variants(dir, &mut files, &mut refused);
+    if STEADY_ASKED.load(Relaxed) {
+        read_steady(&dir.join(STEADY), &mut files, &mut refused);
+    }
     REFUSED.fetch_add(refused, Relaxed);
     tracing::info!(
         folder = %dir.display(),
@@ -519,6 +534,30 @@ fn read(dir: &Path) -> Result<HashMap<(String, &'static str), File>, String> {
         tracing::warn!(folder = %dir.display(), "shader replacements: {why}");
     }
     Ok(files)
+}
+
+/// The programs of the folder [`STEADY`] into `files`; without one the translation runs.
+fn read_steady(dir: &Path, files: &mut HashMap<(String, &'static str), File>, refused: &mut u64) {
+    let paths = std::fs::read_dir(dir).map(|entries| entries.flatten().map(|e| e.path()).collect::<Vec<_>>());
+    let mut steady = HashMap::new();
+    for path in paths.unwrap_or_default().iter().filter(|p| p.is_file()) {
+        match load(path) {
+            Ok((key, file)) => {
+                steady.insert(key, file);
+            }
+            Err(why) => {
+                *refused += 1;
+                tracing::warn!(file = %path.display(), "steady light: program refused: {why}; the translation is used");
+            }
+        }
+    }
+    attach_variants(dir, &mut steady, refused);
+    if steady.is_empty() {
+        tracing::warn!(folder = %dir.display(), "steady light: no usable program there; the title's own runs");
+    } else {
+        tracing::info!(programs = steady.len(), "steady light: on");
+    }
+    files.extend(steady);
 }
 
 fn load_variant(path: &Path, base: &File, label: &str, refused: &mut u64) -> Option<File> {

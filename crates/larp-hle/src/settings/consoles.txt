@@ -33,6 +33,8 @@ full_reflections	own	off	off	off
 ray_reconstruction	own	off	off	on
 reflection_clarity	own	off	off	raw
 hair_tile_shadows	own	off	off	on
+lamp_shadows	own	on	on	on
+steady_light	own	on	on	on
 rain_fix	own	on	on	on
 weather_fix	own	on	on	on
 exposure	label	0.0	0.0	-
@@ -49,7 +51,7 @@ motion_blur_scale	game	1	1	0.25
 gamma	game	15	15	15
 sync_interval	game	2	2	=
 desired_fps	game	30	30	60
-ambient_lighting_quality	game	?	?	medium
+ambient_lighting_quality	game	medium	medium	medium
 directional_shadow_quality	game	medium	high	high
 global_illumination_quality	game	medium	medium	high
 graphics_quality_preset	game	0	0	=
@@ -74,7 +76,7 @@ directional_screen_space_shadow_quality	game	0	0	=
 fur_display_quality	game	medium	medium	=
 grass_lod	game	0.8	1	=
 hair_gpu_memory_budget	game	low	high	high
-hair_quality	game	?	?	=
+hair_quality	game	?	high	=
 hair_simulation_quality	game	low	high	high
 lod_scale	game	1	1	=
 tex_lod_scale_global	game	1	1	=
@@ -94,7 +96,7 @@ small_cull_threshold	game	1	1	=
 max_tex_upgrades_per_frame	game	5	5	=
 texture_streaming_quality	game	low	medium	medium
 lens_flares_screen_res_div_exponent	game	2	2	2
-particle_lighting_quality	game	?	?	high
+particle_lighting_quality	game	low	high	high
 ped_max_texture_quality	game	ultra	ultra	=
 ped_prop_max_texture_quality	game	ultra	ultra	=
 pom_quality	game	medium	medium	=
@@ -110,7 +112,7 @@ shadow_particle_shadows	game	on	on	=
 shadow_soft_shadows	game	high	high	low
 sharpen_intensity	game	1	1	=
 ssro_sample_count	game	2	2	=
-terrain_quality	game	?	?	=
+terrain_quality	game	?	medium	=
 transfer_queues_enabled	game	on	on	=
 tree_quality	game	low	medium	medium
 tree_tessellation_enabled	game	off	off	off

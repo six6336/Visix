@@ -23,7 +23,7 @@ Visix ve Visix Hustler
   - Ayarları, kayıtları ve önbelleği ayrıdır (VisixHustler klasörü). Hazırlık bitince Visix
     kayıtlarını kopyalamayı sorar; sonrasında ikisi birbirini etkilemez.
   - Launcher'da grafik modu, kumanda, çözünürlük, görüntü kalitesi ve kare üretimi seçili programa
-    yazılır. Visix Hustler'ın diğer ayarları oyunun içindedir: F1 veya F10. Gösterge F3 veya F9.
+    yazılır; "Ayrıntılı ayarlar..." da öyle. Oyunun içinde: F1 veya F10. Gösterge F3 veya F9.
   - İkisi aynı anda açılamaz.
   - BIOS'ta Resizable BAR açık olmalı. Ekran kartı belleğini Visix'ten daha
     çok kullanabilir: 8 GB'lık bir kartta belleğin dolup oyunun yavaşladığı görüldü. 6 GB kartlarda ve
@@ -179,7 +179,7 @@ Yavaşsa sırayla deneyin
 Windows uyarısı
   Dosyalar imzasız olduğu için Windows "bilinmeyen yayıncı" uyarısı verebilir.
   Virüs korumasını kapatmayın. Zip'in SHA256 değerini paketi aldığınız kişiden isteyip karşılaştırın:
-    PowerShell'de:  Get-FileHash .\Visix-1.0.4.zip
+    PowerShell'de:  Get-FileHash .\Visix-1.0.5.zip
 
 Eski sürümden güncelleme
   Launcher açılırken Visix'in GitHub sayfasına bir kez yeni sürüm var mı diye bakar ve varsa haber

@@ -266,6 +266,27 @@ The notes below are that contribution's own, kept as written.
   (cd43d633); that no frame is made up after a late one is **Vodka**'s, there from recompdev/tequila (all
   GPL-3.0-or-later). Written anew for Visix's pacing modes.
 
+## 1.0.5 (27 December 2026)
+
+From **Beer** 0.15.5 by **Beer-XOF** (`git.gtahub.st/Beer-XOF/Beer`, GPL-3.0-or-later; itself of Larp More Better and
+larp-frontier by CuddlyBlanket, its origins are in its `licenses/SOURCE-ORIGINS.txt`), changed for Visix:
+
+- A lamp's finished shadow map cleared a second time before its light was read (`crates/larp-gpu/src/local_shadow.rs`).
+- "Couldn't save" at high frame rates: a save's time in milliseconds, not frames (`apps/larp/src/buffer_deadline.rs`).
+- The phone no longer makes the scene jump in brightness (`phone_exposure.rs` in `apps/larp` and `crates/larp-game`).
+- Finer lamp shadows (`apps/larp/src/lamp_shadows.rs`), in Beer after a community change to the game's lamp shadows.
+- Screens taller than 16:9, such as 16:10 (`crates/larp-wide`, `apps/larp/src/wide.rs`, with its parts of
+  `hud_layout.rs`, `planes.rs`, `mapmouse.rs` and `copyback.rs`); Beer names it adapted GPL-3.0-or-later code.
+- Steady indirect light while the camera moves (`shaders/steady/34fb51b8a0312e82.compute.hlsl`).
+
+From **Darner** (GPL-3.0-or-later):
+
+- Ray Reconstruction gets at least 32 places within a pixel and is never asked to find the exposure by itself
+  (`crates/larp-gpu/src/dlss.rs`): **ntsthay**, 18278a68 and c8de3735.
+- Visix Hustler moved to Darner v2026.12.26.01. New in it, by TrustNo1 (trustno1-coder) and with work of **ntsthay**,
+  **tikD1337**, **CarpetHead**, **vimm**, **iWhacko**, **XBytez32**, **Voryn**, **OZeT**, **LooN** and **LazyRedCat**.
+  Everybody else is named in `VisixHustler\NOTICE.md` and `CREDITS.md`.
+
 ## The PS5 Pro preset
 
 The "PS5 Pro (by feroz)" graphics preset, in the launcher and in the F10 menu, has the values of the
@@ -294,7 +315,7 @@ counterpart in Visix was taken over.
 ## Visix Hustler (26 December 2026)
 
 The package's second program is not made from Visix. It is a variation of **Darner** by TrustNo1 and its contributors
-(`git.gtahub.st/TrustNo1/Darner`, main at b71ed859), whose version of this kind is built on **Hustler** by **CoinTosser**
+(`git.gtahub.st/TrustNo1/Darner`, version v2026.12.26.01, 152ae6a2), whose version of this kind is built on **Hustler** by **CoinTosser**
 (`git.gtahub.st/skodar/CoinTosser`); both GPL-3.0-or-later. The renderer, the menu and the counter are theirs; the logo,
 the colours and the changes listed in `VisixHustler\VISIXHUSTLER.md` are Visix's. It also has work of **r3d** and
 **Coroq** by way of **Victory Fidelity**, of **LARPing Man Bad**, of **Suspect** 2.3.0 (DKSus17) and those it credits, and of **Vodka** by skuza with the many people named in

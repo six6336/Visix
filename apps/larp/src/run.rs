@@ -45,6 +45,7 @@ pub fn run(
     let images = cfg.cache_subdir("images")?;
     larp_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?, pipelines_dir(&cfg, &settings)?);
     // Our replacement shaders, before the title starts.
+    larp_hle::modules::d3d12x::shader_replace::ask_steady(larp_hle::settings::steady_light(&settings));
     larp_hle::modules::d3d12x::shader_replace::open().map_err(anyhow::Error::msg)?;
     // DirectStorage's decoded results, beside the translations.
     larp_hle::modules::dstorage::use_cache(cfg.cache_subdir("dstorage")?);
@@ -199,7 +200,11 @@ pub fn run(
     larp_hle::settings::load(larp_hle::runtime::title().settings_file());
     if let Some(res) = larp_hle::settings::requested_resolution() {
         let series_s = matches!(console, Console::SeriesS);
-        if matches!(res, (3440, 1440) | (5120, 1440)) {
+        if matches!(res, (3440, 1440) | (5120, 1440) | (1920, 1200) | (2560, 1600)) {
+            // On 16:10 the interface is made in the shape of the whole screen.
+            if !series_s && crate::wide::fills(res) {
+                larp_hle::modules::d3d12x::fill_the_output(true);
+            }
             let legacy = if larp_hle::modules::d3d12x::virtual_hud() {
                 anyhow::ensure!(!series_s, "experimental virtual HUD requires Series X");
                 let size = larp_hle::modules::d3d12x::selected_virtual_size(res)
@@ -211,6 +216,9 @@ pub fn run(
             };
             // SAFETY: the mapped image is live and no title thread has started.
             unsafe { crate::hooks::ultrawide_output(&hash, image.base(), series_s, res, legacy)? };
+            if !series_s {
+                crate::wide::install(image.base(), image.info().size_of_image as usize, &hash, res, legacy);
+            }
             let _ = larp_core::NATIVE_OUTPUT.set(res);
             println!("resolution     native SDR display mode {}x{}", res.0, res.1);
         } else {
@@ -281,6 +289,10 @@ pub fn run(
     crate::hooks::settings(&hash, image.base());
     crate::hooks::first_person(&hash, image.base());
     crate::hooks::turn_limit(&hash, image.base());
+    crate::lamp_shadows::install(&hash, image.base());
+    crate::phone_exposure::phone_exposure(&hash, image.base());
+    // A save's wait is counted in time, not frames (it failed at a high rate).
+    crate::buffer_deadline::install(&hash, image.base()).map_err(anyhow::Error::msg)?;
     crate::hooks::rain_height_range(&hash, image.base());
     crate::hooks::q3_guard(&hash, image.base());
     // SAFETY: the mapped title image of that hash; no title thread runs yet.

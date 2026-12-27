@@ -13,7 +13,7 @@
 #   -Out         another folder than Visix-build; not one inside the source
 #   -PipelineList <file>   a list of the engine's pipelines for Visix Hustler to carry (`darner pipeline-list --carry`):
 #                its first preparation is then more complete. Without one it works too.
-param([string]$Out, [string]$Version = '1.0.4', [switch]$Zip, [switch]$VisixOnly, [string]$PipelineList)
+param([string]$Out, [string]$Version = '1.0.5', [switch]$Zip, [switch]$VisixOnly, [string]$PipelineList)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
@@ -112,7 +112,7 @@ if (-not $VisixOnly) {
         CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = 'link.exe'
         CFLAGS_x86_64_pc_windows_msvc = ' '
         CXXFLAGS_x86_64_pc_windows_msvc = ' '
-        DARNER_BUILD = 'visixhustler-2'
+        DARNER_BUILD = 'visixhustler-3'
         DARNER_BUILD_ID = 'dev-yerel'
         DARNER_D3D12_DIR = $d3d
         DARNER_NATIVE_DIR = "$root\target\hustler-native\release"

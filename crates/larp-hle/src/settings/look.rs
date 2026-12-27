@@ -89,7 +89,7 @@ const LAYOUT: &[(&str, &[(&str, &[&str])])] = &[
         "look.tab.display",
         &[
             ("look.section.output", &["*preset", "*console", "+display_mode", "resolution", "frame_rate", "+no_tearing", "sync_interval", "+frame_pacing", "+background_fps"]),
-            ("look.section.image", &["gamma", "exposure", "depth_of_field", "vignette", "heat_haze", "screen_edges", "texture_filtering", "hair_tile_shadows", "present_queue"]),
+            ("look.section.image", &["gamma", "exposure", "depth_of_field", "vignette", "heat_haze", "screen_edges", "texture_filtering", "hair_tile_shadows", "lamp_shadows", "steady_light", "present_queue"]),
             ("look.section.weather", &["rain_fix", "weather_fix"]),
             ("look.section.language", &["language"]),
             ("look.section.output", &["+stretch"]),

@@ -447,6 +447,57 @@ namespace Visix
             Is(there != null && there.Count == ours.Count && Saves.Ours().Count == ours.Count, true, "native: saves copied, Visix's stay");
         }
 
+        /// The detailed settings of Visix Hustler: its menu's own list, in files of its own.
+        static void TestHustlerOptions()
+        {
+            string bad = "";
+            var by = new Dictionary<string, Option>();
+            Option.Rtx = 50; Option.VramMb = 8188;
+            foreach (string code in Say.Codes)
+                foreach (string console in new[] { "series-s", "series-x" })
+                {
+                    Say.Code = code; Option.Console = console;
+                    int count = 0;
+                    foreach (OptionTab tab in OptionTab.Read(true))
+                    {
+                        if (Say.Menu(tab.Name, true) == null) bad += code + ":" + tab.Name + " ";
+                        foreach (KeyValuePair<string, List<Option>> section in tab.Sections)
+                        {
+                            if (Say.Menu(section.Key, true) == null) bad += code + ":" + section.Key + " ";
+                            foreach (Option o in section.Value)
+                            {
+                                count++; by[o.Key] = o;
+                                if (Say.Menu(o.Label, true) == null || Say.Menu(o.About, true) == null) bad += code + ":" + o.Key + " no text ";
+                                List<Choice> all = o.Choices(50);
+                                if (all.Count < 2) bad += code + ":" + o.Key + " one value ";
+                                bool whose = false;
+                                foreach (Choice c in all)
+                                {
+                                    if (c.Text.StartsWith("*") || c.Text.Contains("()") || c.Text.StartsWith("look.") || c.Text.StartsWith("menu.") || c.Text.Trim() == "" || c.Text.StartsWith(Say.Menu("menu.value.default"), StringComparison.OrdinalIgnoreCase)) bad += code + ":" + o.Key + "=" + c.Text + " ";
+                                    if (c.Text.EndsWith(")")) whose = true;
+                                    if (all.FindAll(delegate(Choice x) { return x.Text == c.Text; }).Count > 1) bad += code + ":" + o.Key + " twice " + c.Text + " ";
+                                }
+                                if (!whose && o.Key != "ambient_lighting_quality" && o.Key != "particle_lighting_quality" && o.Key != "hair_quality" && o.Key != "terrain_quality") bad += code + ":" + o.Key + " nobody's ";
+                            }
+                        }
+                    }
+                    if (count != by.Count) bad += code + " " + count + " of " + by.Count + " ";
+                }
+            Say.Code = "en"; Option.Console = "series-s";
+            Console.WriteLine("      options of Visix Hustler " + by.Count);
+            Is(bad, "", "native: every option has its texts, and each value says whose it is");
+            Is(by.Count > 120, true, "native: its options are read");
+            string visix = File.Exists(Paths.SettingsIni) ? File.ReadAllText(Paths.SettingsIni) : "", menu = File.ReadAllText(Paths.MenuIni);
+            by["tree_quality"].Value = "high"; by["reflex"].Value = "boost"; by["fps_line"].Value = by["fps_line"].Values[1].Value; by["vibration_strength"].Value = "50";
+            Is(Ini.Get(Native.SettingsIni, "tree_quality") + Ini.Get(Native.SettingsIni, "reflex") + Ini.Get(Native.MenuIni, "fps_line") + Ini.Get(Native.ControlsIni, "vibration_strength"),
+                "highboost" + by["fps_line"].Values[1].Value + "50", "native: each option goes to its own file");
+            Is((File.Exists(Paths.SettingsIni) ? File.ReadAllText(Paths.SettingsIni) : "") == visix && File.ReadAllText(Paths.MenuIni) == menu, true, "native: and none to Visix's");
+            by["tree_quality"].Value = by["reflex"].Value = "default"; by["fps_line"].Value = by["fps_line"].Usual;
+            Is(by["tree_quality"].Value == "default" && by["reflex"].Value == "default" && Ini.Get(Native.MenuIni, "fps_line") == null, true, "native: back to default");
+            Is(by["dlss_preset"].Shown(new Machine()), false, "native: DLSS's model on RTX only");
+            Is(Native.Env()["DARNER_WEATHER_FIX"] + Native.Env()["DARNER_DATA_DIR"], "1" + Native.Data, "native: what it is started with");
+        }
+
         static int Main(string[] a)
         {
             string dir = Path.GetFullPath(a[0]);
@@ -588,6 +639,7 @@ namespace Visix
             TestPhotos(dir);
             TestSm86(game);
             TestNative(game, a[1]);
+            TestHustlerOptions();
             string dll = Path.Combine(Engine.MfgFolder, "MFGUnlocker.dll");
             File.WriteAllText(dll, "");
             Is(Engine.Env(game, "auto", 30).ContainsKey("LARP_MFG_UNLOCKER") && Engine.Generator(30) == "dlss", true, "the player's own DLL is used on 30");

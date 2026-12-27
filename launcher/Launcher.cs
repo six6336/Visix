@@ -23,7 +23,7 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Visix")]
 [assembly: AssemblyProduct("Visix")]
 [assembly: AssemblyDescription("Visix launcher")]
-[assembly: AssemblyVersion("1.0.4.0")]
+[assembly: AssemblyVersion("1.0.5.0")]
 
 namespace Visix
 {
@@ -285,16 +285,22 @@ namespace Visix
         static readonly Dictionary<string, Dictionary<string, object>> engine = new Dictionary<string, Dictionary<string, object>>();
 
         /// A text of the layer's own menu (locales\<code>.json), so that both menus say the same.
-        public static string Menu(string key)
+        public static string Menu(string key) { return Menu(key, false); }
+
+        /// The same of Visix Hustler's menu (hustler\locales); what that has not is taken from the layer's.
+        public static string Menu(string key, bool hustler)
         {
             foreach (string code in new[] { Code, "en" })
             {
                 Dictionary<string, object> d;
-                if (!engine.TryGetValue(code, out d))
-                    using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("menu." + code + ".json"), Encoding.UTF8))
+                string file = (hustler ? "hustler." : "menu.") + code + ".json";
+                if (!engine.TryGetValue(file, out d))
+                    using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(file), Encoding.UTF8))
                     {
-                        var all = (Dictionary<string, object>)new System.Web.Script.Serialization.JavaScriptSerializer().DeserializeObject(r.ReadToEnd());
-                        engine[code] = d = (Dictionary<string, object>)all["messages"];
+                        // (Its texts are longer than the reader's usual limit together.)
+                        var json = new System.Web.Script.Serialization.JavaScriptSerializer { MaxJsonLength = int.MaxValue };
+                        var all = (Dictionary<string, object>)json.DeserializeObject(r.ReadToEnd());
+                        engine[file] = d = (Dictionary<string, object>)all["messages"];
                     }
                 object t;
                 string own;
@@ -302,7 +308,7 @@ namespace Visix
                 // A few the layer has in English only.
                 if (Texts(code).TryGetValue(key, out own)) return own;
             }
-            return null;
+            return hustler ? Menu(key, false) : null;
         }
 
         /// The language of Windows, or English.
@@ -1326,7 +1332,7 @@ namespace Visix
             r["texture_filtering"] = "16x";
             foreach (string k in new[] { "full_reflections", "ray_reconstruction", "reflection_clarity", "reflex", "reflex2", "present_queue", "nvapi_cvv",
                 // (Sharpening 0.2, no heat haze, the rain and the weather fix.)
-                "upscaler_sharpening", "heat_haze", "rain_fix", "weather_fix" }) r[k] = "default";
+                "upscaler_sharpening", "heat_haze", "rain_fix", "weather_fix", "lamp_shadows", "steady_light" }) r[k] = "default";
             r["stream_budget"] = r["card_budget"] = "";
             return r;
         }
@@ -1454,22 +1460,28 @@ namespace Visix
         public static long VramMb;
 
         public string Store, Key, Label, About, Default, First;
+        /// Of Visix Hustler's menu, with files of its own.
+        public bool Hustler;
         public List<Choice> Values = new List<Choice>();
 
         /// Of the layer's settings file; the rest are of the menu's and controls.ini.
         bool Own { get { return Store == "picture" || Store == "untested"; } }
 
         /// One of the game's own settings; the rest are the layer's.
-        bool Games { get { return Default == "game"; } }
+        bool Games { get { return Default.StartsWith("game"); } }
+
+        /// Its name in what the game wrote down and in the table of the consoles ("game:name" where it is another).
+        string Known { get { return Default.StartsWith("game:") ? Default.Substring(5) : Key; } }
 
         /// The value the option has on Series S or Series X, or null where that is not known or no
         /// console has the option. The game writes its own down at each start.
         string OnConsole(int console)
         {
-            string v = Games ? Ini.Get(Path.Combine(Path.GetDirectoryName(Paths.SettingsIni), "defaults_series-" + "sx"[console] + ".ini"), Key) : null;
+            string v = Games ? Ini.Get(Path.Combine(Path.GetDirectoryName(Paths.SettingsIni), "defaults_series-" + "sx"[console] + ".ini"), Known) : null;
             // An earlier build wrote the game's fifth level as its number.
             if (v == "4" && Values[Values.Count - 1].Value == "ultra") v = "custom";
-            Consoles.Row row = Consoles.Of(Key);
+            // (The game's own settings are the same in both programs; the rest of the table is the layer's.)
+            Consoles.Row row = Hustler && !Games ? null : Consoles.Of(Known);
             if (string.IsNullOrEmpty(v) && row != null) v = row.Cells[console];
             return v == "" || v == "-" || v == "?" ? null : v;
         }
@@ -1497,7 +1509,8 @@ namespace Visix
             else if (s == value) of.Add(Say.Menu("look.default.s"));
             else if (x == value) of.Add(Say.Menu("look.default.x"));
             else if (!Games && value == fallen) of.Add(Say.Menu("look.default.visix"));
-            Consoles.Row row = Consoles.Of(Key);
+            // (Its presets are in its own menu, and feroz's is not one of them.)
+            Consoles.Row row = Hustler ? null : Consoles.Of(Key);
             if (row != null)
             {
                 string pro = row.Cells[Consoles.Pro];
@@ -1515,7 +1528,7 @@ namespace Visix
         /// What the main window chooses itself and always writes: it has no "default" here.
         bool Main { get { return Key == "resolution" || Key == "upscaler_mode" || Key == "frame_generation" || Key == "frame_generator"; } }
 
-        string File { get { return Own ? Paths.SettingsIni : Store == "menu" ? Paths.MenuIni : Store == "env" ? Paths.EnvFile : Paths.ControlsIni; } }
+        string File { get { return Hustler ? (Own ? Native.SettingsIni : Store == "menu" ? Native.MenuIni : Native.ControlsIni) : Own ? Paths.SettingsIni : Store == "menu" ? Paths.MenuIni : Store == "env" ? Paths.EnvFile : Paths.ControlsIni; } }
 
         public string Usual { get { return !Own ? Default.Substring(1) : Main ? null : "default"; } }
 
@@ -1546,7 +1559,7 @@ namespace Visix
             {
                 foreach (Choice c in Values)
                 {
-                    string text = Key == "stream_budget" && c.Value == "" ? Machine.StreamBudget(VramMb) + " MB" : Name(c.Text);
+                    string text = !Hustler && Key == "stream_budget" && c.Value == "" ? Machine.StreamBudget(VramMb) + " MB" : Name(Hustler && c.Text == "menu.value.default" ? "menu.choice.auto" : c.Text);
                     r.Add(Named(c.Value, c.Value, text));
                 }
                 // Another value the player wrote into visix.env stays.
@@ -1576,6 +1589,13 @@ namespace Visix
 
         public bool Shown(Machine pc)
         {
+            if (Hustler)
+                switch (Key)
+                {
+                    case "mfg_unlocker": return pc.RtxSeries >= 20 && pc.RtxSeries <= 40;
+                    case "force_mfg_rtx40": return pc.RtxSeries == 40;
+                    case "dlss_preset": case "rr_preset": case "rr_raw": return pc.RtxSeries > 0;
+                }
             if (Key == "reflex2")
                 return System.IO.File.Exists(Path.Combine(Paths.Bin, "reflex2", "sl.latewarp.dll")) ||
                     System.IO.File.Exists(Path.Combine(Paths.Bin, "streamline", "sl.latewarp.dll"));
@@ -1583,7 +1603,7 @@ namespace Visix
             return Key != "ray_reconstruction" && Key != "LARP_DLSS_PRESET" || pc.RtxSeries > 0;
         }
 
-        static string Name(string text)
+        string Name(string text)
         {
             switch (text)
             {
@@ -1594,7 +1614,7 @@ namespace Visix
                 case "skodar": return "Skodar (DLSS)";
                 case "ditto": case "dittosr": return "DittoSR";
             }
-            return Upper(Say.Menu(text) ?? text);
+            return Upper(Say.Menu(text, Hustler) ?? text);
         }
 
         static string Upper(string t)
@@ -1616,12 +1636,15 @@ namespace Visix
         }
 
         /// The tabs of the F10 menu: settings.txt, which a test of the layer writes from its own list.
-        public static List<OptionTab> Read()
+        public static List<OptionTab> Read() { return Read(false); }
+
+        /// Visix Hustler's: hustler-settings.txt, which a test of that program writes from its own menu.
+        public static List<OptionTab> Read(bool hustler)
         {
             // Made at once in the game, or an action rather than a value; the language is in the main window.
             var left = new List<string> { "language", "panel_shown", "graphics_preset" };
             var tabs = new List<OptionTab>();
-            using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream("settings.txt"), Encoding.UTF8))
+            using (var r = new StreamReader(Assembly.GetExecutingAssembly().GetManifestResourceStream(hustler ? "hustler-settings.txt" : "settings.txt"), Encoding.UTF8))
                 for (string l; (l = r.ReadLine()) != null; )
                 {
                     string[] p = l.Split('\t');
@@ -1629,7 +1652,7 @@ namespace Visix
                     else if (p[0] == "section") tabs[tabs.Count - 1].Sections.Add(new KeyValuePair<string, List<Option>>(p[1], new List<Option>()));
                     else if (p.Length == 8 && !left.Contains(p[1]))
                     {
-                        var o = new Option { Store = p[0], Key = p[1], Label = p[2], About = p[3], Default = p[4], First = p[6] };
+                        var o = new Option { Store = p[0], Key = p[1], Label = p[2], About = p[3], Default = p[4], First = p[6], Hustler = hustler };
                         foreach (string v in p[7].Split('|')) { int at = v.IndexOf('='); o.Values.Add(new Choice(v.Substring(0, at), v.Substring(at + 1))); }
                         // Two sections of one name in a tab are shown as one.
                         List<KeyValuePair<string, List<Option>>> s = tabs[tabs.Count - 1].Sections;
@@ -1637,6 +1660,7 @@ namespace Visix
                         s.Find(delegate(KeyValuePair<string, List<Option>> x) { return x.Key == name; }).Value.Add(o);
                     }
                 }
+            if (hustler) return Filled(tabs);
             // DLSS's model is no option of the menu: a line of visix.env, read when the game starts.
             foreach (OptionTab t in tabs)
                 foreach (KeyValuePair<string, List<Option>> s in t.Sections)
@@ -1658,6 +1682,12 @@ namespace Visix
             foreach (OptionTab t in tabs)
                 foreach (KeyValuePair<string, List<Option>> s in t.Sections)
                     if (s.Value.Exists(delegate(Option x) { return x.Key == "display_mode"; })) s.Value.AddRange(new[] { hdr, white, most });
+            return Filled(tabs);
+        }
+
+        /// Without what has nothing in it.
+        static List<OptionTab> Filled(List<OptionTab> tabs)
+        {
             foreach (OptionTab t in tabs) t.Sections.RemoveAll(delegate(KeyValuePair<string, List<Option>> s) { return s.Value.Count == 0; });
             tabs.RemoveAll(delegate(OptionTab t) { return t.Sections.Count == 0; });
             return tabs;
@@ -1870,6 +1900,26 @@ namespace Visix
         public const int NeedGb = 12;
         public const string Name = "Visix Hustler";
         public static string SettingsIni { get { return Path.Combine(Folder, "settings.ini"); } }
+        /// The program reads one beside itself first.
+        public static string ControlsIni
+        {
+            get
+            {
+                foreach (string dir in new[] { Path.GetDirectoryName(Game), Root })
+                    if (File.Exists(Path.Combine(dir, "controls.ini"))) return Path.Combine(dir, "controls.ini");
+                return Path.Combine(Folder, "controls.ini");
+            }
+        }
+
+        /// What it is started with, but for the game's folder.
+        public static Dictionary<string, string> Env()
+        {
+            var p = new ProcessStartInfo { UseShellExecute = false };
+            Env(p, "");
+            var r = new Dictionary<string, string>();
+            foreach (System.Collections.DictionaryEntry e in p.EnvironmentVariables) if ((string)e.Value != "") r[((string)e.Key).ToUpperInvariant()] = (string)e.Value;
+            return r;
+        }
 
         /// Which of the two the window is for. Kept; Visix until the player chooses.
         public static bool Chosen
@@ -2267,7 +2317,7 @@ namespace Visix
             title.Text = own ? "VISIX HUSTLER" : "VISIX";
             first.BackColor = own ? Theme.Card : Theme.Accent; second.BackColor = own ? Theme.Accent : Theme.Card;
             first.ForeColor = own ? Theme.Dim : Theme.Text; second.ForeColor = own ? Theme.Text : Theme.Dim;
-            foreach (Control c in new Control[] { preset, presetName, note, details, xemfg, system.Action, system.Second }) c.Visible = !own;
+            foreach (Control c in new Control[] { preset, presetName, note, xemfg, system.Action, system.Second }) c.Visible = !own;
             if (nvidia.Second != null) nvidia.Second.Visible = !own;
             unlocker.Visible = !own && (pc.RtxSeries == 20 || pc.RtxSeries == 30);
             hustler.Visible = own;
@@ -3371,7 +3421,9 @@ namespace Visix
         readonly float s;
         readonly Dictionary<string, string> env;
         readonly Dictionary<Option, string> changed = new Dictionary<Option, string>();
-        readonly List<OptionTab> tabs = OptionTab.Read();
+        /// Visix Hustler's settings rather than Visix's.
+        readonly bool own;
+        readonly List<OptionTab> tabs;
         readonly List<Button> heads = new List<Button>();
         readonly Panel rows = new Panel();
         readonly Label about = new Label();
@@ -3389,8 +3441,10 @@ namespace Visix
         public DetailForm(Machine pc, string controls, string screen, float s)
         {
             this.pc = pc; this.s = s; this.screen = screen;
-            env = Engine.Env("", controls, pc.RtxSeries);
-            Text = "Visix - " + Say.S("details").TrimEnd('.');
+            own = Native.Chosen;
+            tabs = OptionTab.Read(own);
+            env = own ? Native.Env() : Engine.Env("", controls, pc.RtxSeries);
+            Text = (own ? Native.Name : "Visix") + " - " + Say.S("details").TrimEnd('.');
             Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
             AutoScaleMode = AutoScaleMode.None;
             FormBorderStyle = FormBorderStyle.FixedSingle; MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
@@ -3400,7 +3454,7 @@ namespace Visix
             for (int i = 0; i < tabs.Count; i++)
             {
                 int at = i;
-                var b = new Button { Text = Say.Menu(tabs[i].Name), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(S(8), 0, 0, 0) };
+                var b = new Button { Text = Say.Menu(tabs[i].Name, own), TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(S(8), 0, 0, 0) };
                 Theme.Flat(b, false);
                 b.SetBounds(S(16), S(16 + i * 36), S(180), S(32));
                 b.Click += delegate { Show(at); };
@@ -3414,6 +3468,10 @@ namespace Visix
             about.ForeColor = Theme.Dim; about.SetBounds(S(208), S(460), S(676), S(74)); about.AutoEllipsis = true;
             Controls.Add(about);
             AddButton(Say.Menu("look.foot.reset_default"), 16, 180, false, delegate { ResetTab(); });
+            AddButton(Say.S("cancel"), 574, 150, false, delegate { DialogResult = DialogResult.Cancel; });
+            AddButton(Say.S("save"), 734, 150, true, delegate { Save(); DialogResult = DialogResult.OK; });
+            // The advice and the presets are written for Visix's settings.
+            if (own) { Show(0); return; }
             AddButton(Say.S("advice"), 208, 180, false, delegate { Advise(); });
             var name = new Label { Text = Say.Menu("look.preset.label"), ForeColor = Theme.Dim, AutoSize = true, Location = new Point(S(16), S(470)) };
             Controls.Add(name);
@@ -3424,9 +3482,6 @@ namespace Visix
             preset.SelectionChangeCommitted += delegate { Preset(); };
             EventHandler tell = delegate { about.Text = Say.Menu("look.preset.about"); };
             name.MouseEnter += tell; preset.MouseEnter += tell; preset.GotFocus += tell;
-            ShowPreset();
-            AddButton(Say.S("cancel"), 574, 150, false, delegate { DialogResult = DialogResult.Cancel; });
-            AddButton(Say.S("save"), 734, 150, true, delegate { Save(); DialogResult = DialogResult.OK; });
             Show(0);
         }
 
@@ -3451,7 +3506,7 @@ namespace Visix
             {
                 List<Option> there = section.Value.FindAll(delegate(Option o) { return o.Shown(pc); });
                 if (there.Count == 0) continue;
-                var head = new Label { Text = section.Key == "look.section.untested" ? Say.S("untested") : Say.Menu(section.Key), Font = Theme.Bold, ForeColor = Theme.Text };
+                var head = new Label { Text = section.Key == "look.section.untested" ? Say.S("untested") : Say.Menu(section.Key, own), Font = Theme.Bold, ForeColor = Theme.Text };
                 head.SetBounds(S(14), S(y), S(630), S(22));
                 rows.Controls.Add(head);
                 y += 28;
@@ -3483,7 +3538,7 @@ namespace Visix
 
         string ActivePreset() { return Consoles.Active(ByKey(), Option.Console, Now, Fixed); }
 
-        void ShowPreset() { MainForm.Pick(preset, ActivePreset(), "custom"); }
+        void ShowPreset() { if (!own) MainForm.Pick(preset, ActivePreset(), "custom"); }
 
         /// Every option as the console chosen has it, or as the player had them; kept with Save.
         public void Preset()
@@ -3503,7 +3558,7 @@ namespace Visix
 
         void AddRow(Option o, int y)
         {
-            var name = new Label { Text = Say.Menu(o.Label), ForeColor = Theme.Dim, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+            var name = new Label { Text = Say.Menu(o.Label, own), ForeColor = Theme.Dim, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
             name.SetBounds(S(14), S(y), S(290), S(26));
             var c = new ComboBox();
             Theme.List(c, S(20));
@@ -3513,7 +3568,7 @@ namespace Visix
             MainForm.Pick(c, now == "default" && o.Usual == null ? null : now, now);
             bool set = Fixed(o);
             c.Enabled = !set;
-            EventHandler tell = delegate { about.Text = Say.Menu(o.About) + (set ? "\n" + Say.S("fixed") : ""); };
+            EventHandler tell = delegate { about.Text = Say.Menu(o.About, own) + (set ? "\n" + Say.S("fixed") : ""); };
             name.MouseEnter += tell; c.MouseEnter += tell; c.GotFocus += tell;
             // The wheel moves the page, not the value under the pointer.
             c.MouseWheel += delegate(object sender, MouseEventArgs e) {

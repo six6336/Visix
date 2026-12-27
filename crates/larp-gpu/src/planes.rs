@@ -370,13 +370,60 @@ fn aspect_viewport_for(buf: [u32; 2], win: [u32; 2]) -> Option<D3D12_VIEWPORT> {
     })
 }
 
-pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
+fn stretch() -> bool {
     static STRETCH: OnceLock<bool> = OnceLock::new();
-    if *STRETCH.get_or_init(|| std::env::var("LARP_STRETCH").is_ok_and(|v| v.trim() == "1")) {
+    *STRETCH.get_or_init(|| std::env::var("LARP_STRETCH").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The share of the window (left, top, width, height) the picture of size `buf` fills, bars left out.
+pub fn picture_area(client: [u32; 2], buf: (u32, u32)) -> [f32; 4] {
+    picture_area_for(client, buf, stretch())
+}
+
+fn picture_area_for(client: [u32; 2], buf: (u32, u32), stretch: bool) -> [f32; 4] {
+    let (bw, bh) = (buf.0 as f32, buf.1 as f32);
+    match (!stretch).then(|| aspect_viewport_for([buf.0, buf.1], client)).flatten() {
+        Some(v) => [v.TopLeftX / bw, v.TopLeftY / bh, v.Width / bw, v.Height / bh],
+        None => [0.0, 0.0, 1.0, 1.0],
+    }
+}
+
+/// The share of the window the interface fills: a 16:9 stage stands in the middle of another shape's picture.
+/// Both from Beer 0.15.5 (Beer-XOF, GPL-3.0-or-later).
+pub fn interface_area(client: [u32; 2], output: (u32, u32), stage: (u32, u32)) -> [f32; 4] {
+    interface_area_for(client, output, stage, stretch())
+}
+
+fn interface_area_for(client: [u32; 2], output: (u32, u32), stage: (u32, u32), stretch: bool) -> [f32; 4] {
+    let mut area = picture_area_for(client, output, stretch);
+    if output.1 == 0 || u64::from(stage.0) * 9 != u64::from(stage.1) * 16 {
+        return area;
+    }
+    let share = output.1 as f32 * 16.0 / 9.0 / output.0 as f32;
+    if share < 1.0 {
+        area[0] += area[2] * (1.0 - share) * 0.5;
+        area[2] *= share;
+    } else if share > 1.0 {
+        area[1] += area[3] * (1.0 - 1.0 / share) * 0.5;
+        area[3] /= share;
+    }
+    area
+}
+
+pub(crate) fn aspect_viewport(buf: [u32; 2]) -> Option<D3D12_VIEWPORT> {
+    if stretch() {
         return None;
     }
     let win = crate::host::shown_client_size()?;
     aspect_viewport_for(buf, win)
+}
+
+fn interface_viewport(vp: D3D12_VIEWPORT, size: [u32; 2], plane: [u64; 2]) -> D3D12_VIEWPORT {
+    if plane[1] == 0 || plane[0] * 9 != plane[1] * 16 || u64::from(size[0]) * 9 >= u64::from(size[1]) * 16 {
+        return vp;
+    }
+    let height = vp.Height * (size[0] as f32 * 9.0 / 16.0) / size[1] as f32;
+    D3D12_VIEWPORT { TopLeftY: vp.TopLeftY + (vp.Height - height) * 0.5, Height: height, ..vp }
 }
 
 pub(crate) fn record(
@@ -440,7 +487,10 @@ pub(crate) fn record(
         if blend && !crate::hud_layout::active()
             && larp_core::NATIVE_OUTPUT.get() == Some(&(size[0], size[1])) {
             let source = plane.GetDesc();
-            if source.Height > 0 && source.Width * 9 == u64::from(source.Height) * 16 {
+            if source.Height > 0 && u64::from(size[0]) * 9 < u64::from(size[1]) * 16 {
+                // A taller picture (16:10): a 16:9 interface keeps its width and stands in the middle.
+                vp = interface_viewport(vp, size, [source.Width, u64::from(source.Height)]);
+            } else if source.Height > 0 && source.Width * 9 == u64::from(source.Height) * 16 {
                 let width = vp.Width * (size[1] as f32 * 16.0 / 9.0) / size[0] as f32;
                 vp.TopLeftX += (vp.Width - width) * 0.5;
                 vp.Width = width;

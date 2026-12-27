@@ -1436,7 +1436,8 @@ pub extern "system" fn query(context: *mut *mut c_void, desc: *mut u8) -> u32 {
                 let c = &*ctx.cast::<Context>();
                 c.fsr.is_none() && c.xess.is_none()
             };
-            let count = phase_count(render, output, dlss);
+            let rays = dlss && crate::rr::ready();
+            let count = phases_with_rays(phase_count(render, output, dlss), rays);
             if dlss {
                 static SAID: AtomicBool = AtomicBool::new(false);
                 if !SAID.swap(true, Relaxed) {
@@ -1493,6 +1494,14 @@ fn phase_count(render: u32, display: u32, round_up: bool) -> i32 {
     }
     let (render, display) = (u128::from(render), u128::from(display));
     i32::try_from((8 * display * display).div_ceil(render * render)).unwrap_or(i32::MAX)
+}
+
+/// Ray Reconstruction wants no fewer places within a pixel than this, whatever the ratio
+/// (DLAA alone would give 8). From Darner 18278a68 (ntsthay, GPL-3.0-or-later).
+const PHASES_WITH_RAYS: i32 = 32;
+
+fn phases_with_rays(by_size: i32, rays: bool) -> i32 {
+    if rays { by_size.max(PHASES_WITH_RAYS) } else { by_size }
 }
 
 fn once_unknown(call: &str, kind: u64) {
@@ -1561,7 +1570,9 @@ fn make_feature(
     if ctx.flags & FFX_DEPTH_INVERTED != 0 {
         flags |= DLSS_DEPTH_INVERTED;
     }
-    if auto_exposure {
+    // Ray Reconstruction (`packed`) takes the title's exposure and is never told to find one by
+    // itself (from Darner c8de3735, ntsthay, GPL-3.0-or-later).
+    if auto_exposure && packed.is_none() {
         flags |= DLSS_AUTO_EXPOSURE;
     }
     map.set_u32(c"CreationNodeMask", 1);
@@ -2312,6 +2323,9 @@ fn dlss_counts_whole_jitter_phases_as_nvidia_s_guide_does() {
     // A ratio a hair over a whole count goes to the next one.
     assert_eq!(phase_count(1478, 2560, true), 25);
     assert_eq!(phase_count(1, u32::MAX, true), i32::MAX);
+    // Ray Reconstruction gets at least 32, and more where the ratio asks for more.
+    assert_eq!([8, 18, 32, 73].map(|n| phases_with_rays(n, true)), [32, 32, 32, 73]);
+    assert_eq!([8, 18, 32, 73].map(|n| phases_with_rays(n, false)), [8, 18, 32, 73]);
     // Other upscalers keep FSR's count, cut to a whole number.
     assert_eq!(phase_count(1707, 2560, false), 17);
     assert_eq!(phase_count(1485, 2560, false), 23);

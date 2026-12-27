@@ -520,6 +520,9 @@ pub(crate) struct State {
     /// Bound render target and depth resources, for their host states.
     targets: Vec<usize>,
     depth: usize,
+    /// The host's texture behind `depth`, and whether the list's own took its place (`crate::local_shadow`).
+    depth_native: usize,
+    private_depth_bound: bool,
     /// The bound targets as one number, for the zones of the card's time
     /// (`crate::cardzones::mark`): another set, another zone.
     targets_key: u64,
@@ -3174,6 +3177,8 @@ impl State {
             index,
             targets,
             depth,
+            depth_native,
+            private_depth_bound,
             targets_key,
             depth_state,
             targets_noted,
@@ -3253,6 +3258,8 @@ impl State {
         *index = IndexView::default();
         targets.reuse();
         *depth = 0;
+        *depth_native = 0;
+        *private_depth_bound = false;
         *targets_key = 0;
         *depth_state = 0;
         *targets_noted = None;
@@ -3696,6 +3703,8 @@ impl State {
             rtvs.push(host.rtv_with_bounds(rtvs.len() as u32, Some(texture), Some(bounds), record.desc().as_ref()));
         }
         self.depth = 0;
+        self.depth_native = 0;
+        self.private_depth_bound = false;
         self.depth_state = DEPTH_WRITE;
         let dsv = self.depth_view.and_then(|record| {
             let texture = crate::resource::host_resource(record.resource)?;
@@ -3705,6 +3714,7 @@ impl State {
                 self.half_target = crate::ui_half::is_halved(texture);
             }
             self.depth = record.resource as usize;
+            self.depth_native = windows::core::Interface::as_raw(texture) as usize;
             self.depth_state = depth_state(texture, depth_desc.as_ref());
             #[cfg(feature = "diagnostics")]
             crate::capture::note_target(record.resource);
@@ -4079,6 +4089,7 @@ impl State {
             // Its geometry stage would turn each triangle into a rectangle.
             once!("rectangle pipeline: drawn with another topology");
         }
+        let whole = p;
         let p = self.quad_pipeline(p);
         if !self.bind(list, p, false) {
             return false;
@@ -4086,7 +4097,9 @@ impl State {
         if !self.input_buffers(list, p.slots, indexed) {
             return false;
         }
-        self.targets_used(list);
+        if !self.local_shadow_draw(list, whole) {
+            self.targets_used(list);
+        }
         #[cfg(feature = "diagnostics")]
         {
             use std::hash::{Hash, Hasher};
@@ -4188,6 +4201,29 @@ impl State {
             self.input_copies.push((true, shadow.clone(), v.address, u64::from(v.size)));
             self.input_index = Some(index_key);
         }
+        true
+    }
+
+    /// A draw into a lamp's shadow map that must not reach it: the list's own depth texture bound in its place
+    /// (`crate::local_shadow`). `p` is the title's pipeline, whichever program draws for it.
+    #[inline]
+    fn local_shadow_draw(&mut self, list: &HostList, p: &HostPipeline) -> bool {
+        if self.depth == 0 || self.depth_state != DEPTH_WRITE || !self.target_views.is_empty() {
+            return false;
+        }
+        if self.private_depth_bound {
+            return true;
+        }
+        let stages = || match p.stages.as_slice() {
+            [mesh, pixel] => Some((&*mesh.shader.hash, &*pixel.shader.hash)),
+            _ => None,
+        };
+        let Some(handle) = list.local_shadow.drawn((self.depth, self.depth_native), stages) else {
+            return false;
+        };
+        // SAFETY: an open list, and a view the list keeps until it is reset.
+        unsafe { list.list.OMSetRenderTargets(0, None, false, Some(&raw const handle)) };
+        self.private_depth_bound = true;
         true
     }
 

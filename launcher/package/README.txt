@@ -23,7 +23,7 @@ Visix and Visix Hustler
   - Its settings, saves and cache are separate (the VisixHustler folder). When it is ready it asks
     whether to copy your Visix saves; after that neither touches the other's.
   - The graphics mode, controls, resolution, picture quality and frame generation in the launcher go to the
-    program chosen. The other settings of Visix Hustler are in the game: F1 or F10. Its counter: F3 or F9.
+    program chosen, and so do "Detailed settings...". In the game: F1 or F10. Its counter: F3 or F9.
   - The two cannot run at the same time.
   - Resizable BAR has to be on in the BIOS. It can use more card memory than Visix: on an 8 GB card the
     memory was seen to fill up and the game to slow down. Not tested on 6 GB cards, nor on AMD or Intel.
@@ -179,7 +179,7 @@ Windows warning
   The files are not signed, so Windows may warn about an unknown publisher.
   Do not turn off your antivirus. Ask the person you got the package from for the zip's SHA256
   and compare it:
-    In PowerShell:  Get-FileHash .\Visix-1.0.4.zip
+    In PowerShell:  Get-FileHash .\Visix-1.0.5.zip
 
 Updating from an earlier version
   When it opens, the launcher asks Visix's page on GitHub once whether a newer version is out and

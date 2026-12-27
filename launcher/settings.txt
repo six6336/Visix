@@ -2,7 +2,7 @@
 tab	look.tab.display
 section	look.section.output
 menu	display_mode	look.start.display_mode.label	look.start.display_mode.about	=windowed	start	LARP_DISPLAY_MODE	windowed=look.display.windowed|borderless=look.display.borderless
-picture	resolution	setting.resolution.label	setting.resolution.about	game	start	LARP_RESOLUTION	3840x2160=3840x2160|5120x1440=5120x1440|3440x1440=3440x1440|2560x1440=2560x1440|1920x1080=1920x1080|1664x936=1664x936|1280x720=1280x720
+picture	resolution	setting.resolution.label	setting.resolution.about	game	start	LARP_RESOLUTION	3840x2160=3840x2160|5120x1440=5120x1440|3440x1440=3440x1440|2560x1600=2560x1600|2560x1440=2560x1440|1920x1200=1920x1200|1920x1080=1920x1080|1664x936=1664x936|1280x720=1280x720
 picture	frame_rate	setting.frame_rate.label	setting.frame_rate.about	game	now	LARP_FRAME_RATE	25=25|30=30|40=40|60=60|120=120|240=240|unlimited=menu.choice.unlimited
 menu	no_tearing	look.start.no_tearing.label	look.start.no_tearing.about	=0	start	LARP_NO_TEARING	0=menu.choice.off|1=menu.choice.on
 picture	sync_interval	setting.sync_interval.label	setting.sync_interval.about	game	reset		1=1|2=2|3=3|4=4
@@ -17,6 +17,8 @@ picture	heat_haze	setting.heat_haze.label	setting.heat_haze.about	*off	start	LAR
 picture	screen_edges	setting.screen_edges.label	setting.screen_edges.about	*on	now	LARP_SCREEN_EDGES	off=menu.choice.off|still=menu.choice.still|on=menu.choice.on
 picture	texture_filtering	setting.texture_filtering.label	setting.texture_filtering.about	*off	start	LARP_TEXTURE_FILTERING	off=menu.choice.off|2x=2x|4x=4x|8x=8x|16x=16x
 picture	hair_tile_shadows	setting.hair_tile_shadows.label	setting.hair_tile_shadows.about	*off	start	LARP_HAIR_TILE_SHADOWS	off=menu.choice.off|on=menu.choice.on
+picture	lamp_shadows	setting.lamp_shadows.label	setting.lamp_shadows.about	*on	start	LARP_LAMP_SHADOWS	off=menu.choice.off|on=menu.choice.on
+picture	steady_light	setting.steady_light.label	setting.steady_light.about	*on	start	LARP_STEADY_LIGHT	off=menu.choice.off|on=menu.choice.on
 picture	present_queue	setting.present_queue.label	setting.present_queue.about	*auto	start	LARP_PRESENT_QUEUE	off=menu.choice.off|on=menu.choice.on|auto=menu.choice.auto
 section	look.section.weather
 picture	rain_fix	setting.rain_fix.label	setting.rain_fix.about	*on	now	LARP_RAIN_FIX	off=menu.choice.off|on=menu.choice.on

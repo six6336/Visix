@@ -442,6 +442,10 @@ pub struct CopyBack {
     /// `tex_water_query_readback_step_q` (state 3): a query target's address,
     /// read right after.
     pub query_read: CallSite,
+    /// The calls of `tex_linear_layout_init_q(layout, item + 8)` in the three
+    /// readers of a readback item that index its bytes (`item + 0x18`) by that
+    /// layout alone: the picture export, the whole JPEG and the cut one.
+    pub linear_layout_inits: [CallSite; 3],
     pub calls: CopyBackCalls,
     pub globals: CopyBackGlobals,
     /// The read points the check judges: `tex_water_region_map_sample_q(query,
@@ -514,6 +518,8 @@ pub struct CopyBackCalls {
     pub cmdlist_begin: usize,
     /// `j_j_xmem_free_any_allocator_0(memory)`.
     pub free: usize,
+    /// `tex_linear_layout_init_q(layout, desc)`.
+    pub linear_layout_init: usize,
 }
 
 /// Title globals and offsets the copy-back replacements read.
@@ -1229,6 +1235,44 @@ impl AudioMixUnlock {
     }
 }
 
+/// Where the title sizes the lamps' shadow maps and sorts the lamps into tiers.
+#[derive(Debug, Clone, Copy)]
+pub struct LampShadows {
+    /// The table of map sizes in texels, one 32-bit number for each level of "Local shadow quality".
+    pub sizes: Load,
+    /// The conditional move that puts a lamp of the first tier into the second.
+    pub keep: Load,
+    /// `u8 f(float* sphere, float, float)`: the sphere around the camera in which lamps get fine maps.
+    pub near: Function,
+    /// The float the title keeps beside that sphere (2.25).
+    pub near_ratio: usize,
+    /// `u8 f(u32, float rank, u32 flags, u8 force)`: the tier of a lamp.
+    pub rank: Function,
+}
+
+/// The title's request for a buffer with a deadline in frames, and its test whether that deadline has passed.
+#[derive(Debug, Clone, Copy)]
+pub struct BufferRequest {
+    pub request: Function,
+    pub expired: Function,
+}
+
+/// The phone's script sets a timecycle modifier as the phone comes up and
+/// clears it as the phone goes away; both ask the title to drop the auto
+/// exposure's history for 3 frames, which steps the scene's brightness
+/// (`crate::phone_exposure`). The set and the clear are detoured (`apps/larp`
+/// `phone_exposure.rs`).
+#[derive(Debug, Clone, Copy)]
+pub struct PhoneExposure {
+    pub set: Function,
+    pub clear: Function,
+    pub counter: usize,
+    pub script_modifier: usize,
+    pub request: u32,
+    pub phone: u32,
+    pub checked: [(usize, usize, u64); 4],
+}
+
 /// The hooks of one build.
 #[derive(Debug, Clone, Copy)]
 pub struct Hooks {
@@ -1324,6 +1368,12 @@ pub struct Hooks {
     /// upscaler/FG ghosting and character breakup. NOPed so fast turns keep
     /// accurate motion vectors.
     pub turn_limit: Option<Load>,
+    /// The sizes and tiers of the lamps' shadow maps (`apps/larp` `lamp_shadows.rs`).
+    pub lamp_shadows: Option<LampShadows>,
+    /// How long a buffer the title asked for may take (`apps/larp` `buffer_deadline.rs`).
+    pub buffer_request: Option<BufferRequest>,
+    /// The phone's exposure reset left out (`crate::phone_exposure`).
+    pub phone_exposure: Option<PhoneExposure>,
     pub weather: Option<Weather>,
     pub job_pool: Option<JobPool>,
     pub record_pools: Option<RecordPools>,
@@ -1809,6 +1859,11 @@ const HOOKS: &[Hooks] = &[Hooks {
         // push rsi, rdi, rbx; sub rsp, 30h.
         query_item_create: Function { rva: 0x292_60E0, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30], rip_relative: &[] },
         query_read: CallSite { rva: 0x149_1356, bytes: [0xE8, 0xE5, 0x15, 0xB4, 0x03] },
+        linear_layout_inits: [
+            CallSite { rva: 0x249_ABBA, bytes: [0xE8, 0x61, 0xF6, 0xAD, 0xFF] },
+            CallSite { rva: 0x249_C28C, bytes: [0xE8, 0x8F, 0xDF, 0xAD, 0xFF] },
+            CallSite { rva: 0x249_C75B, bytes: [0xE8, 0xC0, 0xDA, 0xAD, 0xFF] },
+        ],
         calls: CopyBackCalls {
             bits_per_element: 0x4D9_F3C0,
             thread_id: 0x63F0,
@@ -1821,6 +1876,7 @@ const HOOKS: &[Hooks] = &[Hooks {
             gpu_address: 0x4EC_C8F0,
             cmdlist_begin: 0x18_8430,
             free: 0x4D9_C130,
+            linear_layout_init: 0x1F7_A220,
         },
         globals: CopyBackGlobals {
             region_map_layout: 0x7EC_8940,
@@ -2056,6 +2112,53 @@ const HOOKS: &[Hooks] = &[Hooks {
     }),
     // ja +326h becomes nops (fast mouse turns keep full motion vectors).
     turn_limit: Some(Load { rva: 0x87_52D4, old: &[0x0F, 0x87, 0x26, 0x03, 0, 0], new: &[0x90; 6] }),
+    lamp_shadows: Some(LampShadows {
+        // 384, 512, 512, 1024 texels for Low, Medium, High and Ultra: the two in the middle become 1024.
+        sizes: Load {
+            rva: 0x63D_EF88,
+            old: &[0x80, 1, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 4, 0, 0],
+            new: &[0x80, 1, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0],
+        },
+        // cmovne ecx, edx (the lower tier) becomes nops.
+        keep: Load { rva: 0x151_9270, old: &[0x0F, 0x45, 0xCA], new: &[0x90; 3] },
+        // push rsi, rdi, rbx; sub rsp, 0xE0; vmovaps [rsp+0xD0], xmm15.
+        near: Function {
+            rva: 0x2E_E0F0,
+            entry: &[0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xE0, 0, 0, 0, 0xC5, 0x78, 0x29, 0xBC, 0x24, 0xD0, 0, 0, 0],
+            rip_relative: &[],
+        },
+        near_ratio: 0x849_C024,
+        // push r14, rsi, rdi, rbp, rbx; sub rsp, 0x30; vmovaps [rsp+0x20], xmm6.
+        rank: Function {
+            rva: 0x11_7AB0,
+            entry: &[0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x20],
+            rip_relative: &[],
+        },
+    }),
+    buffer_request: Some(BufferRequest {
+        request: Function { rva: 0x142_0E90, entry: &[0x41, 0x57, 0x41, 0x56, 0x56], rip_relative: &[] },
+        expired: Function { rva: 0x259_67D0, entry: &[0x56, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] },
+    }),
+    phone_exposure: Some(PhoneExposure {
+        // sub rsp, 28h; mov edx, ecx.
+        set: Function { rva: 0x3C2_3680, entry: &[0x48, 0x83, 0xEC, 0x28, 0x89, 0xCA], rip_relative: &[] },
+        // mov rax, 3F800000FFFFFFFFh (no modifier, strength 1).
+        clear: Function {
+            rva: 0x3C3_5F40,
+            entry: &[0x48, 0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x80, 0x3F],
+            rip_relative: &[],
+        },
+        counter: 0x765_9800,
+        script_modifier: 0xAB4_BB04,
+        request: 3,
+        phone: 0x89FC_4A95,
+        checked: [
+            (0x3C2_3680, 0x30, 0x2ED4_31B6_379C_CEA2),
+            (0x3C3_5F40, 0x2C, 0xAC2B_57C5_5CDE_C7C1),
+            (0x5B7_D8F0, 7, 0x6479_7BED_5051_5227),
+            (0x555_30A0, 0x1A5, 0x9E59_3AF1_0098_09AC),
+        ],
+    }),
     weather: Some(Weather {
         // `mov r8b, 1` -> `mov r8b, bl` inside SET_WEATHER_TYPE (honors bPersist=0 on overtime transitions).
         overtime_persist_patch: Load {

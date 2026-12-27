@@ -42,6 +42,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use larp_game::hooks::{CopyBack, Function};
+use larp_game::mips::CallSite;
 use larp_hle::copyback::buffers::{self, Case};
 
 /// The table of the build and where the image is.
@@ -506,6 +507,95 @@ extern "system" fn set_a_sampled(entry: u64, xy: u64, a: u64, b: u64) -> u64 {
     original(entry, xy, a, b)
 }
 
+// Phone photos on a picture that is not 16:9 came out slanted: from Beer 0.15.5 (Beer-XOF, GPL-3.0-or-later).
+/// All three photo readers are retargeted. With only some of them the replacement calls the title's own set-up and
+/// changes nothing.
+static PHOTO_LAYOUTS: AtomicBool = AtomicBool::new(false);
+
+fn install_photo_layouts<E: std::fmt::Display>(
+    sites: &[CallSite; 3],
+    matches: impl Fn(&CallSite) -> bool,
+    mut install: impl FnMut(&CallSite) -> Result<(), E>,
+    enabled: &AtomicBool,
+) {
+    if let Some(site) = sites.iter().find(|site| !matches(site)) {
+        tracing::warn!(
+            rva = site.rva,
+            "photo layout call mismatch, skipping pitch correction"
+        );
+        return;
+    }
+    for site in sites {
+        if let Err(error) = install(site) {
+            tracing::warn!(rva = site.rva, %error, "photo layout hook failed, pitch correction inactive");
+            return;
+        }
+    }
+    enabled.store(true, Ordering::Release);
+    tracing::info!("photos: the readers take the row pitch of the block they read");
+}
+
+/// In place of `tex_linear_layout_init_q(layout, desc)` in the three photo readers: the title's own, then the row pitch
+/// of the item's block in the layout, where that block is the layer's and its rows are padded.
+extern "system" fn linear_layout_init(layout: u64, desc: u64) -> u64 {
+    let t = at();
+    // SAFETY: the three verified sites call this two-argument initializer
+    // on the reader's stack layout and the descriptor of its live item.
+    unsafe {
+        let original: extern "system" fn(u64, u64) -> u64 =
+            std::mem::transmute(t.f(t.c.calls.linear_layout_init));
+        init_photo_layout(
+            layout,
+            desc,
+            |a, b| original(a, b),
+            &PHOTO_LAYOUTS,
+            buffers::item_pitch_and_rows,
+        )
+    }
+}
+
+/// # Safety
+/// The original must accept these arguments. At the photo export, JPEG
+/// and thumbnail sites the caller owns the item through its last pixel
+/// read. The lookup only snapshots metadata, it cannot extend that lifetime.
+unsafe fn init_photo_layout(
+    layout: u64,
+    desc: u64,
+    original: impl FnOnce(u64, u64) -> u64,
+    enabled: &AtomicBool,
+    lookup: impl FnOnce(usize) -> Option<(u32, u32)>,
+) -> u64 {
+    let result = original(layout, desc);
+    let (layout, desc) = (layout as usize, desc as usize);
+    if !enabled.load(Ordering::Acquire)
+        || layout == 0
+        || desc <= 8
+        || layout.checked_add(0x23).is_none()
+        || desc.checked_add(0x4F).is_none()
+    {
+        return result;
+    }
+    // SAFETY: desc = item + 8. The block at item + 0x18 must still match
+    // the destination at +0x50, cleared by free_copy_dest even if a stale
+    // descriptor's address has since been reused for a different block.
+    unsafe {
+        let block = get::<usize>(desc + 0x10);
+        if block == 0 || block != get::<usize>(desc + 0x48) {
+            return result;
+        }
+        if let Some((pitch, rows)) = lookup(block)
+            && let Some((row, slice)) =
+                buffers::linear_layout_pitches(get(layout + 0x18), get(layout + 0x20), pitch, rows)
+        {
+            for offset in [0x08, 0x18] {
+                put(layout + offset, row);
+                put(layout + offset + 4, slice);
+            }
+        }
+    }
+    result
+}
+
 /// Replaces the functions above in the image at `base`. All or none: every
 /// entry and the call site are compared before the first is written. The
 /// textures the card writes and the CPU reads by address are served only
@@ -586,5 +676,16 @@ pub fn install(blake3_hex: &str, base: usize) -> Result<(), String> {
             }
         }
     }
+    install_photo_layouts(
+        &c.linear_layout_inits,
+        // SAFETY: the image hash matched and the table names five-byte calls in it.
+        |site| unsafe { get::<[u8; 5]>(base + site.rva) == site.bytes },
+        // SAFETY: all three calls matched, the image is not running yet,
+        // and the replacement has the original initializer's signature.
+        |site| unsafe {
+            larp_loader::call_site(base + site.rva, &site.bytes, linear_layout_init as *const () as usize)
+        },
+        &PHOTO_LAYOUTS,
+    );
     Ok(())
 }

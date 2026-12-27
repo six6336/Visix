@@ -71,6 +71,8 @@ thread_local! {
 }
 
 pub(crate) struct Host {
+    /// Lamps' shadow maps kept whole (`crate::local_shadow`).
+    local_shadow: std::sync::Arc<crate::local_shadow::Pool>,
     pub(crate) dynamic_depth_bias: bool,
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
@@ -2402,6 +2404,7 @@ fn create() -> windows::core::Result<Host> {
                 .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"));
         tracing::info!(dynamic_depth_bias, "host device: D3D12 device made");
         Ok(Host {
+            local_shadow: crate::local_shadow::Pool::new(),
             dynamic_depth_bias,
             device,
             queues: [queue, compute],
@@ -2567,6 +2570,7 @@ const HELD_LATELY: usize = 8;
 /// A host command list, recorded from allocators of the threads that open
 /// it (`crate::allocators`).
 pub(crate) struct HostList {
+    pub(crate) local_shadow: crate::local_shadow::OnList,
     pub(crate) list: ID3D12GraphicsCommandList,
     /// The same list as `ID3D12GraphicsCommandList7`, for its `Barrier`
     /// (`crate::barriers`): cast once when the list is made.
@@ -7532,6 +7536,7 @@ impl Host {
                 .then(|| list.cast::<ID3D12GraphicsCommandList9>().ok())
                 .flatten();
             Ok(HostList {
+                local_shadow: crate::local_shadow::OnList::new(&self.local_shadow),
                 list,
                 list7,
                 list9,
@@ -10936,6 +10941,7 @@ impl Host {
                 // leave are the textures' from here.
                 list.layouts_submitted();
                 lists.push(Some((&*list.list).clone()));
+                list.local_shadow.submitted();
                 // Frame generation's colour without the interface: a copy this list recorded
                 // before the title's interface composite is the frame's (`crate::hudless`).
                 crate::hudless::submitted(list.take_hudless());
@@ -12264,6 +12270,7 @@ impl HostList {
     /// list's last submission finished.
     fn clear(&self) {
         self._alive.used();
+        self.local_shadow.reset();
         self.id.store(fresh_id(), Ordering::Relaxed);
         {
             let mut deferred = self.deferred();

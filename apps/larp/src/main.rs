@@ -5,6 +5,7 @@
 
 mod advisor;
 mod agility;
+mod buffer_deadline;
 mod census;
 mod copyback;
 mod first_person_fov;
@@ -18,12 +19,14 @@ mod inspect;
 mod instance_list;
 mod joblook;
 mod jobpool;
+mod lamp_shadows;
 mod mips;
 mod model_check;
 mod mods;
 #[cfg(windows)]
 mod nvprofile;
 mod onewriter;
+mod phone_exposure;
 mod pieces;
 mod poolfix;
 mod rage_opt;
@@ -36,6 +39,7 @@ mod upscaler_masks;
 mod vehfree;
 mod water_glass;
 mod weather;
+mod wide;
 mod ziplogs;
 
 /// mimalloc in place of the system heap for the process's own allocations
