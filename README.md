@@ -4,7 +4,7 @@
 
 A compatibility layer that runs one Xbox Series title natively on Windows, from files you supply yourself, together
 with a simple launcher. Visix is a modified version of LarpCeption, a fork of
-larp, which comes from VIctory.
+**larp by CNF**, which comes from VIctory. Almost all of the work in it is theirs: see [CREDITS.md](CREDITS.md).
 
 **There are no game files, game assets or keys here.** You need your own legal copy of the game. Visix has no
 connection with the maker of the game, Microsoft, NVIDIA or AMD, and the projects it is based on do not support it.
