@@ -45,7 +45,7 @@ const MOST: usize = 128;
 /// Jobs are told apart by their number in the frame, up to so many.
 const NUMBERS: usize = 256;
 
-/// The least a job has to take to go ahead of its turn (microseconds): a shorter one cannot hold the frame up by much, wherever it stands.
+/// The usual threshold for advancing a job and for raising its thread's priority, in microseconds.
 const LONG: u32 = 3_000;
 
 /// What is known of a kind of job, in microseconds; moments are counted from when the frame's first job was queued.
@@ -186,11 +186,13 @@ fn choice(waits: &[Waits], room: &Room) -> Option<usize> {
     if !room.ahead {
         return Some(oldest);
     }
+    // With five workers, only two can go ahead: let them start shorter jobs (from 1.5 ms) too.
+    let minimum = if room.threads == 5 { LONG / 2 } else { LONG };
     let sum = |beside: bool| waits.iter().filter(|w| w.beside || !beside).map(|w| u64::from(w.takes)).sum::<u64>();
     let (all, beside) = (sum(false), sum(true));
     let first_beside = waits.iter().position(|w| w.beside);
     let ends_it = |takes: u32, all: u64, threads: u32| u64::from(takes) * 2 * u64::from(threads.max(2) - 1) >= all - u64::from(takes);
-    let mut chosen = (None, LONG - 1);
+    let mut chosen = (None, minimum - 1);
     for (k, w) in waits.iter().enumerate() {
         let may = w.ready && can(w) && (!w.beside || room.passes || first_beside == Some(k));
         if may && w.takes > chosen.1 && (ends_it(w.takes, all, room.threads) || w.beside && ends_it(w.takes, beside, room.contexts)) {
@@ -339,41 +341,48 @@ impl State {
             }
             let slots = (ring - r.slots_before) as *mut usize;
             let job = |k: usize| slots.add((read + 1 + k) % r.len).read();
-            let needs = |job: usize| self.beside.is_some() && self.needs[((job + r.number) as *const u32).read() as usize % NUMBERS].load(Relaxed);
-            // Up to the first that is none: behind a frame's jobs there is one for each thread, which sends it to sleep until the next frame.
-            let mut waits = [Waits::default(); MOST];
-            let mut n = 0;
-            while n < count.min(MOST) && job(n) != 0 {
-                let (takes, ready) = self.kinds.get(self.kind(job(n))).map_or((0, true), |k| (k.takes.load(Relaxed), k.ready.load(Relaxed) <= now));
-                waits[n] = Waits { takes, ready, beside: needs(job(n)) };
-                n += 1;
-            }
-            if n == 0 {
+            if job(0) == 0 {
                 return Comes::Rest;
             }
             let threads = (self.threads as *const u32).read_volatile();
-            let (contexts, free) = self.beside.map_or((0, 0), |b| (b.contexts(), b.free()));
-            let ahead = self.on && self.ahead.load(Relaxed) < threads / 2;
-            let Some(chosen) = choice(&waits[..n], &Room { threads, contexts, free, ahead, passes: self.passed.load(Relaxed) + 1 < contexts }) else {
-                // What is left is for those that have the contexts. With all of the frame in the ring there will be nothing else.
-                if n == count {
-                    return Comes::Later;
+            let ahead = self.on && count > 1 && self.ahead.load(Relaxed) < threads / 2;
+            // While holding the ring lock, FIFO workers without beside contexts only need the head.
+            let (chosen, chosen_beside, passed_beside) = if self.beside.is_none() && !ahead {
+                (0usize, false, false)
+            } else {
+                let needs = |job: usize| self.beside.is_some() && self.needs[((job + r.number) as *const u32).read() as usize % NUMBERS].load(Relaxed);
+                // Up to the first that is none: behind a frame's jobs there is one for each thread, which sends it to sleep until the next frame.
+                let mut waits = [Waits::default(); MOST];
+                let mut n = 0;
+                while n < count.min(MOST) && job(n) != 0 {
+                    let (takes, ready) = self.kinds.get(self.kind(job(n))).map_or((0, true), |k| (k.takes.load(Relaxed), k.ready.load(Relaxed) <= now));
+                    waits[n] = Waits { takes, ready, beside: needs(job(n)) };
+                    n += 1;
                 }
-                put_first(slots, r.len, read, n);
-                self.tally.lock().unwrap_or_else(PoisonError::into_inner).went += 1;
-                return Comes::Rest;
+                let (contexts, free) = self.beside.map_or((0, 0), |b| (b.contexts(), b.free()));
+                let Some(chosen) = choice(&waits[..n], &Room { threads, contexts, free, ahead, passes: self.passed.load(Relaxed) + 1 < contexts }) else {
+                    // What is left is for those that have the contexts. With all of the frame in the ring there will be nothing else.
+                    if n == count {
+                        return Comes::Later;
+                    }
+                    put_first(slots, r.len, read, n);
+                    self.tally.lock().unwrap_or_else(PoisonError::into_inner).went += 1;
+                    return Comes::Rest;
+                };
+                if chosen > 0 {
+                    put_first(slots, r.len, read, chosen);
+                }
+                let beside = waits[chosen].beside;
+                if beside && !self.beside.is_some_and(|b| b.lend(seat)) {
+                    unreachable!("one was free, and whoever has the ring's lock has them");
+                }
+                (chosen, beside, beside && waits[..chosen].iter().any(|w| w.beside))
             };
-            if chosen > 0 {
-                put_first(slots, r.len, read, chosen);
-            }
-            if waits[chosen].beside && !self.beside.is_some_and(|b| b.lend(seat)) {
-                unreachable!("one was free, and whoever has the ring's lock has them");
-            }
             let took = Took {
                 kind: self.kind(job(0)).min(KINDS - 1),
                 ahead: chosen > 0,
-                passed: waits[chosen].beside && waits[..chosen].iter().any(|w| w.beside),
-                speaks_for: (self.beside.is_some() && !waits[chosen].beside).then(|| ((job(0) + r.number) as *const u32).read()),
+                passed: passed_beside,
+                speaks_for: (self.beside.is_some() && !chosen_beside).then(|| ((job(0) + r.number) as *const u32).read()),
             };
             self.ahead.fetch_add(took.ahead.into(), Relaxed);
             self.passed.fetch_add(took.passed.into(), Relaxed);
@@ -659,6 +668,20 @@ mod tests {
         assert_eq!(choice(&[4_000, 4_000], 8), 0, "the oldest of equally long ones");
         assert_eq!(choice(&[100, 4_000, 4_000], 8), 1);
         assert_eq!(choice(&[100, 4_000], 0), 1, "a count of threads that cannot be");
+    }
+
+    #[test]
+    fn five_workers_advance_only_ready_jobs_that_can_delay_the_frame() {
+        let mut waits = ready(&[300, 1_600, 2_450]);
+        waits[2].ready = false;
+        assert_eq!(choice(&waits, &room(5)), Some(1));
+        waits[2].ready = true;
+        assert_eq!(choice(&waits, &room(5)), Some(2));
+        assert_eq!(choice(&waits, &room(6)), Some(0));
+        assert_eq!(choice(&ready(&[300, 1_499]), &room(5)), Some(0));
+        let mut busy = ready(&[1_500; 20]);
+        busy[19].takes = 2_450;
+        assert_eq!(choice(&busy, &room(5)), Some(0));
     }
 
     #[test]
