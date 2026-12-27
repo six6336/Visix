@@ -131,6 +131,7 @@ pub(super) struct Card {
     pub(super) device: ID3D12Device,
     pub(super) graphics: ID3D12CommandQueue,
     pub(super) memory: u64,
+    pub(super) vendor: u32,
     /// (Kept, so that the samplers keep their places.)
     _samplers: Vec<ID3D12RootSignature>,
 }
@@ -409,7 +410,7 @@ pub(super) fn make() -> Result<(), String> {
         if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
             tracing::info!("PC renderer: one of AMD's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);
         }
-        let _ = CARD.set(Card { device, graphics, memory: said.DedicatedVideoMemory as u64, _samplers: samplers });
+        let _ = CARD.set(Card { device, graphics, memory: said.DedicatedVideoMemory as u64, vendor: said.VendorId, _samplers: samplers });
         return Ok(());
     }
     Err(if refused.is_empty() { "this PC has no graphics card".into() } else { refused.join("; ") })
