@@ -90,6 +90,8 @@ player asks for it:
 
 - NVIDIA DLSS and Streamline DLLs, under NVIDIA's own licence.
 - [MFG Unlocker](https://github.com/dashdogy/MFG-Unlocker) by DashyDoge, optional, for RTX 20 and 30 cards.
+- [DLSSG for SM86](https://github.com/sdli1995/dlssg_for_sm86) 0.4.3-bugfix2 by sdli1995 (MIT), optional (the "Faster DLSS" button on
+  RTX 20 and 30): not in the package, the launcher takes it from its author's release.
 - [MFG Unlock](https://github.com/mavismmg/MFGAdaUnlock-RenoDx) 2.0.0 by mavismmg, optional (the "XeMFG" button), and with it
   Intel's XeSS frame generation and XeLL DLLs, under Intel's own licence.
 
@@ -254,6 +256,8 @@ The notes below are that contribution's own, kept as written.
 - Standing back when TrueKeys is in the game's folder, and by which files it is known (`truekeys_active` in
   `gameinput/mouse.rs`): **Beer** (GPL-3.0-or-later). Nothing of TrueKeys itself is in Visix.
 - Several keys for each control (`MoreKeys` in `gameinput/mouse.rs`): **Beer** 0.15.1 (GPL-3.0-or-later).
+- The photo studio's pictures saved as PNG files (`crates/larp-gpu/src/screenshot.rs`, `take_screenshot` in
+  `crates/larp-hle/src/modules/display.rs`): **Darner** (GPL-3.0-or-later).
 
 ## Frame clock (25 December 2026)
 

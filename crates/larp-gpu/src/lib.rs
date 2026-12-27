@@ -78,6 +78,9 @@ pub mod xess;
 pub mod xefg;
 mod mvfg;
 pub mod capture;
+mod screenshot;
+/// Asks for the next presented frame to be saved as a PNG (the title's screenshot call).
+pub use screenshot::{pending as screenshot_pending, request as request_screenshot};
 mod card_pool;
 pub mod console;
 pub mod copyback;

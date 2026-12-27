@@ -133,13 +133,71 @@ fn last_error() -> HRESULT {
     (0x8007_0000 | (code & 0xffff)) as i32
 }
 
-// shortcut: screenshots fail as if capture were unavailable. Taking one needs
-// a hook in the GPU side: the last presented frame read back as BGRA8 (size,
-// row pitch, bytes) on request, e.g. `larp_gpu::last_frame() ->
-// Option<Frame>`, copied from the back buffer after `PresentX`.
-extern "system" fn take_screenshot(_: This, _user: *const c_void, _result: *mut c_void) -> HRESULT {
-    tracing::debug!("screenshot: not taken");
-    NOT_SUPPORTED
+/// `XAppCaptureTakeScreenshotResult`: the shot's local id and its formats (`SDR = 1`).
+#[repr(C)]
+struct ShotResult {
+    local_id: [c_char; 250],
+    formats: u16,
+}
+
+/// The folder screenshots go to: `LARP_SCREENSHOT_DIR` (the launcher sets it to its own
+/// `screenshots`), else `screenshots` in the data folder.
+fn shot_folder() -> Option<std::path::PathBuf> {
+    match std::env::var_os("LARP_SCREENSHOT_DIR").filter(|v| !v.is_empty()) {
+        Some(dir) => Some(dir.into()),
+        None => larp_core::Config::load().ok().map(|c| c.data_dir.join("screenshots")),
+    }
+}
+
+/// `Visix_2026-12-17_16-35-12.png`, with `_<n>` for another shot in the same second.
+fn shot_name(stamp: &str, n: u32) -> String {
+    if n == 0 { format!("Visix_{stamp}.png") } else { format!("Visix_{stamp}_{n}.png") }
+}
+
+/// The next frame the host presents is saved as a PNG in [`shot_folder`] (an HDR frame tone
+/// mapped to SDR); the file's name, or `None` when there is no folder for it.
+fn take_now() -> Option<String> {
+    let folder = shot_folder()?;
+    let made = larp_core::policy::ensure_outside_repo(&folder)
+        .map_err(|e| e.to_string())
+        .and_then(|()| std::fs::create_dir_all(&folder).map_err(|e| e.to_string()));
+    if let Err(e) = made {
+        tracing::warn!(folder = %folder.display(), error = %e, "screenshot: not taken, its folder cannot be used");
+        return None;
+    }
+    let mut t = windows_sys::Win32::Foundation::SYSTEMTIME::default();
+    // SAFETY: fills a plain structure of ours.
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    let stamp = format!("{:04}-{:02}-{:02}_{:02}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    let (name, path) = (0..1000)
+        .map(|n| shot_name(&stamp, n))
+        .map(|name| {
+            let path = folder.join(&name);
+            (name, path)
+        })
+        .find(|(_, path)| !path.exists() && !larp_gpu::screenshot_pending(path))?;
+    tracing::info!(path = %path.display(), "screenshot: the next frame is saved");
+    larp_gpu::request_screenshot(path);
+    Some(name)
+}
+
+/// The title's screenshot (its photo studio's save): the call succeeds with the file's name as
+/// the shot's local id. The title asks nothing more of the shot through this interface. By way
+/// of Darner.
+/// shortcut: the frame after the call, and an SDR PNG only.
+extern "system" fn take_screenshot(_: This, _user: *const c_void, result: *mut c_void) -> HRESULT {
+    let Some(name) = take_now() else {
+        return NOT_SUPPORTED;
+    };
+    if !result.is_null() {
+        let mut out = ShotResult { local_id: [0; 250], formats: 1 };
+        for (to, from) in out.local_id.iter_mut().zip(name.bytes().take(249)) {
+            *to = from as c_char;
+        }
+        // SAFETY: the title's result, an `XAppCaptureTakeScreenshotResult` by the API's contract.
+        unsafe { result.cast::<ShotResult>().write_unaligned(out) };
+    }
+    0
 }
 
 static HDR_VTABLE: Methods<5> = Methods([
@@ -167,3 +225,16 @@ static CAPTURE_VTABLE: Methods<6> = Methods([
     missing::<4> as *const (),    // 0x20 diagnostic clip
     take_screenshot as *const (), // 0x28
 ]);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shot_has_the_layout_and_a_name_of_its_own() {
+        assert_eq!(std::mem::size_of::<ShotResult>(), 252);
+        assert_eq!(std::mem::offset_of!(ShotResult, formats), 250);
+        assert_eq!(shot_name("2026-12-27_16-35-12", 0), "Visix_2026-12-27_16-35-12.png");
+        assert_eq!(shot_name("2026-12-27_16-35-12", 2), "Visix_2026-12-27_16-35-12_2.png");
+    }
+}
