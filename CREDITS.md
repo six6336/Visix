@@ -305,6 +305,13 @@ From **tequila** by **Ememas07** (`Ememas07/tequila`, GPL-3.0), adapted for Visi
 - Prioritizing CPU-written textures and waiting by write generation (`render/files.rs`, `render/files_card.rs`, `render/views.rs`): **Ememas07/tequila** (`22bb70ff`, GPL-3.0).
 - CPU overhead and renderer fixes (`render/views.rs`, `render/transfer.rs`, `render/mapper.rs`, `render/submit.rs`, `render/ahead.rs`, `engine/order.rs`, `render/buffers.rs`, `render/cached.rs`, `render/pipelines.rs`, `render/programs.rs`, `render/files_card.rs`, `render/layouts.rs`, `render/plan.rs`, `render/rootsig.rs`, `render/recorder.rs`): **albiiced**, via **Ememas07/tequila** (GPL-3.0; `d0448716`, `e18fc122`, `a918dc47`, `a5e5d735`, `285ab85c`, `2254125e`, `8f385f41`, `98dfd09e`, `53b15389`, `502d4d69`, `2afe86d0`, `69a44035`, `4d54fe01`, `8fce2cc7`).
 
+From **Tequila** 0.7.2 by **Xmarc** (`github.com/recompdev/tequila`, GPL-3.0-or-later) via **LarpSandwich Native** by **MishuMocha** (`git.gtahub.st/MochaMishu/LarpSandwich_Native`, commit `5d2f2d6a`, GPL-3.0-or-later), adapted for Visix Hustler:
+
+- Trimming unused mesh-shader outputs on NVIDIA (`render/meshtrim.rs`, `render/pipelines.rs`, `render/card.rs`).
+- Skipping CPU readback copies for GPU-written row-major textures whose address the title never requested (`render/asked.rs`, `render/resources.rs`, `render/textures.rs`, `render/transfer.rs`, `render/views.rs`, `render/hooks.rs`).
+- Native engine CPU optimizations (`engine/futex.rs`, `engine/joinwake.rs`, `engine/spins.rs`, `engine/hotspots.rs`, `darner-game/src/hooks.rs`): user-space futex worker sleep/wake, task-graph join worker pre-wake, TTAS spinlock and MPMC queue-pop pause, and hot CAS-to-`LOCK ADD`/`XADD`, AVX2 sparse scan, and div-by-4 patches (originally after **larp-more-better** v0.6.3, GPL-3.0-or-later).
+- Exposure sum UAV memory barrier (`render/recorder.rs`, `EXPOSURE_SUMS`) and 60 fps pre-world loading screen cap (`render/pace.rs`).
+
 ## The PS5 Pro preset
 
 The "PS5 Pro (by feroz)" graphics preset, in the launcher and in the F10 menu, has the values of the
