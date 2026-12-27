@@ -275,6 +275,90 @@ namespace Visix
         }
 
         /// The second program: its folder, variables, lines and saves. `echo` stands in for darner.exe.
+        /// The accelerator for RTX 20 and 30: only the right file, only what is needed of it, only on those cards.
+        static void TestSm86(string game)
+        {
+            NvFile real = Sm86.Zip; string from = Sm86.Base;
+            string web = Path.Combine(Paths.Root, "web86"), src = Path.Combine(web, "src"), zip = Path.Combine(web, "p.zip");
+            Action<string, int> quiet = delegate(string w, int pct) { };
+            try
+            {
+                Is(Sm86.Base.StartsWith(Sm86.Page + "/releases/") && real.Sha256.Length == 64, true, "sm86: from its author's release");
+                Directory.CreateDirectory(Path.Combine(src, "dlssg_sm86", "rr")); Directory.CreateDirectory(Path.Combine(src, "alternatives"));
+                foreach (string f in new[] { "version.dll", "LICENSE.md", "dlssg_sm86.ini", "x.html", @"alternatives\d3d12.dll", @"dlssg_sm86\rr\k.dll" }) File.WriteAllText(Path.Combine(src, f), f);
+                System.IO.Compression.ZipFile.CreateFromDirectory(src, zip);
+                Sm86.Base = new Uri(web).AbsoluteUri + "/";
+                Sm86.Zip = new NvFile("sm86.part", "p.zip", new FileInfo(zip).Length, Sha("other"), false);
+                string no = "";
+                try { Sm86.Fetch(quiet); } catch (Exception e) { no = e.Message; }
+                Is(no.Contains("SHA256") && !Directory.Exists(Sm86.Folder) && !Directory.Exists(Path.Combine(Paths.Bin, "sm86.part")), true, "sm86: a wrong file is refused and nothing stays");
+                Sm86.Zip = new NvFile("sm86.part", "p.zip", new FileInfo(zip).Length, Nvidia.Digest(zip), false);
+                Sm86.Fetch(quiet);
+                var got = new List<string>(CacheFolder.Files(Sm86.Folder).Keys); got.Sort(StringComparer.Ordinal);
+                Is(string.Join(",", got.ToArray()), @"LICENSE.md,dlssg_sm86.ini,dlssg_sm86\rr\k.dll,version.dll", "sm86: only what is needed");
+                Is(Ini.Get(Sm86.Settings, "Enabled") + File.ReadAllText(Sm86.Settings).Contains("Mode=Mixed") + File.ReadAllText(Sm86.Settings).Contains("Mode=Auto-INT8"), "0TrueTrue", "sm86: its frame generation off, the precise modes");
+                string on = "";
+                foreach (int rtx in new[] { 0, 20, 30, 40, 50 }) if (Engine.Env(game, "auto", rtx).ContainsKey("LARP_SM86_DLL")) on += rtx + " ";
+                Is(on, "20 30 ", "sm86: on RTX 20 and 30 alone");
+                string dll = Path.Combine(Engine.MfgFolder, "MFGUnlocker.dll");
+                File.WriteAllText(dll, "");
+                Is(Engine.Env(game, "auto", 30).ContainsKey("LARP_SM86_DLL"), false, "sm86: not beside MFG Unlocker");
+                File.Delete(dll);
+                Sm86.Remove();
+                Is(Sm86.Installed || Engine.Env(game, "auto", 30).ContainsKey("LARP_SM86_DLL"), false, "sm86: taken away");
+                Is(Machine.DriverOf("32.0.16.2147") + " " + Machine.DriverOf("31.0.15.6094") + " " + Machine.DriverOf(null), "62147 56094 0", "the driver's number");
+            }
+            finally { Sm86.Zip = real; Sm86.Base = from; }
+        }
+
+        static void TestCache(string dir)
+        {
+            string old = Paths.DefaultCache, other = Path.Combine(dir, "disk; # iki"), to = CacheFolder.In(other);
+            Is(Paths.Cache, old, "cache: beside the program at first");
+            Is(to + "|" + CacheFolder.In(to) + "|" + CacheFolder.In("C:\\"), other + @"\VisixCache|" + other + @"\VisixCache|C:\VisixCache", "cache: a folder of its own");
+            foreach (string d in new[] { old, to }) if (Directory.Exists(d)) Directory.Delete(d, true);
+            Directory.CreateDirectory(Path.Combine(old, "pipelines", "a")); Directory.CreateDirectory(Path.Combine(old, "empty"));
+            File.WriteAllText(Path.Combine(old, "pipelines", "a", "1.bin"), "one"); File.WriteAllText(Path.Combine(old, "2.bin"), "two2");
+            Is(CacheFolder.Problem(old, Path.Combine(old, "x")) != null && CacheFolder.Problem(old, old) != null && CacheFolder.Problem(old, @"\\server\share\VisixCache") != null, true, "cache: not in itself, not on the network");
+            Is(CacheFolder.Problem(old, to) == null && !CacheFolder.Holds(to), true, "cache: an empty folder will do");
+            int last = 0;
+            Dictionary<string, long> copied = CacheFolder.Copy(old, to, delegate(int pct) { last = pct; });
+            Is(copied.Count + " " + last + " " + File.ReadAllText(Path.Combine(to, "pipelines", "a", "1.bin")) + File.Exists(Path.Combine(old, "2.bin")) + Directory.Exists(to + ".part"), "2 100 oneTrueFalse", "cache: copied, the old one stays");
+            Is(Paths.Cache + "|" + Engine.Env("", "auto", 50)["LARP_CACHE_DIR"], to + "|" + to, "cache: used there, with ; and # in its name");
+            File.WriteAllText(Path.Combine(old, "mine.txt"), "x");
+            CacheFolder.Drop(old, copied);
+            Is(string.Join(",", new List<string>(CacheFolder.Files(old).Keys).ToArray()) + Directory.Exists(Path.Combine(old, "pipelines")), "mine.txtFalse", "cache: only what was copied is deleted");
+            Is(CacheFolder.Holds(to), true, "cache: the new one is whole");
+            CacheFolder.Use(old);
+            Is(Paths.Cache == old && !File.Exists(Paths.CacheDirFile), true, "cache: and back");
+            Directory.Delete(to, true); File.Delete(Path.Combine(old, "mine.txt"));
+        }
+
+        static void TestPhotos(string dir)
+        {
+            string store = Path.Combine(Paths.Data, Paths.TitleId, "storage"), own = Path.Combine(Native.Folder, "storage"), copies = Path.Combine(dir, "copies");
+            foreach (string d in new[] { store, own, copies, Paths.Shots }) Directory.CreateDirectory(d);
+            byte[] jpeg;
+            using (var b = new System.Drawing.Bitmap(96, 54)) using (var m = new MemoryStream()) { b.Save(m, System.Drawing.Imaging.ImageFormat.Jpeg); jpeg = m.ToArray(); b.Save(Path.Combine(Paths.Shots, "Visix_a.png")); }
+            var whole = new byte[396 + jpeg.Length + 500];
+            Array.Copy(jpeg, 0, whole, 396, jpeg.Length);
+            var at = new DateTime(2026, 12, 19, 12, 2, 43);
+            foreach (string f in new[] { "GA411_1250618314", "GA412_-5", "GA811_1250618314", "GA4x", "other" }) { File.WriteAllBytes(Path.Combine(store, f), whole); File.SetLastWriteTime(Path.Combine(store, f), at); }
+            File.WriteAllBytes(Path.Combine(own, "GA411_7"), new byte[600]);
+            List<Photos.Item> phone = Photos.All(true), studio = Photos.All(false);
+            Is(phone.Count + " " + studio.Count, "3 1", "photos: each once, of both programs");
+            List<Photos.Item> good = phone.FindAll(delegate(Photos.Item i) { return i.Path.StartsWith(store); });
+            Is(Convert.ToBase64String(Photos.Bytes(good[0])) == Convert.ToBase64String(jpeg), true, "photos: the JPEG inside, whole");
+            using (System.Drawing.Bitmap p = Photos.Picture(good[0])) Is(p.Width + "x" + p.Height, "96x54", "photos: it opens");
+            Is(Photos.Picture(phone.Find(delegate(Photos.Item i) { return i.Path.StartsWith(own); })) == null, true, "photos: a file without a picture is no error");
+            phone.AddRange(studio);
+            Is(Photos.Copy(phone, copies), 3, "photos: copied");
+            Is(File.Exists(Path.Combine(copies, "Visix_phone_2026-12-19_12-02-43.jpg")) && File.Exists(Path.Combine(copies, "Visix_phone_2026-12-19_12-02-43_2.jpg")) && File.Exists(Path.Combine(copies, "Visix_a.png")), true, "photos: none written over");
+            Is(File.ReadAllBytes(Path.Combine(store, "GA411_1250618314")).Length, whole.Length, "photos: the game's files stay");
+            Is(Engine.Env("", "auto", 0)["LARP_SCREENSHOT_DIR"], Paths.Shots, "photos: the studio's folder");
+            foreach (string d in new[] { store, own, Paths.Shots }) Directory.Delete(d, true);
+        }
+
         static void TestMods(string game)
         {
             Func<string> list = delegate {
@@ -500,6 +584,9 @@ namespace Visix
             TestMenu();
             TestSaves(dir);
             TestMods(game);
+            TestCache(dir);
+            TestPhotos(dir);
+            TestSm86(game);
             TestNative(game, a[1]);
             string dll = Path.Combine(Engine.MfgFolder, "MFGUnlocker.dll");
             File.WriteAllText(dll, "");
