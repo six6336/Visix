@@ -1738,8 +1738,9 @@ mod host {
 
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
+        GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
     };
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::XboxController::{
         XINPUT_GAMEPAD, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
         XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT,
@@ -1942,20 +1943,96 @@ mod host {
         }
     }
 
+    /// The keys as they were last asked about.
+    struct Asked {
+        /// When Windows had last had a key or the mouse by then, and when we
+        /// asked, both on its clock of milliseconds.
+        input: u32,
+        at: u32,
+        down: Vec<u8>,
+    }
+
+    /// Asking takes 240 calls into Windows, 125 times a second. No key goes
+    /// down or up without Windows having input, so while the time of its last
+    /// input (a pad's is none) is the one it was, the answer still holds: if
+    /// it was asked well after that input (the clock moves in steps of up to
+    /// 16 ms), and for a quarter of a second at most, to be safe.
+    const SETTLED_MS: u32 = 50;
+    const ASK_AGAIN_MS: u32 = 250;
+
+    impl Asked {
+        fn holds(&self, input: u32, now: u32) -> bool {
+            self.input == input
+                && self.at.wrapping_sub(input) >= SETTLED_MS
+                && now.wrapping_sub(self.at) < ASK_AGAIN_MS
+        }
+    }
+
+    /// When Windows last had input, on [`GetTickCount`]'s clock.
+    fn last_input() -> Option<u32> {
+        let mut info = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
+        // SAFETY: a plain query with a sized struct.
+        (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dwTime)
+    }
+
+    /// The keys down now, for a process that has the focus.
+    fn ask() -> Vec<u8> {
+        // Left/right modifier keys only, as devices report them; no
+        // mouse buttons (below 0x08).
+        (0x08..=0xFE_u8)
+            .filter(|vk| !(0x10..=0x12).contains(vk))
+            // SAFETY: plain queries.
+            .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
+            .collect()
+    }
+
+    /// [`ask`], or its last answer while that holds.
+    fn down_now(asked: &mut Option<Asked>) -> Vec<u8> {
+        // SAFETY: a plain query. Before the keys are asked about, so that an
+        // input meanwhile is later than this.
+        let now = unsafe { GetTickCount() };
+        let Some(input) = last_input() else {
+            return ask();
+        };
+        if let Some(asked) = asked.as_ref().filter(|asked| asked.holds(input, now)) {
+            return asked.down.clone();
+        }
+        let down = ask();
+        *asked = Some(Asked { input, at: now, down: down.clone() });
+        down
+    }
+
+    #[cfg(test)]
+    mod asked_tests {
+        use super::Asked;
+
+        #[test]
+        fn an_answer_holds_until_there_is_input() {
+            let asked = Asked { input: 1000, at: 1060, down: vec![0x57] };
+            assert!(asked.holds(1000, 1068));
+            assert!(!asked.holds(1064, 1068), "input since");
+            assert!(!asked.holds(1000, 1310), "too old");
+            // Asked in the same moment as the input: it may have come first.
+            assert!(!Asked { at: 1016, ..asked }.holds(1000, 1024));
+            // The clock begins anew every 49 days.
+            let late = Asked { input: u32::MAX - 100, at: u32::MAX - 10, down: Vec::new() };
+            assert!(late.holds(u32::MAX - 100, 5));
+        }
+    }
+
     /// Keys held down while our process has focus, none without it.
     pub(super) fn keys() -> Vec<KeyState> {
-        let mut down = Vec::new();
+        static ASKED: std::sync::Mutex<Option<Asked>> = std::sync::Mutex::new(None);
         let focused = focused();
-        if focused {
-            // Left/right modifier keys only, as devices report them; no
-            // mouse buttons (below 0x08).
-            let held: Vec<u8> = (0x08..=0xFE_u8)
-                .filter(|vk| !(0x10..=0x12).contains(vk) && !down.contains(vk))
-                // SAFETY: plain queries.
-                .filter(|&vk| unsafe { GetAsyncKeyState(i32::from(vk)) } < 0)
-                .collect();
-            down.extend(held);
-        }
+        let mut down = {
+            let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+            if focused {
+                down_now(&mut asked)
+            } else {
+                *asked = None;
+                Vec::new()
+            }
+        };
         const VK_ESCAPE: u8 = 0x1B;
         let alt = down.iter().any(|vk| matches!(vk, 0xA4 | 0xA5));
         if super::altkeys::hold(focused, alt && super::mouse::mnk_enabled()) && !down.contains(&VK_ESCAPE) {

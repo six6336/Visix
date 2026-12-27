@@ -19,6 +19,7 @@ mod inspect;
 mod instance_list;
 mod joblook;
 mod jobpool;
+mod jobwake;
 mod lamp_shadows;
 mod mips;
 mod model_check;

@@ -2291,6 +2291,7 @@ fn create() -> windows::core::Result<Host> {
                 D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
                 D3D12_MEASUREMENTS_ACTION_KEEP_ALL, ID3D12Device6,
             };
+            let mut stopped = false;
             match device.cast::<ID3D12Device6>() {
                 Ok(dev6) => {
                     match dev6.SetBackgroundProcessingMode(
@@ -2300,6 +2301,7 @@ fn create() -> windows::core::Result<Host> {
                         None,
                     ) {
                         Ok(()) => {
+                            stopped = true;
                             tracing::info!(
                                 "host device: D3D12 background shader recompilation disabled (SetBackgroundProcessingMode)"
                             );
@@ -2316,10 +2318,14 @@ fn create() -> windows::core::Result<Host> {
                     tracing::debug!(error = %e, "host device: ID3D12Device6 unavailable");
                 }
             }
+            // It goes on then, but only where nothing else wants the processor.
+            if !stopped {
+                crate::bgidle::start();
+            }
         }
-        // The runtime's background work (the driver compiling shaders again
-        // on the "D3D Background Thread"s, for minutes after pipelines were
-        // made or loaded) is left as it is: while those threads ran, the
+        // Why: with the runtime's background work (the driver compiling
+        // shaders again on the "D3D Background Thread"s, for minutes after
+        // pipelines were made or loaded) left as it is, the
         // same shot took 1,000-1,200 ms a frame, and 830-950 ms from the
         // moment they stopped (one run), but whether
         // the card is slower with the shaders it then keeps is not known.

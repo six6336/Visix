@@ -1199,17 +1199,6 @@ extern "system" fn phase_subrender_task(task: usize, gctx: usize, async_ctx: usi
 static SYSDEP_BASE: AtomicUsize = AtomicUsize::new(0);
 static ORIG_SYSDEP_WAKE: AtomicUsize = AtomicUsize::new(0);
 
-#[link(name = "api-ms-win-core-synch-l1-2-0", kind = "raw-dylib")]
-unsafe extern "system" {
-    fn WaitOnAddress(
-        address: *const std::ffi::c_void,
-        compare_address: *const std::ffi::c_void,
-        address_size: usize,
-        dw_milliseconds: u32,
-    ) -> i32;
-    fn WakeByAddressSingle(address: *const std::ffi::c_void);
-}
-
 fn job_futex_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
@@ -1222,8 +1211,8 @@ fn job_futex_enabled() -> bool {
 
 /// Replaces `GAME+0x4da4240` (`SysDependency::WakeWorkers(pool, count)`) with
 /// user-space `WakeByAddressSingle` on `[slot + 0x10]` (zero ring-0 syscall
-/// when a worker is spinning or waking).
-extern "system" fn sysdep_wake_workers(pool: usize, mut count: i32) {
+/// when a worker is spinning or waking; `crate::jobwake`).
+extern "system" fn sysdep_wake_workers(pool: usize, count: i32) {
     if !job_futex_enabled() || pool == 0 {
         let orig: extern "system" fn(usize, i32) =
             unsafe { std::mem::transmute(ORIG_SYSDEP_WAKE.load(Ordering::Acquire)) };
@@ -1240,30 +1229,7 @@ extern "system" fn sysdep_wake_workers(pool: usize, mut count: i32) {
         if slots == 0 {
             return;
         }
-        if count > n as i32 {
-            count = n as i32;
-        }
-        for i in 0..n {
-            let awake = &*((slots + i * 0x40 + 0x10) as *const std::sync::atomic::AtomicU32);
-            count -= awake.load(Ordering::Acquire) as i32;
-        }
-        if count <= 0 {
-            return;
-        }
-        for i in 0..n {
-            let awake = &*((slots + i * 0x40 + 0x10) as *const std::sync::atomic::AtomicU32);
-            if awake.load(Ordering::Relaxed) == 0
-                && awake
-                    .compare_exchange(0, 1, Ordering::SeqCst, Ordering::Relaxed)
-                    .is_ok()
-            {
-                WakeByAddressSingle((awake as *const std::sync::atomic::AtomicU32).cast());
-                count -= 1;
-                if count <= 0 {
-                    break;
-                }
-            }
-        }
+        crate::jobwake::wake(slots, n, count);
     }
 }
 
@@ -1279,22 +1245,8 @@ extern "system" fn sysdep_worker_wait(slot: usize) {
         }
         return;
     }
-    unsafe {
-        let awake = &*((slot + 0x10) as *const std::sync::atomic::AtomicU32);
-        for _ in 0..16 {
-            if awake.load(Ordering::Acquire) != 0 {
-                return;
-            }
-            std::hint::spin_loop();
-        }
-        let zero: u32 = 0;
-        let _ = WaitOnAddress(
-            (awake as *const std::sync::atomic::AtomicU32).cast(),
-            (&zero as *const u32).cast(),
-            4,
-            50,
-        );
-    }
+    // SAFETY: the engine passes its worker's own slot.
+    unsafe { crate::jobwake::sleep(slot, 50) };
 }
 
 fn install_sysdep_futex(base: usize) {

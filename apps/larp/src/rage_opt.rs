@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use iced_x86::{Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, OpKind, Register};
 use larp_pe::ImageInfo;
 
+mod rt_collector;
+
 const PSO_LOOKUP_RVA: usize = 0x00b5_a5d0;
 /// `push r15; push r14; push r13` (6 bytes, 0 RIP-relative operands).
 const PSO_LOOKUP_PROLOGUE: [u8; 6] = [0x41, 0x57, 0x41, 0x56, 0x41, 0x55];
@@ -724,6 +726,9 @@ pub unsafe fn install(base: usize, info: &ImageInfo) {
     install_div4_patch(base);
     install_fast_tanf(base);
     install_fast_scan_4da9ec0(base);
+    if std::env::var("LARP_RT_COLLECTOR_PREFETCH").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true")) {
+        rt_collector::install(base, info);
+    }
 }
 
 #[cfg(test)]

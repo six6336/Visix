@@ -224,6 +224,12 @@ The notes below are that contribution's own, kept as written.
 - Scripts that read a list or call an object that is not there (`crates/larp-loader/src/script_null.rs`): **LarpSandwich
   Native** 0.1.8 by MishuMocha, after Vodka 0.8.1 and Darner (GPL-3.0-or-later).
 - The job workers' look before they sleep (`apps/larp/src/joblook.rs`, off): **Hustler** by way of Darner (GPL-3.0-or-later).
+- Five processor changes (27 December 2026): the idle priority of Direct3D's background compile threads
+  (`crates/larp-gpu/src/bgidle.rs`) is **Darner**'s (GPL-3.0-or-later) by way of Visix Hustler, and **Beer** (0.15.6) does the
+  same; the number and mix of the descriptor records' counters are **Vodka**'s by way of Darner (GPL-3.0-or-later); the cache
+  hints for the ray tracing object list (`apps/larp/src/rage_opt/rt_collector.rs`, off) are **larp-more-better** v0.6.3's
+  (GPL-3.0-or-later); the idea of job workers that wake each other is **SHI8**'s (AGPL-3.0; the code in
+  `apps/larp/src/jobwake.rs` is Visix's own, none of SHI8's is used). The keyboard is asked about only after input: Visix's own.
 - A mission script's clean-up and a search among entities without their data (`crates/larp-loader/src/script_guard.rs`):
   **VODKA** 0.9.1 by skuza, the search's answer from LinkoArts, the interpreter's frame from clancy-larp by ka1qux; taken
   from **Darner** cf5cbd06 (all GPL-3.0-or-later).
