@@ -2054,6 +2054,7 @@ namespace Visix
                 p.EnvironmentVariables["DARNER_WEATHER_FIX"] = "1";
             foreach (string[] v in new[] { new[] { "DARNER_DLSS_PATH", "dlss" }, new[] { "DARNER_STREAMLINE_DIR", "streamline" }, new[] { "DARNER_FSR_PATH", "fsr" } })
                 if (Directory.Exists(Path.Combine(Paths.Bin, v[1]))) p.EnvironmentVariables[v[0]] = Path.Combine(Paths.Bin, v[1]);
+            if (Xess.Installed) p.EnvironmentVariables["DARNER_XESS_PATH"] = Path.Combine(Paths.Bin, "xess");
         }
 
         /// Makes everything before a first start, and says how far it is line by line.
@@ -2100,8 +2101,17 @@ namespace Visix
             Set("resolution", resolution);
             Set("upscaler_mode", quality);
             if (Unset("upscaler")) Set("upscaler", rtx > 0 ? "dlss" : "fsr");
-            Set("frame_generation", frames);
-            if (Unset("frame_generator")) Set("frame_generator", Generator(rtx));
+            if (frames == Xess.Value)
+            {
+                Set("frame_generation", "2x");
+                Set("frame_generator", Xess.Value);
+            }
+            else
+            {
+                Set("frame_generation", frames);
+                if (Unset("frame_generator") || Ini.Get(SettingsIni, "frame_generator") == Xess.Value)
+                    Set("frame_generator", Generator(rtx));
+            }
             // As Visix has them by default (its sharpening is 0.2 by itself). Once: the player's own afterwards.
             if (Ini.Get(Paths.LauncherIni, "hustler_defaults") == null)
             {
@@ -2112,6 +2122,12 @@ namespace Visix
         }
 
         public static string Generator(int rtx) { return rtx >= 40 ? "dlss" : "fsr"; }
+
+        /// Whether Hustler's own settings have Intel XeSS making frames right now.
+        public static bool UsesXess(string generation)
+        {
+            return Ini.Get(SettingsIni, "frame_generator") == Xess.Value && !string.IsNullOrEmpty(generation) && generation != "off" && generation != "default";
+        }
 
         static bool Unset(string key) { string v = Ini.Get(SettingsIni, key); return string.IsNullOrEmpty(v) || v == "default"; }
 
@@ -2693,8 +2709,8 @@ namespace Visix
                 frames.Items.Add(new Choice(v, v == "off" ? Say.S("off") : v != "2x" && !own && Engine.NeedsXemfg(pc.RtxSeries, maker) ? v + " (XeMFG)" : v));
             // FSR makes one frame to each, whatever was chosen before.
             if (!dlss && !string.IsNullOrEmpty(value) && value != "off" && value != "default") value = "2x";
-            if (!own) frames.Items.Add(new Choice(Xess.Value, "2x (Intel XeSS)"));
-            if (!own && Xess.Chosen) { value = Xess.Value; framesName.Text = Say.S("frames", "Intel XeSS"); }
+            frames.Items.Add(new Choice(Xess.Value, "2x (Intel XeSS)"));
+            if (own ? Native.UsesXess(value) : Xess.Chosen) { value = Xess.Value; framesName.Text = Say.S("frames", "Intel XeSS"); }
             Pick(frames, value, "off");
         }
 
@@ -2704,7 +2720,7 @@ namespace Visix
             string v = Picked(frames);
             if (v == Xess.Value && !Xess.Installed)
             {
-                LoadFrames(Ini.Get(Paths.SettingsIni, "frame_generation"));
+                LoadFrames(Ini.Get(Native.Chosen ? Native.SettingsIni : Paths.SettingsIni, "frame_generation"));
                 if (busy || MessageBox.Show(this, Say.S("xs.ask", Xess.DownloadMb(), Xess.Page), "Intel XeSS", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 Work(true, delegate {
                     Xess.Fetch(delegate(string what, int pct) {
@@ -2718,10 +2734,9 @@ namespace Visix
                 return;
             }
             Keep();
-            if (Native.Chosen) return;
             LoadFrames(v);
             if (v == Xess.Value) status.Text = Say.S("xs.ready");
-            else if ((v == "3x" || v == "4x") && Engine.NeedsXemfg(pc.RtxSeries, Ini.Get(Paths.SettingsIni, "frame_generator"))) status.Text = Say.S("xe.needed");
+            else if (!Native.Chosen && (v == "3x" || v == "4x") && Engine.NeedsXemfg(pc.RtxSeries, Ini.Get(Paths.SettingsIni, "frame_generator"))) status.Text = Say.S("xe.needed");
         }
 
         void Unlocker()

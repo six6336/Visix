@@ -463,6 +463,43 @@ namespace Visix
             Is(Ini.Get(Native.SettingsIni, "heat_haze") + Ini.Get(Native.SettingsIni, "weather"), "defaultdefault", "native: only once");
             Is((File.Exists(Paths.SettingsIni) ? File.ReadAllText(Paths.SettingsIni) : "") == before && File.ReadAllText(Paths.MenuIni) == menu, true, "native: nothing of it in Visix's files");
             Is(Native.Generator(50) + Native.Generator(30) + Native.Generator(0), "dlssfsrfsr", "native: generators");
+            // Intel XeSS in Hustler: DARNER_XESS_PATH only with both files, picking and leaving XeSS, classic untouched.
+            string xessDir = Path.Combine(Paths.Bin, "xess");
+            if (Directory.Exists(xessDir)) Directory.Delete(xessDir, true);
+            Is(Native.Env().ContainsKey("DARNER_XESS_PATH"), false, "native xess: no path without files");
+            Directory.CreateDirectory(xessDir);
+            File.WriteAllText(Path.Combine(xessDir, "libxess_fg.dll"), "fg");
+            Is(Native.Env().ContainsKey("DARNER_XESS_PATH"), false, "native xess: no path with only one file");
+            File.WriteAllText(Path.Combine(xessDir, "libxell.dll"), "ll");
+            Is(Native.Env()["DARNER_XESS_PATH"], xessDir, "native xess: path set when both files exist");
+            Xess.Chosen = false;
+            Native.Keep("series-x", "ps", "2560x1440", "quality", Xess.Value, "en", 50);
+            Is(Ini.Get(Native.SettingsIni, "frame_generation") + Ini.Get(Native.SettingsIni, "frame_generator"), "2xxess", "native xess: writes 2x and xess");
+            Is(Native.UsesXess(Ini.Get(Native.SettingsIni, "frame_generation")), true, "native xess: shown in list");
+            Is(Native.UsesXess("off"), false, "native xess: off is not shown as xess");
+            Is(Xess.Chosen, false, "native xess: does not turn on classic XeSS");
+            // Leaving XeSS returns frame_generator to Native.Generator(rtx); classic XeSS stays untouched.
+            Xess.Chosen = true;
+            Native.Keep("series-x", "ps", "2560x1440", "quality", "3x", "en", 50);
+            Is(Ini.Get(Native.SettingsIni, "frame_generation") + Ini.Get(Native.SettingsIni, "frame_generator"), "3xdlss", "native xess: leaving returns to dlss on RTX 50");
+            Is(Xess.Chosen, true, "native xess: leaving does not turn off classic XeSS");
+            Native.Keep("series-x", "ps", "2560x1440", "quality", Xess.Value, "en", 30);
+            Native.Keep("series-x", "ps", "2560x1440", "quality", "off", "en", 30);
+            Is(Ini.Get(Native.SettingsIni, "frame_generation") + Ini.Get(Native.SettingsIni, "frame_generator"), "offfsr", "native xess: leaving returns to fsr on RTX 30");
+            // Player's own generator (fsr on RTX 50, dlss on RTX 30) is preserved when not using XeSS.
+            Ini.Set(Native.SettingsIni, "picture", "frame_generator", "fsr");
+            Native.Keep("series-x", "ps", "2560x1440", "quality", "2x", "en", 50);
+            Is(Ini.Get(Native.SettingsIni, "frame_generator"), "fsr", "native xess: player's own fsr stays");
+            Ini.Set(Native.SettingsIni, "picture", "frame_generator", "dlss");
+            Native.Keep("series-x", "ps", "2560x1440", "quality", "2x", "en", 30);
+            Is(Ini.Get(Native.SettingsIni, "frame_generator"), "dlss", "native xess: player's own dlss stays");
+            // Chosen in Hustler's own menu: launcher recognises it even when classic XeSS is off.
+            Xess.Chosen = false;
+            Ini.Set(Native.SettingsIni, "picture", "frame_generation", "2x");
+            Ini.Set(Native.SettingsIni, "picture", "frame_generator", "xess");
+            Is(Native.UsesXess(Ini.Get(Native.SettingsIni, "frame_generation")) && !Xess.Chosen, true, "native xess: recognises in-game xess choice");
+            Directory.Delete(xessDir, true);
+            Is(Native.Env().ContainsKey("DARNER_XESS_PATH"), false, "native xess: path gone when files removed");
             string visix = Saves.Folder;
             Is(Native.Chosen, false, "native: Visix until it is chosen");
             Native.Chosen = true;
