@@ -59,6 +59,9 @@ Notepad, change the line, save, and start again. They are for Visix, not for Vis
 | `LARP_VRAM_GOVERNOR=1` | When the card's memory is full, textures not used for a while and empty blocks are let go. Texture detail is not lowered. Experimental: no gain in speed was measured. | If textures come late or it stutters more: write `0`. |
 | `LARP_DLSS_PRESET=M` | The DLSS model. Also in the launcher: *Detailed settings*, "DLSS model". No effect while Ray Reconstruction is on. | On RTX 20 and 30, where `M` costs much more, or if far trees look blurred or shimmer: `K`. |
 
+HDR10 is off by default. Turn HDR on in Windows for the main display, then in the launcher choose *Detailed settings* >
+*Display* > *HDR*; the brightness of the interface and of the screen are below it. Its maker has not tested it.
+
 ## Building
 
 One command builds both programs and the launcher and puts them in one folder. You need Windows 10 or 11 and:

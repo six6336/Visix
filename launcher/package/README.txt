@@ -67,6 +67,10 @@ Trainer (Visix, optional)
   It can affect saves, missions and achievements. Before its first use, once a day, the saves are copied
   to data\7952987A\save-backups. The trainer of Visix Hustler is in its own F1 menu.
 
+HDR (Visix only, not tested by its maker)
+  Turn HDR on in Windows for the main display, then in the launcher: Detailed settings > Display > HDR.
+  The two lines below it are for the brightness of the menus and of your screen.
+
 Mods (optional)
   The package has no mods. The "Mods" button in the launcher opens the folder for them; .dll and .asi files
   go there and can be turned on and off one by one. Clear "Start the game with mods" to play without them.
