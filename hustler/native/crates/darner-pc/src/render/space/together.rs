@@ -1,4 +1,4 @@
-//! Granules of heaps that are nearly empty move together, so that the heaps can go (`DARNER_PC_RENDER_SPACE_TOGETHER=1`, off by default).
+//! Granules of heaps that are nearly empty move together, so that the heaps can go (`DARNER_PC_RENDER_SPACE_TOGETHER=0` disables it; on by default).
 //!
 //! One granule in use keeps its heap. When the engine allocates a large stretch and then releases most of it, the remaining granules scatter across
 //! many heaps, keeping all of them alive. When card memory is nearly full (`card::short()`) and at least 96 MiB of heaps can be freed, the granules
@@ -51,10 +51,14 @@ fn emptied(mut heaps: Vec<(u32, u32)>, spare: u32) -> Vec<u32> {
     if going.len() < LEAST { Vec::new() } else { going }
 }
 
-/// Off by default; `DARNER_PC_RENDER_SPACE_TOGETHER=1` turns it on.
+/// On by default; `DARNER_PC_RENDER_SPACE_TOGETHER=0` (or `off`/`false`/`no`) turns it off.
+fn parse_on(raw: Option<&str>) -> bool {
+    !raw.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+}
+
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("DARNER_PC_RENDER_SPACE_TOGETHER").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes")))
+    *ON.get_or_init(|| parse_on(std::env::var("DARNER_PC_RENDER_SPACE_TOGETHER").ok().as_deref()))
 }
 
 impl Space {
@@ -193,12 +197,17 @@ mod tests {
     use crate::render::testgpu::Gpu;
 
     #[test]
-    fn off_by_default_until_opted_in() {
-        assert!(!on());
+    fn on_by_default_unless_disabled() {
+        assert!(on());
+        assert!(parse_on(None));
+        assert!(parse_on(Some("1")));
+        assert!(!parse_on(Some("0")));
+        assert!(!parse_on(Some("off")));
+        assert!(!parse_on(Some("FALSE")));
         let Some(gpu) = Gpu::get() else { return };
         let space = Space::made(&gpu.device, false).expect("the space");
         space.turn().next = Instant::now();
-        assert!(!space.wants_together(true));
+        assert!(!space.wants_together(false));
     }
 
     #[test]
