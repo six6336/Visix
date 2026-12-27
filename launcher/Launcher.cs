@@ -1824,7 +1824,7 @@ namespace Visix
                 foreach (Control c in Controls) if (c.Top >= S(80)) c.Top += S(36);
                 ClientSize = new Size(S(680), S(680));
                 Tab(first, "Visix", 20, false);
-                Tab(second, Native.Name, 344, true);
+                Tab(second, Native.Name + " (WIP very experimental)", 344, true);
                 tips.SetToolTip(second, Say.S("native.tip"));
             }
             ShowProgram();
