@@ -251,7 +251,13 @@ impl Params {
     fn run(&mut self, stage: Stage, kind: D3D12_DESCRIPTOR_RANGE_TYPE, views: &[(u8, TableView)]) -> Run {
         let first = u32::from(views[0].0);
         let count = u32::from(views[views.len() - 1].0) - first + 1;
-        Run { param: self.table(stage, kind, first, count), count, views: views.iter().map(|&(register, view)| (u32::from(register) - first, view)).collect() }
+        let slot = views[0].1.slot;
+        Run {
+            param: self.table(stage, kind, first, count),
+            count,
+            views: views.iter().map(|&(register, view)| (u32::from(register) - first, view)).collect(),
+            single_table: views.iter().all(|(_, v)| v.slot == slot).then_some(slot),
+        }
     }
 
     /// The shared table. Its descriptors stay as they are; with that alone a driver may take the view of a buffer for a plain address, and a

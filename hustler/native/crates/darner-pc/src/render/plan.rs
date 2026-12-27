@@ -130,6 +130,8 @@ pub struct Run {
     pub param: u32,
     pub count: u32,
     pub views: Vec<(u32, TableView)>,
+    /// The table all of them are from, if it is one.
+    pub single_table: Option<u8>,
 }
 
 /// `count` samplers from entry `first` of a table, in one run of the sampler heap.

@@ -245,6 +245,7 @@ counts! {
     /// Tables the engine has made itself, bound anew.
     ready,
     runs,
+    runs_kept,
     /// Those that lie in a row already, and those another draw of the frame had copied.
     runs_in_place,
     runs_again,
@@ -455,7 +456,7 @@ impl Renderer {
         whys.truncate(16);
         format!(
             "recorded: {} draws, {} dispatches ({} of both with arguments of the card's), {} clears ({} of a depth that is only tested: kept), {} copies in {} lists ({} with nothing in them); left out {} ({} of them because the engine has no pipeline for them yet) and {} by \
-             their quad mask; {} tables of {} words, {} ready ones ({} copied); {} runs of views copied, {} in place, {} copied before in the frame; {} entries of ready tables written; {} constants copied for a list ({} KiB); pieces: at most {} a frame, {} too \
+             their quad mask; {} tables of {} words, {} ready ones ({} copied); {} runs of views copied, {} kept, {} in place, {} copied before in the frame; {} entries of ready tables written; {} constants copied for a list ({} KiB); pieces: at most {} a frame, {} too \
              many; {} tables of {} words and {} blocks of constants were there already; {whys:?}",
             n(&c.draws),
             n(&c.dispatches),
@@ -473,6 +474,7 @@ impl Renderer {
             n(&c.ready),
             n(&c.ready_copied),
             n(&c.runs),
+            n(&c.runs_kept),
             n(&c.runs_in_place),
             n(&c.runs_again),
             n(&c.ready_written),
@@ -558,6 +560,10 @@ struct Table {
     stamp: u64,
     /// Words written for it: for whose special entries, and where.
     words: Vec<(WordsKey, u64)>,
+    /// Some of its entries are records in the engine's heap, which may change while a list is recorded.
+    persistent_cells: bool,
+    /// Runs of views that are of this table alone, for as long as it has its stamp.
+    local: LocalRuns,
 }
 
 impl Table {
@@ -567,6 +573,16 @@ impl Table {
         self.words.clear();
         *self = Table { dirty: true, run: NONE, cells: std::mem::take(&mut self.cells), words: std::mem::take(&mut self.words), ..Default::default() };
     }
+}
+
+/// A table rebuild gives it a new, never-repeated stamp. Most tables use
+/// few distinct runs. Keep the first four here, so single-use tables do
+/// not leave unreachable entries in the command list's hash map.
+#[derive(Default)]
+struct LocalRuns {
+    stamp: u64,
+    len: usize,
+    entries: [(usize, (u32, u32)); 4],
 }
 
 /// A small two-way cache of immutable, frame-local upload offsets. The shader receives
@@ -853,8 +869,10 @@ pub(crate) struct Recorder {
     /// The engine's pipeline record of the last draw, and the program of the API object in use.
     object: usize,
     program: Option<(usize, Arc<Program>)>,
+    /// Local single-table non-persistent runs of views that overflowed a table's inline slots in this list.
+    runs: RunMap,
     /// The runs of views copied in a frame, by the slots they were copied from: most draws with other tables show the same ones.
-    copies: Rows,
+    copies: CopyRuns,
     /// How often textures went from under the views so far ([`Views::let_go_of`]): copies from before that may show one.
     went: u64,
     /// The frame in which the piece and the block of the ring were taken.
@@ -935,7 +953,8 @@ impl Recorder {
             bound: Vec::new(),
             object: 0,
             program: None,
-            copies: Rows::default(),
+            runs: Map::default(),
+            copies: CopyRuns::default(),
             went: 0,
             frame: 0,
             beside: Map::default(),
@@ -1064,6 +1083,7 @@ impl Recorder {
         self.vertices.bound = 0;
         self.state = 0;
         self.targets_of = None;
+        self.runs.clear();
         self.beside.clear();
         // What is left of a piece or a block goes with its frame: some frames on it is another recorder's. (Each of the engine's: a copy shows what a
         // view was then.)
@@ -1075,7 +1095,8 @@ impl Recorder {
         if std::mem::replace(&mut self.went, r.views.went()) != self.went {
             self.copies.clear();
         }
-        self.tables.iter_mut().flatten().for_each(|t| t.dirty = true);
+        // (Runs noted with a table lie where they were put for the last list.)
+        self.tables.iter_mut().flatten().for_each(|t| (t.dirty, t.local.len) = (true, 0));
         self.tracker.enter();
         true
     }
@@ -2047,6 +2068,8 @@ impl Recorder {
             if ready != 0 {
                 return;
             }
+            let first = get::<u64>(r.engine.views);
+            t.persistent_cells = false;
             let (counts, mut lines) = layout.lines();
             for (kind, count) in counts.into_iter().enumerate() {
                 for line in lines.by_ref().take(count) {
@@ -2054,6 +2077,7 @@ impl Recorder {
                     if let Some(c) = t.cells.get_mut(line.entry as usize) {
                         // (The rest is as in [`EMPTY`] already.)
                         (c.record, c.slot) = (record, if record == 0 { NULL } else { UNRESOLVED });
+                        t.persistent_cells |= record != 0 && record.wrapping_sub(first) / 32 < u64::from(TITLE);
                     }
                 }
             }
@@ -2587,6 +2611,16 @@ impl Recorder {
                     None => (NULL, 0),
                 };
             }
+            let id = std::ptr::from_ref(run) as usize;
+            let single = run.single_table.and_then(|slot| roots.table_at(slot));
+            let destination = match run_stamps(&self.tables[n], single).map(|key| key.lookup(&mut self.tables[n], &self.runs, id)) {
+                Some(Ok(known)) => {
+                    self.tally.runs_kept += 1;
+                    return known;
+                }
+                Some(Err(destination)) => Some(destination),
+                None => None,
+            };
             /// Nearly all runs are shorter: those take no memory of the heap's.
             const SHORT: usize = 64;
             let (mut few, mut many);
@@ -2615,19 +2649,151 @@ impl Recorder {
             }
             if from.windows(2).all(|w| w[1] == w[0] + 1) {
                 self.tally.runs_in_place += 1;
+                if let Some(destination) = destination {
+                    destination.save(&mut self.tables[n], &mut self.runs, id, (from[0], shifts));
+                }
                 return (from[0], shifts);
             }
             if let Some(first) = self.copies.get(from) {
                 self.tally.runs_again += 1;
+                if let Some(destination) = destination {
+                    destination.save(&mut self.tables[n], &mut self.runs, id, (first, shifts));
+                }
                 return (first, shifts);
             }
             let first = self.ring_slots(run.count);
             r.views.copy_run(first, &from);
             self.tally.runs += 1;
             self.copies.insert(from, first);
+            if let Some(destination) = destination {
+                destination.save(&mut self.tables[n], &mut self.runs, id, (first, shifts));
+            }
             (first, shifts)
         }
     }
+}
+
+/// Keep four candidates per short length so alternating materials need
+/// not evict each other on every draw. The endpoints only pick a candidate.
+/// Compare the entire live sequence before accepting any cached offset.
+const INLINE_SLOTS: usize = 6;
+
+#[derive(Default)]
+struct CopyRuns {
+    all: Rows,
+    last: [[([u32; INLINE_SLOTS], Option<u32>); 4]; INLINE_SLOTS],
+}
+
+impl CopyRuns {
+    #[inline]
+    fn hint(&self, from: &[u32]) -> Option<(usize, usize)> {
+        let row = from.len().wrapping_sub(1);
+        if row >= INLINE_SLOTS {
+            return None;
+        }
+        let lane = (from[0].rotate_left(1) ^ from[row]) as usize & 3;
+        Some((row, lane))
+    }
+
+    #[inline]
+    fn get(&mut self, from: &[u32]) -> Option<u32> {
+        let Some((row, lane)) = self.hint(from) else {
+            return self.all.get(from);
+        };
+        let (slots, first) = &mut self.last[row][lane];
+        let prior = &mut slots[..from.len()];
+        if first.is_some() && *prior == *from {
+            return *first;
+        }
+        let found = self.all.get(from)?;
+        prior.copy_from_slice(from);
+        *first = Some(found);
+        Some(found)
+    }
+
+    #[inline]
+    fn insert(&mut self, from: &[u32], first: u32) {
+        if let Some((row, lane)) = self.hint(from) {
+            let (slots, at) = &mut self.last[row][lane];
+            slots[..from.len()].copy_from_slice(from);
+            *at = Some(first);
+        }
+        self.all.insert(from, first);
+    }
+
+    fn clear(&mut self) {
+        self.all.clear();
+        self.last.iter_mut().flatten().for_each(|(_, at)| *at = None);
+    }
+}
+
+type RunMap = Map<(usize, [u64; 4]), (u32, u32)>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LocalRun {
+    table: usize,
+    stamp: u64,
+}
+
+enum RunDestination {
+    Inline { table: usize, entry: usize },
+    Map([u64; 4]),
+}
+
+impl LocalRun {
+    #[inline]
+    fn lookup(self, tables: &mut [Table; 4], runs: &RunMap, id: usize) -> Result<(u32, u32), RunDestination> {
+        let local = &mut tables[self.table].local;
+        if local.stamp != self.stamp {
+            local.stamp = self.stamp;
+            local.len = 0;
+        }
+        for &(run, result) in &local.entries[..local.len] {
+            if run == id {
+                return Ok(result);
+            }
+        }
+        if local.len < local.entries.len() {
+            return Err(RunDestination::Inline { table: self.table, entry: local.len });
+        }
+        let mut stamps = [u64::MAX; 4];
+        stamps[self.table] = self.stamp;
+        runs.get(&(id, stamps)).copied().ok_or(RunDestination::Map(stamps))
+    }
+}
+
+impl RunDestination {
+    #[inline]
+    fn save(self, tables: &mut [Table; 4], runs: &mut RunMap, id: usize, result: (u32, u32)) {
+        match self {
+            Self::Inline { table, entry } => {
+                let local = &mut tables[table].local;
+                debug_assert_eq!(local.len, entry);
+                local.entries[entry] = (id, result);
+                local.len += 1;
+            }
+            Self::Map(stamps) => {
+                runs.insert((id, stamps), result);
+            }
+        }
+    }
+}
+
+/// A rebuilt non-persistent table has a unique stamp for its lifetime on this list.
+/// Unrelated material changes cannot affect a run drawn entirely from that table.
+/// Persistent and mixed sources are never cached here because persistent slots may change mid-list.
+#[inline]
+fn run_stamps(tables: &[Table; 4], single: Option<usize>) -> Option<LocalRun> {
+    if reuses()
+        && let Some(i) = single
+        && tables[i].run == NONE
+        && tables[i].ready == 0
+        && !tables[i].persistent_cells
+        && tables[i].stamp != 0
+    {
+        return Some(LocalRun { table: i, stamp: tables[i].stamp });
+    }
+    None
 }
 
 #[inline]

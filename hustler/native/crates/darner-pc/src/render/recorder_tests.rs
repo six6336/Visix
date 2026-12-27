@@ -1922,6 +1922,162 @@ fn uploads_hold_two_collisions_and_never_reuse_an_old_frame() {
     check::<WIDE_TABLE>(WIDE_BUCKETS);
 }
 
+#[test]
+fn copy_runs_with_the_same_hint_are_told_apart() {
+    let mut runs = CopyRuns::default();
+    let a = [17, NULL, 21];
+    let b = [17, 7, 21];
+    let c = [17, NULL, 22];
+    assert_eq!(runs.hint(&a), runs.hint(&b));
+    assert_ne!(runs.hint(&a), runs.hint(&c));
+    runs.insert(&a, 100);
+    runs.insert(&c, 200);
+    assert_eq!(runs.get(&b), None);
+    runs.insert(&b, 300);
+    for _ in 0..8 {
+        assert_eq!(runs.get(&a), Some(100));
+        assert_eq!(runs.get(&b), Some(300));
+        assert_eq!(runs.get(&c), Some(200));
+    }
+    runs.insert(&c, 400);
+    assert_eq!(runs.get(&c), Some(400));
+    runs.clear();
+    for key in [a, b, c] {
+        assert_eq!(runs.get(&key), None);
+    }
+    runs.insert(&a, 500);
+    runs.clear();
+    assert_eq!(runs.get(&a), None);
+}
+
+#[test]
+fn copy_runs_match_one_map_for_all_run_lengths() {
+    let mut runs = CopyRuns::default();
+    let mut expected = HashMap::<Vec<u32>, u32>::new();
+    for step in 0..96u32 {
+        if step % 17 == 0 {
+            runs.clear();
+            expected.clear();
+        }
+        for n in (0..=INLINE_SLOTS + 1).chain([63, 64, 65]) {
+            let mut slots = vec![NULL; n];
+            if n > 0 {
+                slots[n / 2] = step % 3;
+            }
+            assert_eq!(runs.get(&slots), expected.get(&slots).copied());
+            runs.insert(&slots, step);
+            expected.insert(slots, step);
+        }
+        for (slots, &first) in &expected {
+            assert_eq!(runs.get(slots), Some(first));
+        }
+    }
+}
+
+#[test]
+fn copy_runs_match_full_keys_across_rebinding_and_invalidation() {
+    let mut runs = CopyRuns::default();
+    let mut reference = HashMap::<Vec<u32>, u32>::new();
+    for frame in 1..=4 {
+        runs.clear();
+        reference.clear();
+        for n in 0..=INLINE_SLOTS + 2 {
+            let mut slots = vec![NULL; n];
+            for i in 0..=n {
+                if i < n {
+                    slots[i] = i as u32;
+                }
+                assert_eq!(runs.get(&slots), reference.get(&slots).copied());
+                let first = frame * 1000 + n as u32 * 10 + i as u32;
+                runs.insert(&slots, first);
+                reference.insert(slots.clone(), first);
+                assert_eq!(runs.get(&slots), Some(first));
+            }
+        }
+        for (slots, &first) in &reference {
+            assert_eq!(runs.get(slots), Some(first));
+            assert_eq!(runs.get(slots), Some(first));
+        }
+        runs.clear();
+        for slots in reference.keys() {
+            assert_eq!(runs.get(slots), None);
+        }
+    }
+}
+
+#[test]
+fn run_keys_ignore_only_unrelated_tables_of_a_local_run() {
+    let mut tables: [Table; 4] = Default::default();
+    let mut roots = Roots { tables: [(1, 4), (2, 7), (0, 0), (0, 0)], ..Default::default() };
+    tables[0] = Table { run: NONE, stamp: 10, ..Default::default() };
+    tables[1] = Table { run: NONE, stamp: 11, ..Default::default() };
+    let local = run_stamps(&tables, roots.table_at(7));
+    assert!(local.is_some());
+    assert!(run_stamps(&tables, None).is_none());
+    tables[0].stamp += 3;
+    assert_eq!(local, run_stamps(&tables, roots.table_at(7)));
+    roots.tables[1].1 = 6;
+    assert_ne!(local, run_stamps(&tables, roots.table_at(7)));
+    roots.tables[1].1 = 7;
+    tables[1].stamp += 4;
+    assert_ne!(local, run_stamps(&tables, roots.table_at(7)));
+    tables[1].persistent_cells = true;
+    assert!(run_stamps(&tables, roots.table_at(7)).is_none());
+    tables[1].persistent_cells = false;
+    tables[1].run = 20;
+    assert!(run_stamps(&tables, roots.table_at(7)).is_none());
+}
+
+#[test]
+fn inline_runs_match_the_original_map_through_rebuilds_and_overflow() {
+    let mut tables: [Table; 4] = Default::default();
+    let roots = Roots { tables: [(1, 4), (2, 7), (0, 0), (0, 0)], ..Default::default() };
+    tables[1].run = NONE;
+    let mut runs = RunMap::default();
+    let mut reference = RunMap::default();
+    for stamp in 1..=64u64 {
+        tables[1].stamp = stamp;
+        for unrelated in [80, 81, 82] {
+            tables[0].stamp = unrelated;
+            for id in (1..=6usize).chain((1..=6).rev()) {
+                let key = run_stamps(&tables, roots.table_at(7)).expect("local run");
+                let old = (id, [u64::MAX, stamp, u64::MAX, u64::MAX]);
+                let expected = reference.get(&old).copied();
+                let actual = key.lookup(&mut tables, &runs, id);
+                assert_eq!(actual.as_ref().ok().copied(), expected);
+                if let Err(destination) = actual {
+                    let result = (reference.len() as u32, 0xff00_0000 | id as u32);
+                    reference.insert(old, result);
+                    destination.save(&mut tables, &mut runs, id, result);
+                }
+            }
+        }
+        // Only fifth and sixth distinct IDs need list-map storage.
+        assert_eq!(runs.len(), 2 * stamp as usize);
+        assert!(run_stamps(&tables, None).is_none());
+        assert!(run_stamps(&tables, roots.table_at(8)).is_none());
+    }
+    tables[1].none();
+    assert!(run_stamps(&tables, roots.table_at(7)).is_none());
+}
+
+#[test]
+fn an_absent_material_table_keeps_storage_but_no_bindings() {
+    let mut table = Table { layout: 1, ready: 2, run: 3, stamp: 4, ..Default::default() };
+    table.cells.push(Cell { record: 5, ..EMPTY });
+    table.words.push((WordsKey { packed: true, plan: 6, stage: 0, slot: 0 }, 7));
+    let storage = (table.cells.capacity(), table.words.capacity());
+    for _ in 0..2 {
+        table.none();
+        assert!(table.dirty && table.cells.is_empty() && table.words.is_empty());
+        assert_eq!((table.layout, table.ready, table.run, table.stamp), (0, 0, NONE, 0));
+        assert_eq!((table.cells.capacity(), table.words.capacity()), storage);
+    }
+    let mut fresh = Table::default();
+    fresh.none();
+    assert_eq!(fresh.run, NONE);
+}
+
 #[path = "device_tests.rs"]
 mod device;
 
