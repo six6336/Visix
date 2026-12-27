@@ -12,7 +12,7 @@
 #   -Out         another folder than dist
 #   -PipelineList <file>   a list of the engine's pipelines for Visix Hustler to carry (`darner pipeline-list --carry`):
 #                its first preparation is then more complete. Without one it works too.
-param([string]$Out, [string]$Version = '1.0.1', [switch]$Zip, [switch]$VisixOnly, [string]$PipelineList)
+param([string]$Out, [string]$Version = '1.0.2', [switch]$Zip, [switch]$VisixOnly, [string]$PipelineList)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
