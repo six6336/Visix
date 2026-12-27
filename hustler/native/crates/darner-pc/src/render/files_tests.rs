@@ -46,7 +46,7 @@ impl Shows for Slots {
     }
     fn arrived(&self, slot: u32, turn: u32, now: &dyn Fn() -> Seen) {
         let (what, coming) = match now() {
-            Seen::Here { what, coming } => (what, coming),
+            Seen::Here { what, coming, .. } => (what, coming),
             Seen::Coming => (None, true),
             Seen::Nothing => (None, false),
         };
@@ -182,7 +182,7 @@ fn a_texture_is_shown_when_its_last_byte_is_there() {
     // (The texture's first level is the file's third.)
     assert_eq!(b.said(), [(40, 3, Some((0, u32::MAX)), false), (41, 1, Some((0, u32::MAX)), false)]);
     b.holds(handle, &file, 2);
-    let Seen::Here { what: Some(now), coming: false } = f.view(handle, 42, 1, Some(&[0, 4, 0x1688, 0, 3, 2, 0, 0, 0, 0])) else { panic!("it is there") };
+    let Seen::Here { what: Some(now), coming: false, .. } = f.view(handle, 42, 1, Some(&[0, 4, 0x1688, 0, 3, 2, 0, 0, 0, 0])) else { panic!("it is there") };
     assert_eq!([0, 4, 5].map(|n| now.words[n]), [98, 1, 2]);
     println!("{}", f.line());
     b.quiet();
@@ -200,7 +200,7 @@ fn a_texture_gets_finer_and_coarser_in_its_place() {
     f.settle();
     b.holds(handle, &file, 4);
     // A view that asks for the finest has the finest there is.
-    assert!(matches!(f.view(handle, 9, 1, Some(&view_from(1))), Seen::Here { what: Some(_), coming: false }));
+    assert!(matches!(f.view(handle, 9, 1, Some(&view_from(1))), Seen::Here { what: Some(_), coming: false, .. }));
 
     let (from, to) = file.levels(1, 4, 0);
     p.set_levels(handle, 1);
@@ -208,7 +208,7 @@ fn a_texture_gets_finer_and_coarser_in_its_place() {
     b.read(handle, from, &file.tiled[from as usize..to as usize], true);
     b.holds(handle, &file, 4);
     p.issued(handle);
-    assert!(matches!(f.view(handle, 9, 1, Some(&view_from(1))), Seen::Here { what: Some(_), coming: true }));
+    assert!(matches!(f.view(handle, 9, 1, Some(&view_from(1))), Seen::Here { what: Some(_), coming: true, .. }));
     f.settle();
     b.holds(handle, &file, 1);
     let fine = b.texture(handle).expect("a texture");
@@ -522,7 +522,7 @@ impl Shows for Last {
         self.held_up();
         let its = &mut lock(&self.0)[slot as usize];
         match now() {
-            Seen::Here { what, coming } => *its = (what.map(|t| t.resource().clone()), coming),
+            Seen::Here { what, coming, .. } => *its = (what.map(|t| t.resource().clone()), coming),
             Seen::Coming => its.1 = true,
             Seen::Nothing => *its = (None, false),
         }
@@ -745,4 +745,86 @@ fn a_large_card_keeps_more_of_itself_free() {
     }
     assert_eq!(reserve(22_300 * MIB) / MIB, 3337);
     assert_eq!(reserve(30_700 * MIB) / MIB, 6137);
+}
+
+/// Work that reads a texture the title writes goes on as soon as it shows what was written before the work came: not with what was read earlier, and
+/// not only with the next one but one.
+#[test]
+fn whoever_needs_what_the_title_wrote_waits_for_that_write() {
+    let Some(b) = Bench::new() else { return };
+    let f = &b.port;
+    let files: Vec<File> = (0..3).map(|n| File::new(described(3, 128, 72, 1, 7, 41), 70 + n)).collect();
+    let mut memory = files[0].tiled.clone();
+    let at = memory.as_ptr() as u64;
+    let handle = f.plain(at, &files[0].key).expect("a handle");
+    f.settle();
+    let goes_on = AtomicBool::new(false);
+    let waits = || {
+        goes_on.store(false, Relaxed);
+        let shown = f.now(handle, None, Duration::from_secs(5)).is_some();
+        goes_on.store(true, Relaxed);
+        shown
+    };
+    let read = || {
+        let next = lock(&f.loads.0).pop_front().expect("its memory is to be read");
+        f.lay(&next);
+    };
+    // Written twice before anybody has read it: one trip has both, and there is no second one.
+    memory.copy_from_slice(&files[1].tiled);
+    f.memory_written(at);
+    f.memory_written(at);
+    read();
+    f.carry();
+    assert!(lock(&f.loads.0).is_empty() && waits());
+    b.holds(handle, &files[1], 0);
+    // Written once more after it was read: the one on its way is too old for who comes now.
+    f.memory_written(at);
+    memory.copy_from_slice(&files[2].tiled);
+    f.memory_written(at);
+    read();
+    memory.copy_from_slice(&files[0].tiled);
+    f.memory_written(at);
+    std::thread::scope(|s| {
+        let who = s.spawn(waits);
+        std::thread::sleep(Duration::from_millis(20));
+        f.carry();
+        std::thread::sleep(Duration::from_millis(20));
+        b.holds(handle, &files[2], 0);
+        assert!(!goes_on.load(Relaxed), "that is what was there before he came");
+        read();
+        // (Nobody waits for what is written after he came.)
+        f.memory_written(at);
+        f.carry();
+        assert!(who.join().expect("he goes on"));
+    });
+    b.holds(handle, &files[0], 0);
+    assert_eq!(f.books().get(handle).expect("it").flying, 1);
+    f.settle();
+    b.quiet();
+}
+
+/// However much the game loads: what it writes itself, work may be waiting for.
+#[test]
+fn what_the_title_writes_goes_before_what_it_loads() {
+    let Some(b) = Bench::new() else { return };
+    let f = &b.port;
+    let (large, small) = (File::new(described(3, 256, 256, 1, 9, 98), 1), File::new(described(3, 128, 72, 1, 7, 41), 2));
+    let load = || f.hand_out_loaded(&Loaded { desc: large.key, memory: large.tiled.as_ptr() as usize, size: large.tiled.len() as u64, row_prefix_len: 64 });
+    let loaded: Vec<u64> = (0..4).map(|_| load()).collect();
+    let memory = [small.tiled.clone(), small.tiled.clone()];
+    let its: Vec<u64> = memory.iter().map(|m| f.plain(m.as_ptr() as u64, &small.key).expect("a handle")).collect();
+    let all: Vec<u64> = lock(&f.loads.0).iter().map(|l| l.handle).collect();
+    assert_eq!(all, [&its[..], &loaded[..]].concat());
+    for (slot, &handle) in (0..).zip(loaded.iter().chain(&its)) {
+        assert!(matches!(f.view(handle, slot, 1, None), Seen::Coming));
+    }
+    // The same on the way to the card, though the others are laid out already.
+    lock(&f.loads.0).rotate_left(2);
+    while let Some(l) = { lock(&f.loads.0).pop_front() } {
+        f.lay(&l);
+    }
+    f.carry();
+    let order: Vec<u32> = lock(&b.slots.said).iter().map(|s| s.0).collect();
+    assert_eq!(order, [4, 5, 0, 1, 2, 3]);
+    b.quiet();
 }
