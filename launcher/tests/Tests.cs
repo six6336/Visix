@@ -505,7 +505,8 @@ namespace Visix
             Is(Machine.Series("NVIDIA GeForce RTX 3060"), 30, "series 30");
             Is(Machine.Series("NVIDIA GeForce GTX 1660"), 0, "gtx is none");
             Is(Machine.Series("AMD Radeon RX 7800 XT"), 0, "amd is none");
-            Is(Machine.StreamBudget(6144), 3000, "6 GB");
+            Is(Machine.StreamBudget(4096), 3000, "4 GB");
+            Is(Machine.StreamBudget(6144), 4000, "6 GB");
             Is(Machine.StreamBudget(8188), 4500, "8 GB");
             Is(Machine.StreamBudget(12288), 7000, "12 GB");
             Machine m = Machine.Read();

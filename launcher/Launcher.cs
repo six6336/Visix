@@ -119,7 +119,8 @@ namespace Visix
         public static int StreamBudget(long vramMb)
         {
             if (vramMb <= 0) return 4500;
-            if (vramMb < 7000) return 3000;
+            if (vramMb < 5000) return 3000;
+            if (vramMb < 7000) return 4000;
             if (vramMb < 11000) return 4500;
             return 7000;
         }
