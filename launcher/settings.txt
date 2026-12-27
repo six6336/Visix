@@ -16,7 +16,7 @@ picture	heat_haze	setting.heat_haze.label	setting.heat_haze.about	*off	start	LAR
 picture	screen_edges	setting.screen_edges.label	setting.screen_edges.about	*on	now	LARP_SCREEN_EDGES	off=menu.choice.off|still=menu.choice.still|on=menu.choice.on
 picture	texture_filtering	setting.texture_filtering.label	setting.texture_filtering.about	*off	start	LARP_TEXTURE_FILTERING	off=menu.choice.off|2x=2x|4x=4x|8x=8x|16x=16x
 picture	hair_tile_shadows	setting.hair_tile_shadows.label	setting.hair_tile_shadows.about	*off	start	LARP_HAIR_TILE_SHADOWS	off=menu.choice.off|on=menu.choice.on
-picture	present_queue	setting.present_queue.label	setting.present_queue.about	*on	start	LARP_PRESENT_QUEUE	off=menu.choice.off|on=menu.choice.on
+picture	present_queue	setting.present_queue.label	setting.present_queue.about	*auto	start	LARP_PRESENT_QUEUE	off=menu.choice.off|on=menu.choice.on|auto=menu.choice.auto
 section	look.section.weather
 picture	rain_fix	setting.rain_fix.label	setting.rain_fix.about	*on	now	LARP_RAIN_FIX	off=menu.choice.off|on=menu.choice.on
 picture	weather_fix	setting.weather_fix.label	setting.weather_fix.about	*on	start	LARP_WEATHER_FIX	off=menu.choice.off|on=menu.choice.on

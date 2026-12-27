@@ -14871,10 +14871,10 @@ pub(crate) fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
     })
 }
 
-/// The `present_queue` option (`LARP_PRESENT_QUEUE`): 0 not given (on), 1 off, 2 on.
+/// The `present_queue` option (`LARP_PRESENT_QUEUE`): 0 automatic, 1 off, 2 on.
 static PRESENT_QUEUE_ASKED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// The `present_queue` option's value, read when the swap chain is made (`None`: on).
+/// The `present_queue` option's value, read when the swap chain is made (`None`: automatic).
 pub fn ask_present_queue(on: Option<bool>) {
     PRESENT_QUEUE_ASKED.store(on.map_or(0, |on| if on { 2 } else { 1 }), Ordering::Relaxed);
 }
@@ -14900,15 +14900,38 @@ pub fn present_queue_status() -> String {
 /// generation. The present queue waits for the graphics queue's work so far
 /// ([`present_handoff`]); the next frame's writes of what frame generation
 /// reads wait until it has read them (`crate::skodar::wait_inputs_read`).
-/// On unless the option is off. Not with Intel's swap chain (`crate::xefg`)
-/// nor this tree's own Streamline backend (`crate::slfg`).
-pub(crate) fn present_queue_wanted() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| {
-        let on = PRESENT_QUEUE_ASKED.load(Ordering::Relaxed) != 1;
-        tracing::info!(on, "swap chain: presents from a queue of its own (LARP_PRESENT_QUEUE)");
-        on
-    })
+/// Not with Intel's swap chain (`crate::xefg`) nor this tree's own Streamline
+/// backend (`crate::slfg`).
+///
+/// Unless the option says on or off, only where it is of use: the swap chain
+/// is Skodar's (`by_skodar`) and frames are asked for as it is made. The
+/// buffers are then written on another queue than the chain's own, which some
+/// drivers answer at the first present by removing the device (0x887A002B,
+/// access denied): seen by Darner on an RTX 4070 Laptop and a GTX 1660 Ti, and
+/// told of Visix 1.0.0 on an RTX 3070, where this was on for every card.
+pub(crate) fn present_queue_wanted(by_skodar: bool) -> bool {
+    let asked = PRESENT_QUEUE_ASKED.load(Ordering::Relaxed);
+    let frames = crate::dlssfg::asked_count();
+    let on = present_queue_of_use(asked, by_skodar, frames);
+    tracing::info!(on, asked, by_skodar, frames, "swap chain: presents from a queue of its own (LARP_PRESENT_QUEUE)");
+    on
+}
+
+fn present_queue_of_use(asked: u8, by_skodar: bool, frames: u32) -> bool {
+    match asked {
+        1 => false,
+        2 => true,
+        _ => by_skodar && frames > 0,
+    }
+}
+
+#[test]
+fn a_present_queue_only_where_it_is_of_use() {
+    assert!(present_queue_of_use(0, true, 1));
+    // Skodar's swap chain without frames, and FSR, MVFG or no generator.
+    assert!(!present_queue_of_use(0, true, 0) && !present_queue_of_use(0, false, 1) && !present_queue_of_use(0, false, 0));
+    // The option goes first.
+    assert!(!present_queue_of_use(1, true, 3) && present_queue_of_use(2, false, 0));
 }
 
 /// The queue the swap chain presents from where it is not the graphics
@@ -16386,7 +16409,7 @@ impl Host {
                 // its graphics queue was, else on the device; not with the
                 // Streamline backend. Its native queue and fence, kept below.
                 *PRESENT_QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                let wanted = present_queue_wanted() && !crate::xefg::on();
+                let wanted = !crate::xefg::on() && present_queue_wanted(by_skodar);
                 let mut own: Option<(ID3D12CommandQueue, ID3D12Fence)> = None;
                 let proxied = if by_skodar {
                     skodar.map(|(proxy, queue)| {

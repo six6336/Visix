@@ -375,7 +375,7 @@
         "setting.ped_prop_max_texture_quality.label": "Aksesuar doku sınırı",
         "setting.pom_quality.about": "Paralaks oklüzyon haritalama (POM) kalitesi.",
         "setting.pom_quality.label": "POM kalitesi",
-        "setting.present_queue.about": "Görüntü kendi kuyruğundan gösterilir; kare üretimi her sunumda kartın ana kuyruğunu bekletmez, sonraki kare daha erken başlar. Kapalı, eskisi gibi ana kuyruktan gösterir. Sonraki açılışta geçerli olur.",
+        "setting.present_queue.about": "Görüntüyü kendi kuyruğundan gösterir; kare üretimi her sunumda kartın ana kuyruğunu bekletmez, sonraki kare daha erken başlar. oto: yalnız açılışta DLSS kare üretimi (Skodar) açıksa; başka durumda faydası yoktur ve bazı kartlarda oyunu 0x887A002B hatasıyla kapatır. Sonraki açılışta geçerli olur.",
         "setting.present_queue.label": "Ayrı sunum kuyruğu",
         "setting.rain_fix.about": "Yağmur gerçekten yağar: oyunun yağmurlu havalarının çoğu bulut getirir ama damla düşmez; bu ayar onlara oyunun kendi yağmurunu verir. Hikâye görevleri oyunun havasını korur. Yağmur yağarken ekran kartına biraz yük biner. Yalnızca oyun sürümü 1.0.2.1.",
         "setting.rain_fix.label": "Yağmur düzeltmesi",

@@ -378,7 +378,7 @@
         "setting.ped_prop_max_texture_quality.label": "Textures accessoires",
         "setting.pom_quality.about": "Qualité du Parallax Occlusion Mapping.",
         "setting.pom_quality.label": "Qualité POM",
-        "setting.present_queue.about": "L'image est affichée depuis une file à elle, la génération d'images ne bloque donc pas la file principale à chaque présentation : l'image suivante commence plus tôt. Désactivé l'affiche depuis la file principale, comme avant. Prend effet au prochain démarrage.",
+        "setting.present_queue.about": "Affiche l'image depuis une file à elle, la génération d'images ne bloque donc pas la file principale à chaque présentation : l'image suivante commence plus tôt. auto : seulement si la génération d'images DLSS (Skodar) est activée au démarrage ; sinon elle n'apporte rien, et sur certaines cartes elle ferme le jeu avec 0x887A002B. Prend effet au prochain démarrage.",
         "setting.present_queue.label": "File de présentation dédiée",
         "setting.rain_fix.about": "Une pluie qui tombe : la plupart des temps pluvieux du jeu amènent des nuages sans gouttes ; ceci leur donne la pluie du jeu correspondante. Les missions gardent la météo du jeu. La pluie sollicite un peu la carte graphique. Version du jeu 1.0.2.1 uniquement.",
         "setting.rain_fix.label": "Correction de la pluie",

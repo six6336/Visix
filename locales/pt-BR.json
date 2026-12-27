@@ -374,7 +374,7 @@
         "setting.ped_prop_max_texture_quality.label": "Limite textura props pedestres",
         "setting.pom_quality.about": "Qualidade do mapeamento de oclusão por paralaxe.",
         "setting.pom_quality.label": "Qualidade oclusão paralaxe",
-        "setting.present_queue.about": "A imagem é mostrada de uma fila própria, então a geração de quadros não segura a fila principal a cada apresentação: o próximo quadro começa antes. Desligado mostra pela fila principal, como antes. Vale no próximo início.",
+        "setting.present_queue.about": "Mostra a imagem de uma fila própria, então a geração de quadros não segura a fila principal a cada apresentação: o próximo quadro começa antes. automático: só se a geração de quadros DLSS (Skodar) estiver ligada ao iniciar; fora disso não ajuda e, em algumas placas, fecha o jogo com 0x887A002B. Vale no próximo início.",
         "setting.present_queue.label": "Fila de apresentação própria",
         "setting.rain_fix.about": "Chuva que cai: a maioria dos climas chuvosos do jogo traz nuvens sem gotas; isto dá a eles a chuva do próprio jogo. As missões mantêm o clima do jogo. A chuva ocupa um pouco da placa de vídeo enquanto cai. Somente na versão 1.0.2.1 do jogo.",
         "setting.rain_fix.label": "Correção da chuva",

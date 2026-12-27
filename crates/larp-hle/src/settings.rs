@@ -365,7 +365,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         Target::TextureDetail | Target::FirstPerson | Target::RainFix | Target::WeatherFix | Target::FullReflections | Target::HairTileShadows | Target::ScreenEffect(_) | Target::PresentQueue => match text.trim() {
             "0" => Some(0.0),
             "1" => Some(1.0),
-            "2" if s.target == Target::TextureDetail => Some(2.0),
+            "2" if matches!(s.target, Target::TextureDetail | Target::PresentQueue) => Some(2.0),
             t => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(t)).map(|c| c.value),
         },
         Target::NvapiCvv => match text.trim().to_ascii_lowercase().as_str() {
@@ -427,7 +427,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::FullReflections => FULL_REFLECTIONS.store(value == Some(1.0), Ordering::Relaxed),
         Target::HairTileShadows => HAIR_TILE_SHADOWS.store(value == Some(1.0), Ordering::Relaxed),
         Target::TextureFiltering => larp_gpu::aniso::ask(value.map(|v| v as u32)),
-        Target::PresentQueue => larp_gpu::ask_present_queue(value.map(|v| v != 0.0)),
+        Target::PresentQueue => larp_gpu::ask_present_queue(value.filter(|&v| v != 2.0).map(|v| v != 0.0)),
         Target::ScreenEffect(larp_game::settings::ScreenEffect::Edges) => {
             crate::screenfx::set(crate::screenfx::Effect::Vignette, value == Some(0.0));
             crate::screenfx::set_still(value == Some(2.0));

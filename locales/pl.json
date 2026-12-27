@@ -374,7 +374,7 @@
         "setting.ped_prop_max_texture_quality.label": "Limit tekstur akcesoriów",
         "setting.pom_quality.about": "Jakość mapowania paralaksy z okluzją (POM).",
         "setting.pom_quality.label": "Jakość POM",
-        "setting.present_queue.about": "Obraz jest wyświetlany z własnej kolejki, więc generowanie klatek nie wstrzymuje głównej kolejki przy każdej prezentacji: następna klatka zaczyna się wcześniej. Wył. wyświetla z głównej kolejki, jak dotąd. Działa od następnego uruchomienia.",
+        "setting.present_queue.about": "Wyświetla obraz z własnej kolejki, więc generowanie klatek nie wstrzymuje głównej kolejki przy każdej prezentacji: następna klatka zaczyna się wcześniej. auto: tylko gdy przy starcie włączone jest generowanie klatek DLSS (Skodar); poza tym nic nie daje, a na niektórych kartach zamyka grę z błędem 0x887A002B. Działa od następnego uruchomienia.",
         "setting.present_queue.label": "Osobna kolejka prezentacji",
         "setting.rain_fix.about": "Deszcz, który pada: większość deszczowych pogód w grze przynosi chmury bez kropel; ta opcja daje im odpowiedni deszcz z gry. Misje fabularne zachowują pogodę gry. Padający deszcz nieco obciąża kartę. Tylko wersja gry 1.0.2.1.",
         "setting.rain_fix.label": "Poprawka deszczu",

@@ -448,7 +448,7 @@ mod tests {
         assert_eq!(of(&s, "directional_shadow_quality", high), format!("{high} ({xd}, PS5 Pro)"));
         assert_eq!(of(&s, "frame_rate", "30"), format!("30 ({both})"));
         assert_eq!(of(&s, "frame_rate", "60"), "60 (PS5 Pro)");
-        assert_eq!(of(&s, "present_queue", t("menu.choice.on")), format!("{} ({ours})", t("menu.choice.on")));
+        assert_eq!(of(&s, "present_queue", t("menu.choice.auto")), format!("{} ({ours})", t("menu.choice.auto")));
         assert_eq!(of(&s, "resolution", "3840x2160"), format!("3840x2160 ({xd}, PS5 Pro)"));
         // What a start in that mode read goes first.
         s.seen[S].insert("directional_shadow_quality".into(), "low".into());
