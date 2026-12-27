@@ -625,7 +625,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "lamp_shadows",
         page: Page::Picture,
         label: "Finer lamp shadows",
-        about: "Lamps and headlights get larger shadow maps, so the edges of their shadows show fewer blocks. Costs a little of the card's time and memory. Off: the game's own. Takes effect at the next start.",
+        about: "Lamps and headlights get larger shadow maps, so the edges of their shadows show fewer blocks. Uses a lot of card memory. Off: the game's own. Takes effect at the next start.",
         target: Target::LampShadows,
         choices: SWITCH,
         when: When::Start("a few places of the title's code are changed before it starts"),

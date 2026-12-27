@@ -344,7 +344,7 @@
         "setting.hud_scale.label": "HUD scale",
         "setting.imposter_quality.about": "Quality of imposters (flat stand-ins for distant objects).",
         "setting.imposter_quality.label": "Imposter quality",
-        "setting.lamp_shadows.about": "Lamps and headlights get larger shadow maps, so the edges of their shadows show fewer blocks. Costs a little of the card's time and memory. Off: the game's own. Takes effect at the next start.",
+        "setting.lamp_shadows.about": "Lamps and headlights get larger shadow maps, so the edges of their shadows show fewer blocks. Uses a lot of card memory. Off: the game's own. Takes effect at the next start.",
         "setting.lamp_shadows.label": "Finer lamp shadows",
         "setting.language.about": "Display language for the menu, performance overlay and advisor. Takes effect immediately.",
         "setting.language.label": "Language",

@@ -347,7 +347,7 @@
         "setting.hud_scale.label": "HUD 缩放",
         "setting.imposter_quality.about": "远景平面替代体（Imposter）的品质。",
         "setting.imposter_quality.label": "远景替代体品质",
-        "setting.lamp_shadows.about": "路灯和车灯使用更大的阴影贴图，阴影边缘的方块更少。会占用少量显卡时间和显存。关闭：游戏原样。下次启动生效。",
+        "setting.lamp_shadows.about": "路灯和车灯使用更大的阴影贴图，阴影边缘的方块更少。会占用大量显存。关闭：游戏原样。下次启动生效。",
         "setting.lamp_shadows.label": "更精细的灯光阴影",
         "setting.language.about": "菜单、性能面板与诊断提示的显示语言。修改后立即生效。",
         "setting.language.label": "语言",

@@ -343,7 +343,7 @@
         "setting.hud_scale.label": "Escala do HUD",
         "setting.imposter_quality.about": "Qualidade dos impostores (substitutos planos para objetos distantes).",
         "setting.imposter_quality.label": "Qualidade de impostores",
-        "setting.lamp_shadows.about": "Lâmpadas e faróis recebem mapas de sombra maiores: as bordas mostram menos blocos. Custa um pouco de tempo e memória da placa. Desligado: como no jogo. Vale no próximo início.",
+        "setting.lamp_shadows.about": "Lâmpadas e faróis recebem mapas de sombra maiores: as bordas mostram menos blocos. Usa muita memória da placa. Desligado: como no jogo. Vale no próximo início.",
         "setting.lamp_shadows.label": "Sombras de lâmpadas mais finas",
         "setting.language.about": "Idioma de exibição do menu, da sobreposição de desempenho e do advisor. Entra em vigor imediatamente.",
         "setting.language.label": "Idioma",

@@ -346,7 +346,7 @@
         "setting.hud_scale.label": "HUD 縮放",
         "setting.imposter_quality.about": "遠景平面替代體（Imposter）的品質。",
         "setting.imposter_quality.label": "遠景替代體品質",
-        "setting.lamp_shadows.about": "路燈和車燈使用更大的陰影貼圖，陰影邊緣的方塊更少。會佔用少量顯示卡時間和顯示記憶體。關閉：遊戲原樣。下次啟動生效。",
+        "setting.lamp_shadows.about": "路燈和車燈使用更大的陰影貼圖，陰影邊緣的方塊更少。會佔用大量顯示記憶體。關閉：遊戲原樣。下次啟動生效。",
         "setting.lamp_shadows.label": "更精細的燈光陰影",
         "setting.language.about": "選單、效能面板與診斷提示的顯示語言。修改後立即生效。",
         "setting.language.label": "語言",

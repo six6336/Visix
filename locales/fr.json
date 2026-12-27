@@ -347,7 +347,7 @@
         "setting.hud_scale.label": "Échelle du HUD",
         "setting.imposter_quality.about": "Qualité des imposteurs (substituts plats pour objets lointains).",
         "setting.imposter_quality.label": "Qualité imposteurs",
-        "setting.lamp_shadows.about": "Les lampes et les phares reçoivent des cartes d'ombre plus grandes : les bords montrent moins de blocs. Coûte un peu de temps et de mémoire à la carte. Désactivé : comme dans le jeu. Prend effet au prochain démarrage.",
+        "setting.lamp_shadows.about": "Les lampes et les phares reçoivent des cartes d'ombre plus grandes : les bords montrent moins de blocs. Utilise beaucoup de mémoire de la carte. Désactivé : comme dans le jeu. Prend effet au prochain démarrage.",
         "setting.lamp_shadows.label": "Ombres de lampes plus fines",
         "setting.language.about": "Langue d'affichage du menu, de l'overlay de performance et du conseiller. Effet immédiat.",
         "setting.language.label": "Langue",

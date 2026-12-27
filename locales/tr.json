@@ -344,7 +344,7 @@
         "setting.hud_scale.label": "HUD ölçeği",
         "setting.imposter_quality.about": "Uzak nesneler için düz yedek modellerin (imposter) kalitesi.",
         "setting.imposter_quality.label": "Imposter kalitesi",
-        "setting.lamp_shadows.about": "Lambalar ve farlar daha büyük gölge haritası alır; gölge kenarları daha az kareli görünür. Kartın süresinden ve belleğinden biraz harcar. Kapalı: oyunun kendi hâli. Sonraki açılışta geçerli olur.",
+        "setting.lamp_shadows.about": "Lambalar ve farlar daha büyük gölge haritası alır; gölge kenarları daha az kareli görünür. Kart belleğini çok kullanır. Kapalı: oyunun kendi hâli. Sonraki açılışta geçerli olur.",
         "setting.lamp_shadows.label": "Daha ince lamba gölgeleri",
         "setting.language.about": "Menü, performans paneli ve danışman dili. Hemen etkili olur.",
         "setting.language.label": "Dil",

@@ -33,7 +33,7 @@ full_reflections	own	off	off	off
 ray_reconstruction	own	off	off	on
 reflection_clarity	own	off	off	raw
 hair_tile_shadows	own	off	off	on
-lamp_shadows	own	on	on	on
+lamp_shadows	own	off	off	off
 steady_light	own	on	on	on
 rain_fix	own	on	on	on
 weather_fix	own	on	on	on

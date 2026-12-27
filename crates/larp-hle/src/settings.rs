@@ -213,7 +213,7 @@ pub fn hair_tile_shadows() -> bool {
 }
 
 /// The `lamp_shadows` option, read once before the title runs.
-static LAMP_SHADOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static LAMP_SHADOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether lamps are to have larger shadow maps (`apps/larp` `lamp_shadows`).
 pub fn lamp_shadows() -> bool {
@@ -450,7 +450,7 @@ fn ours(target: Target, value: Option<f64>) {
         Target::WeatherFix => WEATHER_FIX.store(value != Some(0.0), Ordering::Relaxed),
         Target::FullReflections => FULL_REFLECTIONS.store(value == Some(1.0), Ordering::Relaxed),
         Target::HairTileShadows => HAIR_TILE_SHADOWS.store(value == Some(1.0), Ordering::Relaxed),
-        Target::LampShadows => LAMP_SHADOWS.store(value != Some(0.0), Ordering::Relaxed),
+        Target::LampShadows => LAMP_SHADOWS.store(value == Some(1.0), Ordering::Relaxed),
         // Read from the file before the settings are loaded (`steady_light`).
         Target::SteadyLight => {}
         Target::TextureFiltering => larp_gpu::aniso::ask(value.map(|v| v as u32)),

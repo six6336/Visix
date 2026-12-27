@@ -347,7 +347,7 @@
         "setting.hud_scale.label": "HUD-Skalierung",
         "setting.imposter_quality.about": "Qualität von Impostern (flache Platzhalter für ferne Objekte).",
         "setting.imposter_quality.label": "Imposter-Qualität",
-        "setting.lamp_shadows.about": "Lampen und Scheinwerfer bekommen größere Schattenkarten, die Schattenränder zeigen weniger Blöcke. Kostet etwas Zeit und Speicher der Karte. Aus: wie im Spiel. Wirkt beim nächsten Start.",
+        "setting.lamp_shadows.about": "Lampen und Scheinwerfer bekommen größere Schattenkarten, die Schattenränder zeigen weniger Blöcke. Verbraucht viel Speicher der Karte. Aus: wie im Spiel. Wirkt beim nächsten Start.",
         "setting.lamp_shadows.label": "Feinere Lampenschatten",
         "setting.language.about": "Anzeigesprache für Menü, Leistungs-Overlay und Berater. Wirkt sofort.",
         "setting.language.label": "Sprache",

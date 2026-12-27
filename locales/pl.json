@@ -343,7 +343,7 @@
         "setting.hud_scale.label": "Skala HUD",
         "setting.imposter_quality.about": "Jakość imposterów (płaskich zastępników dalekich obiektów).",
         "setting.imposter_quality.label": "Jakość imposterów",
-        "setting.lamp_shadows.about": "Lampy i reflektory dostają większe mapy cieni, więc krawędzie cieni mają mniej bloków. Kosztuje trochę czasu i pamięci karty. Wyłączone: jak w grze. Działa od następnego uruchomienia.",
+        "setting.lamp_shadows.about": "Lampy i reflektory dostają większe mapy cieni, więc krawędzie cieni mają mniej bloków. Zużywa dużo pamięci karty. Wyłączone: jak w grze. Działa od następnego uruchomienia.",
         "setting.lamp_shadows.label": "Dokładniejsze cienie lamp",
         "setting.language.about": "Język menu, panelu wydajności i doradcy. Działa natychmiast.",
         "setting.language.label": "Język",
