@@ -75,6 +75,7 @@ update = Yeni sürüm: {0}
 update.ask = Visix {0} çıktı.\n\nİndirme sayfası açılsın mı? Kendiliğinden hiçbir şey indirilmez ya da değişmez; nasıl güncelleneceği OKU-BENI.txt dosyasında.
 start.failed = Oyun başlatılamadı.
 starting = Oyun açılıyor. İlk açılış uzun sürer: gölgelendiriciler hazırlanır, bilgisayar donmuş gibi görünebilir. Kapatmayın, bekleyin.
+ram.low = Yalnız {0} GB boş bellek (RAM) var.\n\nOyun daha menüsünde yaklaşık 6 GB kullanır. Bu kadar az boş yerle ilk hazırlık dakikalar yerine bir saati bulabilir ve oyun takılabilir. Önce tarayıcıyı ve diğer programları kapatın.\n\nYine de başlatılsın mı?
 crashed = Oyun beklenmedik şekilde kapandı (kod {0}).
 crashed.ask = Paketi aldığınız kişiye göndermek için sorun dosyası hazırlansın mı?
 logs.failed = Sorun dosyası hazırlanamadı (kod {0}).

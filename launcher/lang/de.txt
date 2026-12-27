@@ -75,6 +75,7 @@ update = Neue Version: {0}
 update.ask = Visix {0} ist erschienen.\n\nDownload-Seite öffnen? Von selbst wird nichts heruntergeladen oder geändert; wie man aktualisiert, steht in README.txt.
 start.failed = Das Spiel konnte nicht gestartet werden.
 starting = Das Spiel startet. Der erste Start dauert lange: Shader werden vorbereitet, der Computer kann wie eingefroren wirken. Nicht schließen, bitte warten.
+ram.low = Es sind nur {0} GB Arbeitsspeicher frei.\n\nDas Spiel braucht schon im Menü etwa 6 GB. Mit so wenig kann die erste Vorbereitung statt Minuten rund eine Stunde dauern, und das Spiel kann ruckeln. Schließe zuerst den Browser und andere Programme.\n\nTrotzdem starten?
 crashed = Das Spiel wurde unerwartet beendet (Code {0}).
 crashed.ask = Einen Problembericht für die Person erstellen, von der du Visix hast?
 logs.failed = Der Problembericht konnte nicht erstellt werden (Code {0}).

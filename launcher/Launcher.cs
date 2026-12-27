@@ -98,6 +98,18 @@ namespace Visix
         [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx([In, Out] MemoryStatus m);
         [DllImport("kernel32.dll")] static extern bool IsProcessorFeaturePresent(uint feature);
 
+        /// Memory free now, in MB; -1 if not known.
+        public static long FreeRamMb()
+        {
+            try { var m = new MemoryStatus(); if (GlobalMemoryStatusEx(m)) return (long)(m.Avail >> 20); }
+            catch (Exception) { }
+            return -1;
+        }
+
+        /// The game holds some 5.6 GB at its menu, and its preparation goes down to two workers with less
+        /// than 2 GB left (larp-gpu, pipeline/make.rs): below both together it takes very long.
+        public static bool LowRam(long freeMb) { return freeMb >= 0 && freeMb < 7700; }
+
         public bool Nvidia { get { return Gpu.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0; } }
         /// 20, 30, 40, 50 for a GeForce RTX card, else 0.
         public int RtxSeries { get { return Series(Gpu); } }
@@ -3021,6 +3033,18 @@ namespace Visix
             });
         }
 
+        /// Said once while this window is open; the player may start all the same.
+        bool ramSaid;
+
+        bool RamGoesOn()
+        {
+            long free = Machine.FreeRamMb();
+            if (ramSaid || !Machine.LowRam(free)) return true;
+            bool on = MessageBox.Show(this, Say.S("ram.low", (free / 1024.0).ToString("0.0")), "Visix", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes;
+            ramSaid = on;
+            return on;
+        }
+
         void Play()
         {
             if (GameOpen()) { SetPlay(); return; }
@@ -3030,6 +3054,7 @@ namespace Visix
                 return;
             }
             if (!Machine.VcRuntime()) { AskRuntime(); return; }
+            if (!RamGoesOn()) return;
             try
             {
                 foreach (string d in new[] { Paths.Cache, Paths.Data, Paths.Logs }) Directory.CreateDirectory(d);

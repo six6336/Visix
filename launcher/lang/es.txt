@@ -75,6 +75,7 @@ update = Nueva versión: {0}
 update.ask = Ya está disponible Visix {0}.\n\n¿Abrir su página de descarga? No se descarga ni se cambia nada por sí solo; README.txt explica cómo actualizar.
 start.failed = No se pudo iniciar el juego.
 starting = El juego se está abriendo. La primera vez tarda mucho: se preparan los sombreadores y el ordenador puede parecer bloqueado. No lo cierres, espera.
+ram.low = Solo hay {0} GB de memoria libre.\n\nEl juego ocupa unos 6 GB ya en el menú. Con tan poca, la primera preparación puede tardar cerca de una hora en vez de minutos, y el juego puede ir a tirones. Cierra antes el navegador y otros programas.\n\n¿Iniciar de todos modos?
 crashed = El juego se cerró de forma inesperada (código {0}).
 crashed.ask = ¿Crear un informe para enviarlo a quien te pasó Visix?
 logs.failed = No se pudo crear el informe (código {0}).

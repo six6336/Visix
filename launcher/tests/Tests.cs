@@ -516,6 +516,10 @@ namespace Visix
             Is(Machine.StreamBudget(6144), 4000, "6 GB");
             Is(Machine.StreamBudget(8188), 4500, "8 GB");
             Is(Machine.StreamBudget(12288), 7000, "12 GB");
+            Is(Machine.LowRam(-1) || Machine.LowRam(9000), false, "ram: nothing said of enough, or of what is not known");
+            Is(Machine.LowRam(5000), true, "ram: 5 GB free is little");
+            long free = Machine.FreeRamMb();
+            Is(free > 0 && free <= Machine.Read().RamMb, true, "ram: what is free is read");
             Machine m = Machine.Read();
             Console.WriteLine("      this pc: " + m.Gpu + " " + m.VramMb + " MB, ram " + m.RamMb + " MB, avx2 " + m.Avx2);
 
