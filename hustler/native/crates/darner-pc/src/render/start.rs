@@ -114,6 +114,12 @@ pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     let device = device.clone();
     let folder = folder(places);
     prepare::before_play(&device, places);
+    if driver::stays_as_compiled_wanted() {
+        match driver::stays_as_compiled(&device) {
+            Ok(()) => tracing::info!("PC renderer: driver background recompilation disabled for play (DARNER_PC_DRIVER_STAYS_COMPILED=1)"),
+            Err(why) => tracing::warn!(why, "PC renderer: could not disable driver background recompilation (requires Windows Developer Mode); continuing"),
+        }
+    }
     let (compiled, drawn, before) = kept(&device, graphics, folder.as_deref());
     super::rr::made::if_wanted(&places.programs.with_file_name("render.raw.pack"));
     let pack = Arc::new(Pack::open(&places.programs)?.with_others(std::env::var_os("DARNER_PC_RENDER_SWAP").map(Into::into)).with_raw(&places.programs.with_file_name("render.raw.pack")).with_more(&places.more()));

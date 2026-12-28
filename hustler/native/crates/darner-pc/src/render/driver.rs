@@ -41,6 +41,32 @@ pub(super) fn with_its_own(device: &ID3D12Device) -> &'static str {
     }
 }
 
+/// Has the driver leave the programs as they are compiled (SlopFactory, entry 24).
+///
+/// Only for play (called after `prepare::before_play`), and opt-in (`DARNER_PC_DRIVER_STAYS_COMPILED=1`, off by default).
+/// Windows allows disabling background processing only when Developer Mode is enabled; if refused, the caller logs and continues.
+pub(super) fn stays_as_compiled(device: &ID3D12Device) -> Result<(), String> {
+    let device = device.cast::<ID3D12Device6>().map_err(err("a device whose driver can be told"))?;
+    // SAFETY: a plain call; there is nothing to signal.
+    unsafe {
+        device.SetBackgroundProcessingMode(
+            D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK,
+            D3D12_MEASUREMENTS_ACTION_DISCARD_PREVIOUS,
+            None,
+            None,
+        )
+    }
+    .map_err(err("the driver's work behind the game"))
+}
+
+pub(super) fn stays_as_compiled_wanted() -> bool {
+    parse_opt_in(std::env::var("DARNER_PC_DRIVER_STAYS_COMPILED").ok().as_deref())
+}
+
+fn parse_opt_in(raw: Option<&str>) -> bool {
+    raw.map(str::trim).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true"))
+}
+
 /// Tells the driver that nothing it has found out about the programs while they ran is of use any more. By that it compiles some of them again, on two
 /// threads of its own beside the game, and puts them into Windows' file: `DARNER_PC_RENDER_LEARN=0` says it every second, to see what the learning is
 /// worth and what it costs. (Not to do such a thing at all it can only be told where the PC is set up for developers.)
@@ -381,5 +407,17 @@ mod tests {
         println!("its own threads took {:?} until now; {looks} looks", behind());
         assert!(looks > 5);
         assert_eq!(gpu.complaints(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn stays_as_compiled_is_opt_in() {
+        assert!(!parse_opt_in(None));
+        assert!(!parse_opt_in(Some("")));
+        assert!(!parse_opt_in(Some("0")));
+        assert!(!parse_opt_in(Some("off")));
+        assert!(parse_opt_in(Some("1")));
+        assert!(parse_opt_in(Some(" 1 ")));
+        assert!(parse_opt_in(Some("on")));
+        assert!(parse_opt_in(Some("TRUE")));
     }
 }
