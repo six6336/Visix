@@ -38,6 +38,7 @@ commands are translated. The base is Darner v2026.12.26.01 (`152ae6a2`, 2026-12-
 | GPU-written row-major textures whose CPU address the title never requested skip per-frame CPU readback copies after 64 copies (Tequila 0.7.2, via LarpSandwich Native). Not yet measured in the game | `render/asked.rs`, `render/resources.rs`, `render/textures.rs`, `render/transfer.rs`, `render/views.rs`, `render/hooks.rs` | `DARNER_PC_RENDER_ROWS_ALL=1` |
 | Native engine CPU optimizations (Tequila 0.7.2 / larp-more-better v0.6.3, via LarpSandwich Native): user-space futex worker sleep/wake, task-graph join worker pre-wake, TTAS critical section and MPMC queue-pop pause, and 44-site CAS-to-`LOCK ADD`/`XADD`, AVX2 sparse scan, and div-by-4 patches. Not yet measured in the game | `engine/futex.rs`, `engine/joinwake.rs`, `engine/spins.rs`, `engine/hotspots.rs`, `darner-game/src/hooks.rs` | `DARNER_JOB_FUTEX=0`, `DARNER_JOIN_WAKE=0`, `DARNER_TTAS_SPINFIX=0`, `DARNER_CAS_TO_LOCK_ADD=0`, `DARNER_FAST_SCAN_4DA9EC0=0`, `DARNER_DIV4_PATCH=0` |
 | UAV memory barrier before the exposure-sum compute dispatch and 60 fps cap on pre-world loading screens (Tequila 0.7.2, via LarpSandwich Native) | `render/recorder.rs`, `render/pace.rs` | `DARNER_EXPOSURE_UAV_BARRIER=0`, `DARNER_LOADING_FPS=0` |
+| Streamed texture heaps are chosen to empty only when every live texture in the heap fits into an existing free stretch of another open card heap, stopping endless heap-to-heap texture copy loops (awwab12 via Shorty, VODKA Continued #634) | `render/files_card.rs` | |
 
 ## Left out, and why
 

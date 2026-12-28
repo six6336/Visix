@@ -311,6 +311,7 @@ From **Tequila** 0.7.2 by **Xmarc** (`github.com/recompdev/tequila`, GPL-3.0-or-
 - Skipping CPU readback copies for GPU-written row-major textures whose address the title never requested (`render/asked.rs`, `render/resources.rs`, `render/textures.rs`, `render/transfer.rs`, `render/views.rs`, `render/hooks.rs`).
 - Native engine CPU optimizations (`engine/futex.rs`, `engine/joinwake.rs`, `engine/spins.rs`, `engine/hotspots.rs`, `darner-game/src/hooks.rs`): user-space futex worker sleep/wake, task-graph join worker pre-wake, TTAS spinlock and MPMC queue-pop pause, and hot CAS-to-`LOCK ADD`/`XADD`, AVX2 sparse scan, and div-by-4 patches (originally after **larp-more-better** v0.6.3, GPL-3.0-or-later).
 - Exposure sum UAV memory barrier (`render/recorder.rs`, `EXPOSURE_SUMS`) and 60 fps pre-world loading screen cap (`render/pace.rs`).
+- From **VODKA Continued** (`git.gtahub.st/ClemEsBot1/vodka-continued`, PR #634, GPL-3.0-or-later), patch and tests by **awwab12** via **Shorty**: stop streamed textures looping endlessly between heaps when free stretches in other heaps are too fragmented (`render/files_card.rs`).
 
 ## The PS5 Pro preset
 
