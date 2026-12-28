@@ -186,6 +186,12 @@ fn turns(wanted: bool, left: i64, heap: u64) -> Option<bool> {
     }
 }
 
+/// Whether `Card::choose` requires every live texture in a candidate heap to fit into an existing free stretch of another open card heap
+/// (VODKA Continued #634). On by default; `DARNER_PC_FILES_HEAPS_FIT=0` restores the previous total-free heuristic for A/B comparison.
+fn heaps_fit_check() -> bool {
+    !std::env::var("DARNER_PC_FILES_HEAPS_FIT").is_ok_and(|v| v.trim() == "0")
+}
+
 /// Whether there is a stretch for each of these in the heaps `others`, dealt out as [`Card::take`] does. (That enough is free in all says little: it
 /// may lie in short stretches. What finds none gets a new heap, which is the emptiest then and is chosen next, and so on for good.)
 fn all_fit(sizes: &[u64], mut others: Vec<Stretches>) -> bool {
@@ -684,21 +690,26 @@ impl Card {
             }
             // (Some is lost where the others have it in short stretches.)
             let fits = |h: &Heap| h.used <= h.bytes / 4 * 3 && h.used + h.used / 4 <= free - (h.bytes - h.used);
-            let mut some: Vec<(u64, usize)> = heaps
-                .iter()
-                .enumerate()
-                .filter_map(|(n, h)| h.as_ref().filter(|h| !h.beside && fits(h) && rested(h)).map(|h| (h.used, n)))
-                .collect();
-            some.sort_unstable();
-            let chosen = some.into_iter().map(|(_, n)| n).find(|&n| {
-                let others = heaps
+            if heaps_fit_check() {
+                let mut some: Vec<(u64, usize)> = heaps
                     .iter()
                     .enumerate()
-                    .filter(|&(o, _)| o != n)
-                    .filter_map(|(_, h)| h.as_ref().filter(|h| !h.beside && h.closing.is_none()).map(|h| h.stretches.clone()));
-                heaps[n].as_ref().is_some_and(|h| all_fit(&h.taken(), others.collect()))
-            });
-            if let Some(h) = chosen.and_then(|n| heaps[n].as_mut()) {
+                    .filter_map(|(n, h)| h.as_ref().filter(|h| !h.beside && fits(h) && rested(h)).map(|h| (h.used, n)))
+                    .collect();
+                some.sort_unstable();
+                let chosen = some.into_iter().map(|(_, n)| n).find(|&n| {
+                    let others = heaps
+                        .iter()
+                        .enumerate()
+                        .filter(|&(o, _)| o != n)
+                        .filter_map(|(_, h)| h.as_ref().filter(|h| !h.beside && h.closing.is_none()).map(|h| h.stretches.clone()));
+                    heaps[n].as_ref().is_some_and(|h| all_fit(&h.taken(), others.collect()))
+                });
+                if let Some(h) = chosen.and_then(|n| heaps[n].as_mut()) {
+                    h.closing = Some(Instant::now());
+                    moves.extend(h.of.values().cloned());
+                }
+            } else if let Some(h) = heaps.iter_mut().flatten().filter(|h| !h.beside && fits(h) && rested(h)).min_by_key(|h| h.used) {
                 h.closing = Some(Instant::now());
                 moves.extend(h.of.values().cloned());
             }
