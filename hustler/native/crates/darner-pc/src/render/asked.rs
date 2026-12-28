@@ -15,8 +15,11 @@
 //! asked here, behind the two calls of that function which make the engine's own textures.
 //!
 //! Taken over from Tequila 0.7.2 (`native/crates/tequila-pc/src/render/asked.rs`, via LarpSandwich_Native `5d2f2d6a`), GPL-3.0-or-later.
+use std::ffi::c_void;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
+
+use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery};
 
 use super::resources;
 use crate::title::get;
@@ -75,11 +78,30 @@ pub(super) unsafe fn install(base: usize) {
     }
 }
 
+/// Whether `[at, at + len)` lies in committed, readable memory.
+fn readable(at: usize, len: usize) -> bool {
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: plain query about an address in this process.
+    let got = unsafe { VirtualQuery(Some(at as *const c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+    if got == 0 || info.State != MEM_COMMIT {
+        return false;
+    }
+    let bad = (PAGE_NOACCESS | PAGE_GUARD).0;
+    if info.Protect.0 & bad != 0 {
+        return false;
+    }
+    let end = (info.BaseAddress as usize).saturating_add(info.RegionSize);
+    at.saturating_add(len) <= end
+}
+
 /// # Safety
 /// As for [`install`].
 unsafe fn place(base: usize) -> Result<(), String> {
-    // SAFETY: mapped code of the image.
-    let there = |at: usize, code: &[u8]| unsafe { std::slice::from_raw_parts((base + at) as *const u8, code.len()) == code };
+    let there = |at: usize, code: &[u8]| {
+        let addr = base.saturating_add(at);
+        // SAFETY: `readable` verified `[addr, addr + code.len())` is committed and readable.
+        readable(addr, code.len()) && unsafe { std::slice::from_raw_parts(addr as *const u8, code.len()) == code }
+    };
     if !there(CREATE, &CREATE_CODE) {
         return Err(format!("the engine's function at {CREATE:#x} is another"));
     }
