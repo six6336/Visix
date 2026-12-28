@@ -439,6 +439,10 @@ pub(crate) struct Counts {
     together_moved: AtomicU64,
     not_together: AtomicU64,
     together_waited_us: AtomicU64,
+    together_checks: AtomicU64,
+    together_unsent: AtomicU64,
+    together_aborted_empty: AtomicU64,
+    together_aborted_room: AtomicU64,
     /// Granules seen from a window that begins earlier.
     pub(crate) earlier: AtomicU64,
 }
@@ -1996,11 +2000,12 @@ impl Space {
             c.no_second.load(Relaxed),
             c.earlier.load(Relaxed)
         ) + &format!(
-            "; {} heaps went because {} granules moved together, {} times the card was not through for that, {} ms waited",
+            "; {} heaps went because {} granules moved together, {} times the card was not through for that, {} ms waited ({})",
             c.together.load(Relaxed),
             c.together_moved.load(Relaxed),
             c.not_together.load(Relaxed),
-            c.together_waited_us.load(Relaxed) / 1000
+            c.together_waited_us.load(Relaxed) / 1000,
+            self.together_diag()
         )
             + &self.arena.get().map_or(String::new(), |b| {
                 let cached = b.cached.as_ref().map_or(String::new(), |c| format!(", the last {} MiB with a copy on the card: {}", c.len() >> 20, c.line()));

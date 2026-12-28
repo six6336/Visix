@@ -22,33 +22,93 @@ const PER_HEAP: u32 = (HEAP / GRANULE) as u32;
 const EVERY: Duration = Duration::from_secs(2);
 const AGAIN: Duration = Duration::from_secs(30);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stop {
+    Ok,
+    Least,
+    Most,
+    Spare,
+}
+
+impl Stop {
+    fn as_str(self) -> &'static str {
+        match self {
+            Stop::Ok => "ok",
+            Stop::Least => "least",
+            Stop::Most => "most",
+            Stop::Spare => "spare",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Check {
+    non_empty: u32,
+    free_granules: u32,
+    fit: u32,
+    moves: u32,
+    stopped: Stop,
+}
+
+struct Plan {
+    going: Vec<u32>,
+    check: Check,
+}
+
 pub(super) struct Turn {
     next: Instant,
     wanted: bool,
     late: u32,
+    last: Option<Check>,
+    next_unsent_log: Option<Instant>,
 }
 
 impl Default for Turn {
     fn default() -> Turn {
-        Turn { next: Instant::now() + EVERY, wanted: false, late: 0 }
+        Turn { next: Instant::now() + EVERY, wanted: false, late: 0, last: None, next_unsent_log: None }
     }
 }
 
 /// Which heaps run empty when what is in them moves into the others, of these (the number, and how many granules are in use). At least `spare` granules stay
 /// free in those. None: too little would come of it.
-fn emptied(mut heaps: Vec<(u32, u32)>, spare: u32) -> Vec<u32> {
+fn plan(mut heaps: Vec<(u32, u32)>, spare: u32) -> Plan {
     // (One with nothing in it goes by itself.)
     heaps.retain(|h| h.1 != 0);
+    let non_empty = heaps.len() as u32;
     heaps.sort_unstable_by_key(|&(n, used)| (used, std::cmp::Reverse(n)));
-    let mut room: u32 = heaps.iter().map(|h| PER_HEAP - h.1).sum();
-    let mut moves = 0;
-    let going = heaps.iter().take_while(|h| {
-        moves += h.1;
-        room -= PER_HEAP - h.1;
-        moves <= MOST && moves + spare <= room
-    });
-    let going: Vec<u32> = going.map(|h| h.0).collect();
-    if going.len() < LEAST { Vec::new() } else { going }
+    let free_granules: u32 = heaps.iter().map(|h| PER_HEAP - h.1).sum();
+    let mut room = free_granules;
+    let mut moves = 0u32;
+    let mut going = Vec::new();
+    let mut broke = Stop::Least;
+    for &(n, used) in &heaps {
+        let next_moves = moves + used;
+        let next_room = room - (PER_HEAP - used);
+        if next_moves > MOST {
+            broke = Stop::Most;
+            break;
+        }
+        if next_moves + spare > next_room {
+            broke = Stop::Spare;
+            break;
+        }
+        moves = next_moves;
+        room = next_room;
+        going.push(n);
+    }
+    let fit = going.len() as u32;
+    let stopped = if going.len() < LEAST {
+        going.clear();
+        broke
+    } else {
+        Stop::Ok
+    };
+    Plan { going, check: Check { non_empty, free_granules, fit, moves, stopped } }
+}
+
+#[cfg(test)]
+fn emptied(heaps: Vec<(u32, u32)>, spare: u32) -> Vec<u32> {
+    plan(heaps, spare).going
 }
 
 /// On by default; `DARNER_PC_RENDER_SPACE_TOGETHER=0` (or `off`/`false`/`no`) turns it off.
@@ -66,9 +126,9 @@ impl Space {
         self.turn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn emptied(b: &Backing) -> Vec<u32> {
+    fn plan_of(b: &Backing) -> Plan {
         let dealt = b.heaps.iter().enumerate().filter(|(_, t)| t.heap.is_some() && !t.shows.is_empty());
-        emptied(dealt.map(|(n, t)| (n as u32, t.used)).collect(), LOW as u32)
+        plan(dealt.map(|(n, t)| (n as u32, t.used)).collect(), LOW as u32)
     }
 
     /// Whether granules are to move together now: opted in, the card is `full`, and enough comes of it.
@@ -83,9 +143,48 @@ impl Space {
         let mut turn = self.turn();
         if turn.next <= Instant::now() {
             turn.next = Instant::now() + EVERY;
-            turn.wanted = !Self::emptied(&self.lock()).is_empty();
+            let p = Self::plan_of(&self.lock());
+            self.counts.together_checks.fetch_add(1, Relaxed);
+            turn.last = Some(p.check);
+            turn.wanted = !p.going.is_empty();
         }
         turn.wanted
+    }
+
+    /// `Lists::quiet` returned early because `unsent` command lists were still open on recording threads.
+    pub(crate) fn not_quiet_unsent(&self, unsent: usize, sent: usize) {
+        self.counts.together_unsent.fetch_add(1, Relaxed);
+        let mut turn = self.turn();
+        let now = Instant::now();
+        if turn.next_unsent_log.is_none_or(|t| t <= now) {
+            turn.next_unsent_log = Some(now + AGAIN);
+            tracing::info!(
+                "PC renderer: buffers did not move together: {unsent} command lists still open ({sent} sent on card); {} times so far",
+                self.counts.together_unsent.load(Relaxed)
+            );
+        }
+    }
+
+    /// Concise diagnostic summary for `Space::line()`.
+    pub(super) fn together_diag(&self) -> String {
+        let c = &self.counts;
+        let checks = c.together_checks.load(Relaxed);
+        let unsent = c.together_unsent.load(Relaxed);
+        let empty = c.together_aborted_empty.load(Relaxed);
+        let room = c.together_aborted_room.load(Relaxed);
+        let last = self.turn().last;
+        match last {
+            Some(k) => format!(
+                "checks={checks}, last={}/{LEAST} heaps ({} non-empty, {} MiB free vs {} MiB LOW, {} MiB moves, stop={}), unsent={unsent}, aborted={empty}/{room}",
+                k.fit,
+                k.non_empty,
+                (u64::from(k.free_granules) * GRANULE) >> 20,
+                (LOW as u64 * GRANULE) >> 20,
+                (u64::from(k.moves) * GRANULE) >> 20,
+                k.stopped.as_str()
+            ),
+            None => format!("checks={checks}, last=none, unsent={unsent}, aborted={empty}/{room}"),
+        }
     }
 
     /// The card was not through soon enough: it was `waited` for in vain.
@@ -110,7 +209,8 @@ impl Space {
         self.counts.together_waited_us.fetch_add(waited.as_micros() as u64, Relaxed);
         let _nobody_writes = self.moving.write().unwrap_or_else(|e| e.into_inner());
         let mut b = self.lock();
-        let going = Self::emptied(&b);
+        let p = Self::plan_of(&b);
+        let going = p.going;
         let gone: HashSet<u32> = going.iter().copied().collect();
         // The fullest heaps are filled first, those with nothing in them not at all.
         let mut room: Vec<(u32, u32)> = b.free.iter().copied().filter(|t| !gone.contains(&t.0) && b.heaps[t.0 as usize].used != 0).collect();
@@ -118,9 +218,28 @@ impl Space {
         let mut moves: Vec<((u32, u32), u64)> = b.places.iter().filter(|(_, t)| gone.contains(&t.0)).map(|(g, t)| (*t, *g)).collect();
         moves.sort_unstable();
         if going.is_empty() || moves.len() > room.len() {
+            if going.is_empty() {
+                self.counts.together_aborted_empty.fetch_add(1, Relaxed);
+                tracing::info!(
+                    "PC renderer: buffers did not move together: plan became empty ({}/{LEAST} heaps, {} MiB free, stop={})",
+                    p.check.fit,
+                    (u64::from(p.check.free_granules) * GRANULE) >> 20,
+                    p.check.stopped.as_str()
+                );
+            } else {
+                self.counts.together_aborted_room.fetch_add(1, Relaxed);
+                tracing::info!(
+                    "PC renderer: buffers did not move together: need {} free slots for {} heaps, only {} in free set",
+                    moves.len(),
+                    going.len(),
+                    room.len()
+                );
+            }
             // (Not worth it any more. Else the next frame would wait for the card again.)
             drop(b);
-            self.turn().wanted = false;
+            let mut turn = self.turn();
+            turn.last = Some(p.check);
+            turn.wanted = false;
             return;
         }
         let place = |t: (u32, u32)| u64::from(t.1) * GRANULE;
@@ -180,7 +299,7 @@ impl Space {
         b.moved_heaps.extend(heaps.into_iter().map(|h| (now, h)));
         drop(b);
         let mut turn = self.turn();
-        *turn = Turn { next: Instant::now() + AGAIN, wanted: false, late: 0 };
+        *turn = Turn { next: Instant::now() + AGAIN, wanted: false, late: 0, last: Some(p.check), next_unsent_log: turn.next_unsent_log };
         tracing::info!(
             "PC renderer: buffers moved together: {} MiB of them, for {} MiB of heaps that go; {:.1} ms, after {:.1} ms until the card was through",
             (moves.len() as u64 * GRANULE) >> 20,
@@ -208,6 +327,30 @@ mod tests {
         let space = Space::made(&gpu.device, false).expect("the space");
         space.turn().next = Instant::now();
         assert!(!space.wants_together(false));
+    }
+
+    #[test]
+    fn plan_reports_exact_stop_reason_for_each_gate() {
+        // Enough room and heaps -> Ok.
+        let p = plan((0..200).map(|n| (n, 32)).collect(), 128);
+        assert_eq!(p.check.stopped, Stop::Ok);
+        assert_eq!(p.check.fit, 96);
+        assert_eq!(p.going.len(), 96);
+        // No non-empty heaps -> Least.
+        let p = plan(Vec::new(), 128);
+        assert_eq!(p.check.stopped, Stop::Least);
+        assert!(p.going.is_empty());
+        assert_eq!(p.check.non_empty, 0);
+        // 20 heaps of 1 used with spare=128: room runs out before LEAST (24) -> Spare at 17 heaps.
+        let p = plan((0..20).map(|n| (n, 1)).collect(), 128);
+        assert_eq!(p.check.stopped, Stop::Spare);
+        assert!(p.going.is_empty());
+        assert_eq!(p.check.non_empty, 20);
+        // Many mostly-full heaps: room - spare runs out before LEAST -> Spare.
+        let p = plan((0..400).map(|n| (n, 60)).collect(), 128);
+        assert_eq!(p.check.stopped, Stop::Spare);
+        assert!(p.going.is_empty());
+        assert!(p.check.fit < LEAST as u32);
     }
 
     #[test]

@@ -427,8 +427,10 @@ impl Renderer {
             return;
         }
         let began = Instant::now();
-        if let Err([0, _]) = self.lists.quiet(&mut || self.space.put_together(began.elapsed())) {
-            self.space.not_together(began.elapsed());
+        match self.lists.quiet(&mut || self.space.put_together(began.elapsed())) {
+            Ok(()) => {}
+            Err([0, _]) => self.space.not_together(began.elapsed()),
+            Err([unsent, sent]) => self.space.not_quiet_unsent(unsent, sent),
         }
     }
 
