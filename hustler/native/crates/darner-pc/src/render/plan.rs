@@ -128,6 +128,7 @@ pub struct TableView {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Run {
     pub param: u32,
+    pub first: u32,
     pub count: u32,
     pub views: Vec<(u32, TableView)>,
     /// The table all of them are from, if it is one.

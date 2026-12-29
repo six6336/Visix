@@ -254,6 +254,7 @@ impl Params {
         let slot = views[0].1.slot;
         Run {
             param: self.table(stage, kind, first, count),
+            first,
             count,
             views: views.iter().map(|&(register, view)| (u32::from(register) - first, view)).collect(),
             single_table: views.iter().all(|(_, v)| v.slot == slot).then_some(slot),

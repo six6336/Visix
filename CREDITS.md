@@ -312,7 +312,7 @@ From **Tequila** 0.7.2 by **Xmarc** (`github.com/recompdev/tequila`, GPL-3.0-or-
 - Native engine CPU optimizations (`engine/futex.rs`, `engine/joinwake.rs`, `engine/spins.rs`, `engine/hotspots.rs`, `darner-game/src/hooks.rs`): user-space futex worker sleep/wake, task-graph join worker pre-wake, TTAS spinlock and MPMC queue-pop pause, and hot CAS-to-`LOCK ADD`/`XADD`, AVX2 sparse scan, and div-by-4 patches (originally after **larp-more-better** v0.6.3, GPL-3.0-or-later).
 - Exposure sum UAV memory barrier (`render/recorder.rs`, `EXPOSURE_SUMS`) and 60 fps pre-world loading screen cap (`render/pace.rs`).
 - From **VODKA Continued** (`git.gtahub.st/ClemEsBot1/vodka-continued`, PR #634, GPL-3.0-or-later), patch and tests by **awwab12** via **Shorty**: stop streamed textures looping endlessly between heaps when free stretches in other heaps are too fragmented (`render/files_card.rs`).
-- From **SlopFactory** (`git.gtahub.st/slopfactory/slopfactory`, v0.1.1, `74dad36`, GPL-3.0-or-later): opt-in `stays_as_compiled` (`D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK`) to disable driver background shader recompilation during play (`render/driver.rs`, `render/start.rs`).
+- From **SlopFactory** (`git.gtahub.st/slopfactory/slopfactory`, v0.1.1, `74dad36`, GPL-3.0-or-later): opt-in `stays_as_compiled` (`D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK`) to disable driver background shader recompilation during play (`render/driver.rs`, `render/start.rs`), and opt-in mesh-to-vertex rendering (`render/corners.rs`, `shaders/corners_arguments.hlsl`, `pack.rs` form 4, `pipelines.rs`, `programs.rs`, `recorder.rs`, `submit.rs`).
 
 ## 1.0.6 (29 December 2026)
 

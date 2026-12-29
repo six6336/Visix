@@ -8,13 +8,14 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-use super::ahead::{Drawn, Wanted};
+use super::ahead::{Drawn, Wanted, name_of};
 use super::compiled::Name;
+use super::corners::Form;
 use super::created;
 use super::desc::Pipeline;
 use super::fast::Map;
 use super::light;
-use super::pipelines::{Made, Pipelines};
+use super::pipelines::{Made, Pipelines, VertexForms};
 use super::slow::{self, On};
 
 /// After so many turns what was drawn with in them is written down ([`Drawn::lately`]).
@@ -36,8 +37,13 @@ pub(crate) struct Program {
     /// The engine's words for it.
     words: Arc<[u8]>,
     /// As drawn as a rule, and the form that leaves out pixels of each four ([`super::engine::quad_pixels`]).
-    whole: Arc<Made>,
+    whole: OnceLock<Arc<Made>>,
     quad: OnceLock<Arc<Made>>,
+    /// The vertex (or quarters) form that draws in the place of a mesh pipeline ([`super::corners`]).
+    forms: Option<Box<VertexForms>>,
+    vertex_whole: OnceLock<Arc<Made>>,
+    vertex_quad: OnceLock<Arc<Made>>,
+    writes: OnceLock<Arc<Made>>,
     /// The raw form of a dispatch behind the reflections ([`super::rr::raw`]).
     raw: Option<Arc<Made>>,
     pub(crate) samples: u32,
@@ -91,6 +97,11 @@ impl Program {
     /// Its programs' hashes: compute, vertex, pixel.
     pub(super) fn hashes(&self) -> [Option<u64>; 3] {
         [self.of.compute, self.of.vertex, self.of.pixel]
+    }
+
+    /// Whether this pipeline has a vertex (or quarters) form ([`super::corners`]).
+    pub(crate) fn has_vertex_form(&self) -> bool {
+        self.forms.is_some()
     }
 
     /// Its programs' hashes, for people.
@@ -187,14 +198,32 @@ impl Programs {
         }
         let program = match created::pipeline(&words) {
             Ok(of) => {
-                let whole = self.pipelines.get(&of, false);
+                let forms = self.pipelines.vertex_forms_of(&of).map(Box::new);
+                let whole = OnceLock::new();
+                if forms.is_none() {
+                    let _ = whole.set(self.pipelines.get(&of, false));
+                }
                 self.note(&of, false, &words);
                 // (Not noted: the list is of what the engine described.)
                 let raw = of.compute.filter(|&hash| (self.has_raw)(hash)).map(|_| self.pipelines.get(&raw_form(&of), false));
                 let (samples, sample_mask) = of.graphics.as_ref().map_or((1, 1), |g| (g.samples.Count.max(1), g.sample_mask));
                 self.counts.objects.fetch_add(1, Relaxed);
                 let light = light::part_of(&of);
-                Some(Arc::new(Program { light, role: super::recorder::estimate::role_of(&of), of, words: words.clone(), whole, quad: OnceLock::new(), raw, samples, sample_mask }))
+                Some(Arc::new(Program {
+                    light,
+                    role: super::recorder::estimate::role_of(&of),
+                    of,
+                    words: words.clone(),
+                    whole,
+                    quad: OnceLock::new(),
+                    forms,
+                    vertex_whole: OnceLock::new(),
+                    vertex_quad: OnceLock::new(),
+                    writes: OnceLock::new(),
+                    raw,
+                    samples,
+                    sample_mask,
+                }))
             }
             Err(why) => {
                 self.counts.unknown.fetch_add(1, Relaxed);
@@ -227,7 +256,7 @@ impl Programs {
             self.note(&p.of, true, &p.words);
             self.pipelines.get(&p.of, true)
         };
-        let made = if quad { p.quad.get_or_init(with_mask) } else { &p.whole };
+        let made = if quad { p.quad.get_or_init(with_mask) } else { p.whole.get_or_init(|| self.pipelines.get(&p.of, false)) };
         if self.pipelines.want(made) {
             return Some(made);
         }
@@ -264,6 +293,41 @@ impl Programs {
             self.counts.late.fetch_add(1, Relaxed);
         }
         there.then_some(made)
+    }
+
+    /// What to draw with now in the place of the mesh program's pipeline ([`super::corners`]).
+    pub(crate) fn vertex<'a>(&self, p: &'a Program, quad: bool) -> Option<(&'a Made, Form<'a>)> {
+        let VertexForms { draws, writes: numbers } = &**p.forms.as_ref()?;
+        let name = || name_of(&p.of, quad);
+        let slot = if quad { &p.vertex_quad } else { &p.vertex_whole };
+        let made = slot.get_or_init(|| {
+            if quad {
+                self.note(&p.of, true, &p.words);
+            }
+            self.pipelines.drawing_for(draws, quad, name(), false)
+        });
+        let writes = numbers.as_ref().map(|of| p.writes.get_or_init(|| self.pipelines.get(of, false)));
+        let all = (&**made, writes.map_or(Form::Quarters, |writes| Form::Vertices(writes)));
+        let there = [Some(made), writes].map(|m| m.is_none_or(|m| self.pipelines.want(m)));
+        if there == [true; 2] {
+            return Some(all);
+        }
+        if [Some(made), writes].into_iter().flatten().any(|m| m.failed().is_some()) {
+            return None;
+        }
+        let _ = (self.pipelines.drawing_for(draws, quad, name(), false), numbers.as_ref().map(|of| self.pipelines.get(of, false)));
+        let mesh = if quad { p.quad.get() } else { p.whole.get() };
+        if mesh.is_some_and(|m| self.pipelines.want(m)) {
+            return None;
+        }
+        let began = Instant::now();
+        self.counts.standing.fetch_add(1, Relaxed);
+        let ok = !self.wait.is_zero() && [Some(made), writes].into_iter().flatten().all(|m| m.wait(self.wait).is_some());
+        self.counts.standing.fetch_sub(1, Relaxed);
+        let stood = began.elapsed();
+        self.counts.waited_us.fetch_add(stood.as_micros() as u64, Relaxed);
+        slow::spent(On::Programs, stood);
+        ok.then_some(all)
     }
 
     fn say(&self, why: &str) {
