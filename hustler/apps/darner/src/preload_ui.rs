@@ -454,11 +454,11 @@ mod window {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-        GetMessageW, GetSystemMetrics, IDC_ARROW, KillTimer, LoadCursorW, LoadIconW, MSG, PostQuitMessage, RegisterClassExW,
-        SM_CXSCREEN, SM_CYSCREEN, SW_SHOW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, WM_CLOSE, WM_DESTROY,
-        WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX,
-        WS_SYSMENU,
+        AdjustWindowRect, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
+        DispatchMessageW, DrawIconEx, GetClientRect, GetMessageW, GetSystemMetrics, IDC_ARROW, IMAGE_ICON, KillTimer,
+        LR_DEFAULTCOLOR, LoadCursorW, LoadIconW, LoadImageW, MSG, PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN,
+        SW_SHOW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND,
+        WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_MINIMIZEBOX, WS_SYSMENU,
     };
 
     /// The client area at 96 dots an inch.
@@ -549,33 +549,34 @@ mod window {
         pub(super) lift: Rgb,
     }
 
+    /// Visix teal/cyan theme (matching `launcher/Launcher.cs`).
     pub(super) const DARK: Theme = Theme {
-        bg: (17, 13, 28),
-        border: (58, 43, 82),
-        row_hi: (35, 26, 56),
-        pink: (255, 79, 163),
+        bg: (7, 50, 60),
+        border: (24, 118, 136),
+        row_hi: (10, 74, 86),
+        pink: (28, 178, 200),
         cyan: (92, 235, 255),
-        mint: (92, 255, 184),
-        amber: (255, 184, 92),
-        text: (232, 226, 244),
-        label: (198, 190, 218),
-        muted: (146, 136, 172),
-        on_accent: (17, 13, 28),
-        lift: (232, 226, 244),
+        mint: (70, 218, 146),
+        amber: (248, 192, 76),
+        text: (236, 238, 245),
+        label: (204, 226, 232),
+        muted: (172, 205, 212),
+        on_accent: (6, 36, 44),
+        lift: (236, 238, 245),
     };
 
     pub(super) const LIGHT: Theme = Theme {
-        bg: (250, 247, 253),
-        border: (190, 178, 214),
-        row_hi: (232, 225, 245),
-        pink: (255, 79, 163),
+        bg: (242, 250, 252),
+        border: (160, 202, 212),
+        row_hi: (222, 240, 245),
+        pink: (28, 178, 200),
         cyan: (92, 235, 255),
-        mint: (0, 112, 70),
+        mint: (0, 112, 76),
         amber: (146, 80, 0),
-        text: (28, 21, 46),
-        label: (62, 52, 90),
-        muted: (96, 85, 126),
-        on_accent: (17, 13, 28),
+        text: (10, 44, 54),
+        label: (22, 74, 88),
+        muted: (42, 86, 98),
+        on_accent: (6, 36, 44),
         lift: (255, 255, 255),
     };
 
@@ -832,8 +833,24 @@ mod window {
             gradient(dc, &RECT { left: 0, top: 0, right: client.right, bottom: scaled(4) }, theme().pink, theme().cyan);
             SetBkMode(dc, 1);
             let right = SIZE.0 - MARGIN;
-            // The header, small caps style: capitals, spaced.
-            text(dc, &super::tr(look().title).to_uppercase(), [MARGIN, 18, right, 50], 21, true, theme().text, DT_LEFT | DT_VCENTER, 2);
+            // The header: Visix logo + small caps title.
+            let icon_size = scaled(28);
+            let icon = LoadImageW(
+                GetModuleHandleW(std::ptr::null()),
+                std::ptr::without_provenance(1),
+                IMAGE_ICON,
+                icon_size,
+                icon_size,
+                LR_DEFAULTCOLOR,
+            );
+            let title_left = if !icon.is_null() {
+                DrawIconEx(dc, scaled(MARGIN), scaled(20), icon, icon_size, icon_size, 0, std::ptr::null_mut(), DI_NORMAL);
+                DestroyIcon(icon);
+                MARGIN + 36
+            } else {
+                MARGIN
+            };
+            text(dc, &super::tr(look().title).to_uppercase(), [title_left, 18, right, 50], 21, true, theme().text, DT_LEFT | DT_VCENTER, 2);
             text(dc, crate::header::build_name(), [MARGIN, 30, right, 50], 13, false, theme().muted, DT_RIGHT, 0);
             gradient(dc, &rect([MARGIN, 54, right, 55]), theme().pink, theme().cyan);
             let step_colour = if p.finished { theme().mint } else { theme().label };
