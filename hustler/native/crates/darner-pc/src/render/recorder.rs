@@ -938,6 +938,7 @@ pub(crate) struct Recorder {
     wanted: bool,
     first_words: [u32; corners::WORDS],
     first_views: [u32; corners::VIEWS],
+    first_addrs: [u64; corners::ADDRS],
 }
 
 /// Reads a `T` of the context.
@@ -1016,6 +1017,7 @@ impl Recorder {
             wanted: false,
             first_words: [0; corners::WORDS],
             first_views: [NULL; corners::VIEWS],
+            first_addrs: [0; corners::ADDRS],
         })
     }
 
@@ -1390,7 +1392,7 @@ impl Recorder {
             let list = self.list();
             self.wanted = matches!(form, Form::Vertices(_));
             if self.wanted {
-                (self.first_words, self.first_views) = ([0; corners::WORDS], [NULL; corners::VIEWS]);
+                (self.first_words, self.first_views, self.first_addrs) = ([0; corners::WORDS], [NULL; corners::VIEWS], [r.nothing.va; corners::ADDRS]);
             }
             self.mark_draw();
             let role = self.role();
@@ -1951,7 +1953,7 @@ impl Recorder {
             _ => return false,
         };
         let program = if let Form::Vertices(numbers) = form { std::ptr::from_ref(numbers) } else { std::ptr::null() };
-        let draw = Draw { base, at, program, words: self.first_words, views: self.first_views };
+        let draw = Draw { base, at, program, words: self.first_words, views: self.first_views, addrs: self.first_addrs };
         if program.is_null() {
             // SAFETY: the caller's.
             unsafe { corners.draw(list, &r.signatures[3], &mut self.front, draw) };
@@ -2662,7 +2664,11 @@ impl Recorder {
                     None => 0,
                 };
                 shifts |= ((va % 16 / 4) as u32) << (2 * v.shift_index);
-                self.set(list, n, v.param, Kind::Shader, if va == 0 { nothing } else { va & !15 });
+                let bound = if va == 0 { nothing } else { va & !15 };
+                if self.wanted && stage.stage == super::desc::Stage::Vertex && v.shift_index == 0 {
+                    self.first_addrs[2] = bound;
+                }
+                self.set(list, n, v.param, Kind::Shader, bound);
             }
             for v in &stage.structures {
                 let at = roots.table_at(v.slot).map_or(0, |i| self.structure_of(n, i, v.entry));
@@ -2691,7 +2697,11 @@ impl Recorder {
                         r.why_of("a program's constants that are nowhere", || format!("entry {} of table {}: {:?} says {}", v.entry, v.slot, c.map(|c| (c.slot, c.short)), r.of_record(c.map_or(0, |c| c.record))));
                     }
                 }
-                self.set(list, n, v.param, Kind::Constants, if va == 0 { nothing } else { va });
+                let bound = if va == 0 { nothing } else { va };
+                if self.wanted && stage.stage == super::desc::Stage::Vertex && v.register == 128 {
+                    self.first_addrs[3] = bound;
+                }
+                self.set(list, n, v.param, Kind::Constants, bound);
             }
             for (all, (first, count), values, kind) in
                 [(&stage.root_srvs, roots.shader, shader, Kind::Shader), (&stage.root_uavs, roots.unordered, unordered, Kind::Unordered)]
@@ -2704,7 +2714,15 @@ impl Recorder {
                         self.reach("a root address", address, 4);
                         va = r.space.va(address);
                     }
-                    self.set(list, n, v.param, kind, if va == 0 { nothing } else { va });
+                    let bound = if va == 0 { nothing } else { va };
+                    if self.wanted && stage.stage == super::desc::Stage::Vertex && matches!(kind, Kind::Shader) {
+                        match v.slot {
+                            2 => self.first_addrs[0] = bound,
+                            3 => self.first_addrs[1] = bound,
+                            _ => {}
+                        }
+                    }
+                    self.set(list, n, v.param, kind, bound);
                 }
             }
             if !stage.root_cbvs.is_empty() {

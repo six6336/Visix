@@ -99,6 +99,8 @@ pub(super) const GROUPS: u32 = 65535;
 pub(super) const WORDS: usize = 32;
 /// Views of the mesh program's (t0 on, space 2) the program that writes the numbers may read.
 pub(super) const VIEWS: usize = 8;
+/// Root descriptors in space 1 that Darner's mesh/numbers programs may read: t2, t3, t128 (SRVs) and b128 (CBV).
+pub(super) const ADDRS: usize = 4;
 /// Readings of the counter that are under way, and how many frames after its list a reading is looked at; the frames whose first reading is known.
 const READINGS: usize = 4096;
 const LATE: u64 = 4;
@@ -132,6 +134,8 @@ pub(super) struct Draw {
     /// The words of its mesh program, and the slots of its views ([`NULL`]: none).
     pub(super) words: [u32; WORDS],
     pub(super) views: [u32; VIEWS],
+    /// Root GPU addresses in space 1: `[t2, t3, t128, b128]`.
+    pub(super) addrs: [u64; ADDRS],
 }
 
 /// What stands in front of the list that is being recorded.
@@ -394,7 +398,7 @@ impl Corners {
             list.SetComputeRootUnorderedAccessView(2, self.va + NUMBERS);
             list.SetComputeRootShaderResourceView(3, slots);
             // Only what another draw changed is set again.
-            let (mut program, mut words, mut shown) = (std::ptr::null(), None::<&[u32; WORDS]>, [u32::MAX; VIEWS]);
+            let (mut program, mut words, mut shown, mut shown_addrs) = (std::ptr::null(), None::<&[u32; WORDS]>, [u32::MAX; VIEWS], [0u64; ADDRS]);
             for (slot, d) in front.draws.iter().filter(|(_, d)| !d.program.is_null()) {
                 if program != d.program {
                     program = d.program;
@@ -416,6 +420,17 @@ impl Corners {
                     if *was != now {
                         *was = now;
                         list.SetComputeRootDescriptorTable(5 + n as u32, views.card(now));
+                    }
+                }
+                for (n, (was, &now)) in shown_addrs.iter_mut().zip(&d.addrs).enumerate() {
+                    if *was != now && now != 0 {
+                        *was = now;
+                        let param = 5 + VIEWS as u32 + n as u32;
+                        if n < 3 {
+                            list.SetComputeRootShaderResourceView(param, now);
+                        } else {
+                            list.SetComputeRootConstantBufferView(param, now);
+                        }
                     }
                 }
                 list.SetComputeRoot32BitConstants(4, 1, std::ptr::from_ref(slot).cast(), 0);
@@ -570,9 +585,13 @@ fn constants(register: u32, space: u32, count: u32) -> D3D12_ROOT_PARAMETER1 {
     parameter(D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, D3D12_ROOT_PARAMETER1_0 { Constants: of })
 }
 
-fn view(kind: D3D12_ROOT_PARAMETER_TYPE, register: u32) -> D3D12_ROOT_PARAMETER1 {
-    let of = D3D12_ROOT_DESCRIPTOR1 { ShaderRegister: register, RegisterSpace: 7, Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
+fn view_in(kind: D3D12_ROOT_PARAMETER_TYPE, register: u32, space: u32) -> D3D12_ROOT_PARAMETER1 {
+    let of = D3D12_ROOT_DESCRIPTOR1 { ShaderRegister: register, RegisterSpace: space, Flags: D3D12_ROOT_DESCRIPTOR_FLAG_DATA_VOLATILE };
     parameter(kind, D3D12_ROOT_PARAMETER1_0 { Descriptor: of })
+}
+
+fn view(kind: D3D12_ROOT_PARAMETER_TYPE, register: u32) -> D3D12_ROOT_PARAMETER1 {
+    view_in(kind, register, 7)
 }
 
 fn table(range: &D3D12_DESCRIPTOR_RANGE1) -> D3D12_ROOT_PARAMETER1 {
@@ -622,6 +641,10 @@ pub(super) fn signature() -> Result<Vec<u8>, String> {
         constants(1, 7, 2),
     ];
     params.extend(views.iter().map(table));
+    params.push(view_in(D3D12_ROOT_PARAMETER_TYPE_SRV, 2, 1));
+    params.push(view_in(D3D12_ROOT_PARAMETER_TYPE_SRV, 3, 1));
+    params.push(view_in(D3D12_ROOT_PARAMETER_TYPE_SRV, 128, 1));
+    params.push(view_in(D3D12_ROOT_PARAMETER_TYPE_CBV, 128, 1));
     serialize(&params, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED)
 }
 

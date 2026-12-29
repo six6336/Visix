@@ -86,6 +86,7 @@ pub struct RootView {
 /// The constant view at an entry of a table, as a root constant view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableCbv {
+    pub register: u8,
     pub slot: u8,
     pub entry: u32,
     pub param: u32,

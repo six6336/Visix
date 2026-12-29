@@ -115,7 +115,7 @@ fn only_a_list_that_is_too_large_for_the_ring_counts() {
         }
     };
     let now = || (corners.off(), corners.limit.load(Relaxed), corners.counts.cut.load(Relaxed));
-    let full = |draws: usize| corners.full(&Front { draws: vec![(0, Draw { base: 0, at: 0, program: std::ptr::null(), words: [0; WORDS], views: [0; VIEWS] }); draws], ..Default::default() });
+    let full = |draws: usize| corners.full(&Front { draws: vec![(0, Draw { base: 0, at: 0, program: std::ptr::null(), words: [0; WORDS], views: [0; VIEWS], addrs: [0; ADDRS] }); draws], ..Default::default() });
     let all = DRAWS as u32;
 
     // Four lists with 0.43 of the ring each, together 1.7 of it.
