@@ -595,7 +595,10 @@ pub fn compile_everything(places: &Places, threads: usize) -> Result<(), String>
     let (compiled, _, drawn) = kept(device, graphics, folder(places).as_deref());
     let compiled = compiled.ok_or("PC renderer: pipelines cannot be kept")?;
     let finished = finished(device, folder(places).as_deref());
-    let pack = Pack::open(&places.programs)?.with_others(std::env::var_os("DARNER_PC_RENDER_SWAP").map(Into::into)).with_more(&places.more());
+    let pack = Pack::open(&places.programs)?
+        .with_others(std::env::var_os("DARNER_PC_RENDER_SWAP").map(Into::into))
+        .with_more(&places.more())
+        .with_vertices(super::corners::Vertices::asked());
     pack.read_ahead();
     let pack = Arc::new(pack);
     let broken = known_broken(device, folder(places).as_deref());
