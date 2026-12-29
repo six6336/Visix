@@ -315,8 +315,16 @@ unsafe fn sum(address: u64, size: u32) -> u64 {
 /// What a slot's view shows, alive as long as the slot says so.
 #[derive(Clone)]
 enum Keep {
-    Ours(Arc<Tex>),
+    Ours(Arc<Tex>, Own),
     File(FileTexture),
+}
+
+/// What a view of a texture of ours was asked for with ([`Views::own`]): it is asked for once more when that texture goes to rest.
+#[derive(Clone, Copy)]
+struct Own {
+    object: usize,
+    words: Option<[u32; 10]>,
+    unordered: bool,
 }
 
 /// How long work that is done only once waits for a texture whose bytes are on their way ([`Views::bring`]).
@@ -440,6 +448,8 @@ pub(crate) struct Views {
     whose: Box<[AtomicU64]>,
     /// Which slots wait for a texture of the files ([`COMING`]). Whoever writes one has [`Places::making`] of the slot.
     waits: Box<[AtomicU32]>,
+    /// The number of our texture each persistent slot shows (0: none), for [`Self::rest`].
+    texture_of: Box<[AtomicU32]>,
     keeps: Box<[Mutex<Map<u32, Keep>>]>,
     /// What was written over, until no list reads it.
     old: Mutex<VecDeque<(u64, Keep)>>,
@@ -498,6 +508,7 @@ impl Views {
             turns: (0..TITLE).map(|_| AtomicU32::new(0)).collect(),
             whose: (0..TITLE).map(|_| AtomicU64::new(0)).collect(),
             waits: (0..TITLE).map(|_| AtomicU32::new(0)).collect(),
+            texture_of: (0..TITLE).map(|_| AtomicU32::new(0)).collect(),
             keeps: (0..SHARDS).map(|_| Mutex::default()).collect(),
             old: Mutex::new(VecDeque::new()),
             frame: AtomicU64::new(0),
@@ -911,6 +922,10 @@ impl Views {
 
     /// The slot shows something else from now on: what it showed goes when no list reads it. Its turn.
     fn turn(&self, slot: u32, keep: Option<Keep>) -> u32 {
+        let of = if let Some(Keep::Ours(t, _)) = &keep { t.id } else { 0 };
+        if let Some(texture) = self.texture_of.get(slot as usize) {
+            texture.store(of, Relaxed);
+        }
         // (A draw's view is gone before any texture it can show.)
         if Self::of_ring(slot) {
             return 0;
@@ -1019,9 +1034,9 @@ impl Views {
         // (Most show buffers, or a file's texture that is gone already.)
         match self.keeps[place as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner()).get(&place) {
             None => return,
-            Some(Keep::Ours(t)) if Arc::strong_count(t) == 1 => {
+            Some(Keep::Ours(t, _)) if Arc::strong_count(t) == 1 => {
                 self.counts.ended.fetch_add(1, Relaxed);
-                self.counts.ended_bytes.fetch_add(t.bytes, Relaxed);
+                self.counts.ended_bytes.fetch_add(t.held_bytes(), Relaxed);
             }
             Some(_) => {}
         }
@@ -1038,7 +1053,7 @@ impl Views {
     pub(crate) fn let_go_of(&self, these: &HashSet<u32>) {
         // Copies of views that were made for a draw may show them too.
         self.went.fetch_add(1, Relaxed);
-        let is = |k: &Keep| matches!(k, Keep::Ours(t) if these.contains(&t.id));
+        let is = |k: &Keep| matches!(k, Keep::Ours(t, _) if these.contains(&t.id));
         let shard = |slot: u32| self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
         let slots: Vec<u32> = (0..SHARDS as u32).flat_map(|n| shard(n).iter().filter(|(_, k)| is(k)).map(|(&slot, _)| slot).collect::<Vec<_>>()).collect();
         for slot in slots {
@@ -1057,6 +1072,32 @@ impl Views {
         };
         // (Released outside the lock.)
         drop(gone);
+    }
+
+    /// These textures of ours (by their numbers) were taken from their objects because they rest ([`super::rest`]): what shows one shows nothing, and
+    /// waits for the next as for a first one ([`Self::born`]). (Lists on their way may show it still: it is kept for those as any other.)
+    pub(crate) fn rest(&self, these: &HashSet<u32>) {
+        // Copies of views that were made for a draw may show them too.
+        self.went.fetch_add(1, Relaxed);
+        for (slot, of) in (0..TITLE).zip(&self.texture_of) {
+            if !these.contains(&of.load(Relaxed)) {
+                continue;
+            }
+            {
+                let _making = self.places.making(slot);
+                // (Somebody may have written another view there meanwhile.)
+                let own = match self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner()).get(&slot) {
+                    Some(Keep::Ours(t, own)) if these.contains(&t.id) => *own,
+                    _ => continue,
+                };
+                match resources::what(own.object) {
+                    Some(What::Texture { desc, .. }) => self.own(slot, own.object, &desc, own.words.as_ref(), own.unordered),
+                    // (The object is on its way out: its places are emptied by whoever has them.)
+                    _ => continue,
+                }
+            }
+            self.tell_borrowers(slot);
+        }
     }
 
     /// Writes the view the record of `place` speaks of, at `record`, into the place's own slot.
@@ -1331,7 +1372,7 @@ impl Views {
         }
         let shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
         shard.get(&slot).map(|k| match k {
-            Keep::Ours(t) => format!("tex{}", t.id),
+            Keep::Ours(t, _) => format!("tex{}", t.id),
             Keep::File(t) => super::listing::file(t),
         })
     }
@@ -1438,7 +1479,9 @@ impl Views {
     /// A view of a texture the game draws into.
     pub(super) fn own(&self, slot: u32, object: usize, shape: &[u32; 14], words: Option<&[u32; 10]>, unordered: bool) {
         self.counts.ours.fetch_add(1, Relaxed);
-        let mut tex = self.textures.fitting(object, shape);
+        // (What shaders write of a depth texture is another one, which is made when they first do.)
+        let there = || self.textures.fitting(object, shape).filter(|t| !(unordered && t.lacks_twin()));
+        let mut tex = there();
         if tex.is_none() {
             let nothing = || self.null(slot, words.map_or(4, |w| w[1].clamp(2, 10)));
             if !Self::of_ring(slot) {
@@ -1446,7 +1489,7 @@ impl Views {
                 nothing();
                 let mut unborn = self.unborn();
                 // (Whoever makes it now puts it into the books first and looks here after that.)
-                tex = self.textures.fitting(object, shape);
+                tex = there();
                 if tex.is_none() {
                     let its = unborn.entry(object).or_default();
                     if its.len() > 64 {
@@ -1458,14 +1501,16 @@ impl Views {
             } else if unordered {
                 // (The draw this view is for writes it.)
                 tex = self.textures.of(object, shape);
+                tex.iter().for_each(|t| self.textures.twinned(object, t));
             } else {
                 return nothing();
             }
         }
+        let asked = words.copied();
         match tex.as_ref().and_then(|t| t.view(words, unordered)) {
             Some((words, part)) => {
                 let tex = tex.expect("it has a view");
-                self.turn(slot, Some(Keep::Ours(tex.clone())));
+                self.turn(slot, Some(Keep::Ours(tex.clone(), Own { object, words: asked, unordered })));
                 self.texture(slot, tex.viewed(unordered, part.plane), Some(&words), unordered);
             }
             None => {
@@ -1541,6 +1586,9 @@ impl Views {
         match &what {
             Some(t) => self.texture(slot, t.resource(), Some(&t.words), false),
             None => self.null(slot, 4),
+        }
+        if let Some(texture) = self.texture_of.get(slot as usize) {
+            texture.store(0, Relaxed);
         }
         let before = {
             let mut shard = self.keeps[slot as usize % SHARDS].lock().unwrap_or_else(|e| e.into_inner());
@@ -2153,6 +2201,94 @@ mod tests {
                 }
             }
         }
+        assert_eq!(gpu.complaints(), Vec::<String>::new());
+        // SAFETY: a plain question.
+        unsafe { gpu.device.GetDeviceRemovedReason() }.expect("the card is there");
+    }
+
+    /// Two of the engine's pool lie on one page and are used by turns. The one whose turn is long over goes while memory is short: its places show
+    /// nothing, lists on their way keep it, and when it is used again the same places show the new one.
+    #[test]
+    fn a_picture_at_rest_goes_and_its_places_show_the_next_one() {
+        use crate::render::resources::tests::plain;
+        use crate::render::rest::{self, Left};
+        use crate::system::memory;
+        let Some(gpu) = Gpu::get() else { return };
+        struct ResetRest;
+        impl Drop for ResetRest {
+            fn drop(&mut self) {
+                rest::TEST_ON.set(None);
+            }
+        }
+        let _reset = ResetRest;
+        rest::TEST_ON.set(Some(true));
+        let space = Arc::new(Space::new(&gpu.device).expect("space"));
+        let textures = Arc::new(Textures::new(&gpu.device).expect("textures"));
+        let tables = Arc::new(Mapped::new(&gpu.device, WORDS + 65536).expect("tables"));
+        let v = Views::new(&gpu.device, space, textures.clone(), tables, Files::new(&gpu.device).expect("the books")).expect("views");
+        let of = Arc::downgrade(&v);
+        textures.on_birth(Box::new(move |object| of.upgrade().expect("the views").born(object)));
+        let of = Arc::downgrade(&v);
+        textures.on_rest(Box::new(move |these| of.upgrade().expect("the views").rest(these)));
+        // A depth texture shaders write as well, and a target; the third lies in the pool alone, the fourth not at all.
+        let depth = [3, 0, 0, 0, 256, 0, 256, 1 | 1 << 16, 20, 1, 0, 0, 6, 0];
+        let target = [3, 0, 0, 0, 256, 0, 256, 1 | 1 << 16, 28, 1, 0, 0, 1, 0];
+        let pool = memory::pool_range(16 << 20) as u64;
+        let at = |n: u64| pool + n * (4 << 20);
+        for (n, first) in [(0, 100), (1, 100), (2, 300)] {
+            (0..64).for_each(|page| memory::lay_pool_page(at(n) + page * 65536, first + page));
+        }
+        let objects = [plain(depth, at(0)), plain(target, at(1)), plain(target, at(2)), plain(target, 0x5000_0000)];
+        objects.iter().zip([at(0), at(1), at(2), 0x5000_0000]).for_each(|(&object, address)| textures.made_at(address, object));
+        let [first, second, alone, elsewhere] = objects;
+        let texels = [21, 4, 0x1688, 0, 0, 1, 0, 0, 0, 0];
+        v.own(101, first, &depth, Some(&texels), false);
+        v.own(102, first, &depth, None, true);
+        assert!(v.shown(101).is_none(), "nothing was done with it yet");
+        let was = textures.of(first, &depth).expect("a texture");
+        [(second, target), (alone, target), (elsewhere, target)].iter().for_each(|(o, shape)| drop(textures.of(*o, shape).expect("a texture")));
+        for (slot, object) in [(103, second), (104, alone), (105, elsewhere)] {
+            v.own(slot, object, &target, None, false);
+        }
+        assert_eq!([101, 103, 104, 105].map(|slot| v.shown(slot).is_some()), [true; 4], "{}", v.line());
+        // Shaders have written nothing so far, so there is nothing they could: a depth texture costs no more than itself.
+        assert!(v.shown(102).is_none() && was.lacks_twin());
+        let bytes = textures.bytes_there();
+        textures.twinned(first, &was);
+        assert!(v.shown(102).is_some() && !was.lacks_twin() && textures.bytes_there() > bytes);
+        let id = was.id;
+        let was = {
+            let held = was;
+            Arc::downgrade(&held)
+        };
+        // The second goes on being used. (By the clock it would take five seconds.)
+        let look = |short: bool| {
+            for _ in 0..200 {
+                drop(textures.of(second, &target));
+                textures.rest.hurry();
+                textures.let_rest(if short { Left::Short } else { Left::Enough });
+            }
+        };
+        look(false);
+        assert_eq!(textures.all().len(), 4, "there is room: {}", textures.line());
+        look(true);
+        assert_eq!(textures.all().len(), 3, "{}", textures.line());
+        assert!(textures.all().iter().all(|(o, _)| *o != first));
+        assert_eq!([101, 102, 103, 104, 105].map(|slot| v.shown(slot).is_some()), [false, false, true, true, true]);
+        // What the card may still read is there for some frames, and then it is not.
+        assert!(was.strong_count() > 0);
+        (0..=2 * FRAMES).for_each(|_| {
+            textures.frame();
+            v.frame();
+        });
+        assert_eq!(was.strong_count(), 0, "its memory went back");
+        // Used again.
+        let next = textures.of(first, &depth).expect("a texture");
+        assert!(next.id != id && v.shown(101) == Some(format!("tex{}", next.id)), "{:?}", v.shown(101));
+        assert!(v.shown(102).is_none());
+        textures.twinned(first, &next);
+        assert_eq!(v.shown(102), v.shown(101));
+        assert!(textures.line().contains("1 went for want of room") && textures.line().contains("1 came back"), "{}", textures.line());
         assert_eq!(gpu.complaints(), Vec::<String>::new());
         // SAFETY: a plain question.
         unsafe { gpu.device.GetDeviceRemovedReason() }.expect("the card is there");

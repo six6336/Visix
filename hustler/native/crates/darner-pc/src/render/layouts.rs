@@ -434,7 +434,7 @@ impl Tracker {
             }
         }
         let resource = windows::core::Interface::as_raw(&state.tex.resource) as usize;
-        let twins = state.tex.twins.each_ref().map(|t| t.as_ref().map_or(0, |t| windows::core::Interface::as_raw(t) as usize));
+        let twins = [0, 1].map(|plane| state.tex.twin(plane).map_or(0, |t| windows::core::Interface::as_raw(t) as usize));
         let of = [mips, slices];
         if alike {
             let whole = range == Range::whole(&state.tex);
@@ -688,7 +688,9 @@ mod tests {
     use crate::render::textures::{DEPTH, Shape, TARGET, Textures, UNORDERED};
 
     fn texture(textures: &Textures, mips: u32, slices: u32, format: u32, flags: u32) -> Arc<Tex> {
-        Arc::new(textures.make(Shape { dimension: 3, width: 64, height: 64, depth: slices, mips, format, samples: 1, flags }).expect("a texture"))
+        let tex = textures.make(Shape { dimension: 3, width: 64, height: 64, depth: slices, mips, format, samples: 1, flags }).expect("a texture");
+        textures.twinned(0, &tex);
+        Arc::new(tex)
     }
 
     #[test]
@@ -876,7 +878,7 @@ mod tests {
         let device = &gpu.device;
         let textures = Textures::new(device).expect("textures");
         let tex = texture(&textures, 1, 3, 53, DEPTH | UNORDERED);
-        let twin = tex.twins[0].clone().expect("one for shaders to write");
+        let twin = tex.twin(0).cloned().expect("one for shaders to write");
         let bytes = crate::render::testgpu::committed(device, D3D12_HEAP_TYPE_DEFAULT, 6 * SLICE, D3D12_RESOURCE_FLAG_NONE);
         let texels: Vec<u8> = (0..3 * SLICE / 2).flat_map(|i| ((i * 37 + 11) as u16).to_le_bytes()).collect();
         gpu.write_buffer(&bytes, 0, &texels);

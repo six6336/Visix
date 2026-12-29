@@ -714,6 +714,9 @@ impl Recorder {
                 return Ok(Side::Rows(object, address, [u32::from(get::<u8>(object + 0x42)).max(1), slices.max(1), planes]));
             }
             if let Some(t) = r.textures.get(api) {
+                if written {
+                    r.textures.is_written(&t);
+                }
                 return Ok(Side::Ours(t));
             }
             let Some(What::Texture { desc, address }) = resources::what(api) else { return Err("a texture that is none".into()) };

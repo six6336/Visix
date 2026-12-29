@@ -281,6 +281,12 @@ impl Renderer {
                 views.born(object);
             }
         }));
+        let of = Arc::downgrade(&views);
+        textures.on_rest(Box::new(move |these| {
+            if let Some(views) = of.upgrade() {
+                views.rest(these);
+            }
+        }));
         let of = Arc::downgrade(&space);
         textures.on_leaving(Box::new(move |address, len| {
             if let Some(space) = of.upgrade() {
@@ -325,13 +331,19 @@ impl Renderer {
     /// The texture of an object, if something was done with it so far or is now (`written`: shaders are to write it).
     pub(crate) fn texture(&self, object: usize, written: bool) -> Option<Arc<Tex>> {
         let there = self.textures.get(object);
+        if let Some(t) = there.as_ref().filter(|_| written) {
+            self.textures.is_written(t);
+            self.textures.twinned(object, t);
+        }
         if there.is_some() || !written {
             return there;
         }
-        match resources::what(object) {
-            Some(What::Texture { desc, .. }) if Shape::of(&desc).drawn() => self.textures.of(object, &desc),
-            _ => None,
-        }
+        let made = match resources::what(object) {
+            Some(What::Texture { desc, .. }) if Shape::of(&desc).drawn() => self.textures.of(object, &desc)?,
+            _ => return None,
+        };
+        self.textures.twinned(object, &made);
+        Some(made)
     }
 
     /// The texture of the API object `object` is one the card writes: what is in it is in ours, and not in the title's memory.
@@ -445,6 +457,7 @@ impl Renderer {
         self.kept.frame();
         self.uploads.frame();
         self.space.frame();
+        self.textures.let_rest(super::rest::Left::now());
         self.textures.frame();
         self.views.frame();
         self.rays.frame();

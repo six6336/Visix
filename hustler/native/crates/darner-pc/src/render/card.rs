@@ -151,15 +151,25 @@ pub(super) fn memory_used() -> Option<[u64; 2]> {
 /// So much of what Windows gives us is left free, or the card's memory is short.
 const SHORT: u64 = 768 << 20;
 static IS_SHORT: AtomicBool = AtomicBool::new(false);
+/// With less than this it is nearly used up: soon Windows puts some of it away, and what a frame needs comes back over the bus.
+const TIGHT: u64 = 256 << 20;
+static IS_TIGHT: AtomicBool = AtomicBool::new(false);
 
 /// A frame ended: whether the card's memory is short is looked at anew.
 pub(super) fn look() {
-    IS_SHORT.store(memory_used().is_some_and(|[used, room]| used + SHORT > room), Relaxed);
+    let memory = memory_used();
+    IS_SHORT.store(memory.is_some_and(|[used, room]| used + SHORT > room), Relaxed);
+    IS_TIGHT.store(memory.is_some_and(|[used, room]| used + TIGHT > room), Relaxed);
 }
 
 /// Whether the card's memory is short: what is only kept for the next one who might want it goes back at once then.
 pub(super) fn short() -> bool {
     IS_SHORT.load(Relaxed)
+}
+
+/// Whether it is nearly used up: then what may be wanted again goes as well.
+pub(super) fn tight() -> bool {
+    IS_TIGHT.load(Relaxed)
 }
 
 /// What is kept for so long with nothing in it is not wanted any more.

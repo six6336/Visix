@@ -314,6 +314,12 @@ From **Tequila** 0.7.2 by **Xmarc** (`github.com/recompdev/tequila`, GPL-3.0-or-
 - From **VODKA Continued** (`git.gtahub.st/ClemEsBot1/vodka-continued`, PR #634, GPL-3.0-or-later), patch and tests by **awwab12** via **Shorty**: stop streamed textures looping endlessly between heaps when free stretches in other heaps are too fragmented (`render/files_card.rs`).
 - From **SlopFactory** (`git.gtahub.st/slopfactory/slopfactory`, v0.1.1, `74dad36`, GPL-3.0-or-later): opt-in `stays_as_compiled` (`D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK`) to disable driver background shader recompilation during play (`render/driver.rs`, `render/start.rs`).
 
+## 1.0.6 (29 December 2026)
+
+From **tequila** by **Ememas07** (`Ememas07/tequila`, commits `2e1260be` and `ecb045d3`, GPL-3.0-or-later; itself after Tequila's `coldtargets.rs`), adapted for Visix Hustler (opt-in via `DARNER_PC_RENDER_REST=1`, off by default):
+
+- Evicting resting render-target pool textures whose pages have been overwritten when card memory is short (`card::short` / `card::tight`), keeping textures that came back until card memory is nearly exhausted, and deferring depth-texture UAV twin creation until shaders actually write them (`render/rest.rs`, `render/textures.rs`, `render/views.rs`, `render/layouts.rs`, `render/recorder.rs`, `render/transfer.rs`, `render/card.rs`, `system/memory.rs`).
+
 ## The PS5 Pro preset
 
 The "PS5 Pro (by feroz)" graphics preset, in the launcher and in the F10 menu, has the values of the
