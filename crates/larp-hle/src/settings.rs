@@ -171,8 +171,12 @@ fn output_size_alias(text: &str) -> &str {
     let t = text.trim();
     if t.eq_ignore_ascii_case("4k") || t.eq_ignore_ascii_case("2160p") {
         "3840x2160"
+    } else if t.eq_ignore_ascii_case("1600p") {
+        "2560x1600"
     } else if t.eq_ignore_ascii_case("1440p") {
         "2560x1440"
+    } else if t.eq_ignore_ascii_case("1200p") {
+        "1920x1200"
     } else if t.eq_ignore_ascii_case("1080p") {
         "1920x1080"
     } else if t.eq_ignore_ascii_case("936p") {
@@ -1273,8 +1277,12 @@ mod tests {
                 .flatten()
                 .map(|idx| size_of(res.choices[idx].value))
         };
+        assert_eq!(parsed_dims("2560x1600"), Some((2560, 1600)));
+        assert_eq!(parsed_dims("1600p"), Some((2560, 1600)));
         assert_eq!(parsed_dims("2560x1440"), Some((2560, 1440)));
         assert_eq!(parsed_dims("1440p"), Some((2560, 1440)));
+        assert_eq!(parsed_dims("1920x1200"), Some((1920, 1200)));
+        assert_eq!(parsed_dims("1200p"), Some((1920, 1200)));
         assert_eq!(parsed_dims("1080P"), Some((1920, 1080)));
         assert_eq!(parsed_dims("936p"), Some((1664, 936)));
         assert_eq!(parsed_dims("720p"), Some((1280, 720)));
