@@ -119,23 +119,23 @@ fn only_a_list_that_is_too_large_for_the_ring_counts() {
     let all = DRAWS as u32;
 
     // Four lists with 0.43 of the ring each, together 1.7 of it.
-    frames(12, 4, 100, 375);
+    frames(12, 4, 100, 187);
     assert!(corners.counts.most.load(Relaxed) > u64::from(ROOM) * 3 / 2, "{}", corners.line());
     // (A draw whose piece would lie over the ring's end takes another one.)
-    let most = corners.counts.most_of_list.load(Relaxed) / (375 * 384);
+    let most = corners.counts.most_of_list.load(Relaxed) / (187 * 384);
     assert!((100..104).contains(&most), "{}", corners.line());
     assert_eq!(now(), (false, all, 0), "{}", corners.line());
 
-    // One list with 0.6 of it, 400 draws: from then on they end after 166. When there is none for a while, they get longer again.
-    frames(1, 1, 400, 131);
+    // One list with 0.6 of it, 400 draws: from then on they end after 165. When there is none for a while, they get longer again.
+    frames(1, 1, 400, 66);
     frames(LATE as u32 + 1, 1, 10, 5);
-    assert_eq!(now(), (false, 166, 1), "{}", corners.line());
-    assert_eq!([165, 166].map(full), [false, true]);
+    assert_eq!(now(), (false, 165, 1), "{}", corners.line());
+    assert_eq!([164, 165].map(full), [false, true]);
     frames(CALM + 1, 1, 10, 5);
-    assert_eq!(now(), (false, 332, 1), "{}", corners.line());
+    assert_eq!(now(), (false, 330, 1), "{}", corners.line());
 
     // Three draws that alone take more than the ring cannot be helped.
-    frames(1, 1, 3, 65535);
+    frames(1, 1, 3, 21845);
     frames(LATE as u32 + 1, 1, 10, 5);
     assert!(corners.off(), "{}", corners.line());
     let said = gpu.complaints();

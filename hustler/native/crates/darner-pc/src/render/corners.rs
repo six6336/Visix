@@ -87,14 +87,14 @@ const STRETCH: u32 = 64;
 const COUNTER: u64 = SLOTS * SLOT;
 const NUMBERS: u64 = COUNTER + (64 << 10);
 /// Words of the ring (the program that makes the arguments has this number too).
-const ROOM: u32 = 1 << 25;
+const ROOM: u32 = 1 << 24;
 const TRIANGLES: u32 = 128;
 /// Set in a slot's number: its draw is of a mesh program in quarters (the program that makes the arguments has this bit too).
 const IN_QUARTERS: u32 = 1 << 31;
 /// The most draws of a list in front.
 pub(super) const DRAWS: usize = 4096;
-/// The most groups of a draw: what a mesh draw may have.
-pub(super) const GROUPS: u32 = 65535;
+/// The most groups of a draw: half of the 64 MiB ring (21,845 * 384 <= ROOM / 2), so a wrap fits in one step.
+pub(super) const GROUPS: u32 = 21845;
 /// Words of the mesh program's constants, at most.
 pub(super) const WORDS: usize = 32;
 /// Views of the mesh program's (t0 on, space 2) the program that writes the numbers may read.

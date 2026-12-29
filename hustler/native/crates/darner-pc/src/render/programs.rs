@@ -140,9 +140,28 @@ impl Programs {
         Programs { drawn, ..self }
     }
 
+    fn prepare_one(&self, of: &Pipeline, quad: bool) {
+        if let Some(VertexForms { draws, writes }) = self.pipelines.vertex_forms_of(of) {
+            let _ = self.pipelines.drawing_for(&draws, quad, name_of(of, quad), true);
+            if let Some(writes) = writes {
+                let _ = self.pipelines.prepare(&writes, false);
+            }
+        } else {
+            let _ = self.pipelines.prepare(of, quad);
+        }
+    }
+
+    fn is_kept_on_disk(&self, of: &Pipeline, quad: bool) -> bool {
+        let ready = |p: &Pipeline, q: bool| self.pipelines.missing(p, q).is_ok_and(|(what, _)| what == super::pipelines::Missing::Nothing);
+        match self.pipelines.vertex_forms_of(of) {
+            Some(VertexForms { draws, writes }) => ready(&draws, quad) && writes.as_ref().is_none_or(|w| ready(w, false)),
+            None => ready(of, quad),
+        }
+    }
+
     /// Makes what was drawn with in earlier runs, the first of `before` first, and leaves room for what is new. (Behind what a draw waits for.)
     pub(crate) fn ahead(&self, before: &[Wanted]) {
-        before.iter().take(self.pipelines.most() * 3 / 4).for_each(|(of, quad)| drop(self.pipelines.prepare(of, *quad)));
+        before.iter().take(self.pipelines.most() * 3 / 4).for_each(|(of, quad)| self.prepare_one(of, *quad));
     }
 
     /// Makes what runs usually draw with ([`super::usual`]), as far as the room of [`Self::ahead`] goes, behind the `before` of this PC's own runs.
@@ -151,16 +170,25 @@ impl Programs {
         let room = (self.pipelines.most() * 3 / 4).saturating_sub(before.len());
         let mut all = super::usual::wanted(lists, before);
         // (One that is not on disk would be compiled beside the game. That is for the step before play.)
-        all.retain(|(of, quad)| self.pipelines.missing(of, *quad).is_ok_and(|(what, _)| what == super::pipelines::Missing::Nothing));
+        all.retain(|(of, quad)| self.is_kept_on_disk(of, *quad));
         all.truncate(room);
-        all.iter().for_each(|(of, quad)| drop(self.pipelines.prepare(of, *quad)));
+        all.iter().for_each(|(of, quad)| self.prepare_one(of, *quad));
         all.len()
     }
 
     /// Has the driver compile what is in this PC's own list ([`super::met`]) and not kept yet: some pipelines more after each run. How many that were.
     pub(crate) fn keep(&self, list: &Path) -> usize {
         let all = created::pipelines(list).unwrap_or_default();
-        all.iter().filter(|of| self.pipelines.keep(of, false) == Ok(true)).count()
+        all.iter()
+            .filter(|of| match self.pipelines.vertex_forms_of(of) {
+                Some(VertexForms { draws, writes }) => {
+                    let a = self.pipelines.keep(&draws, false) == Ok(true);
+                    let b = writes.as_ref().is_some_and(|w| self.pipelines.keep(w, false) == Ok(true));
+                    a || b
+                }
+                None => self.pipelines.keep(of, false) == Ok(true),
+            })
+            .count()
     }
 
     /// A turn of the pipelines is over ([`Pipelines::turn`]). Now and then it is written down what was drawn with lately.
