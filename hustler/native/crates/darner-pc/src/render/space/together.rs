@@ -111,9 +111,9 @@ fn emptied(heaps: Vec<(u32, u32)>, spare: u32) -> Vec<u32> {
     plan(heaps, spare).going
 }
 
-/// On by default; `DARNER_PC_RENDER_SPACE_TOGETHER=0` (or `off`/`false`/`no`) turns it off.
+/// Off by default; `DARNER_PC_RENDER_SPACE_TOGETHER=1` (or `on`/`true`/`yes`) opts in.
 fn parse_on(raw: Option<&str>) -> bool {
-    !raw.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    raw.is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
 
 fn on() -> bool {
@@ -316,10 +316,11 @@ mod tests {
     use crate::render::testgpu::Gpu;
 
     #[test]
-    fn on_by_default_unless_disabled() {
-        assert!(on());
-        assert!(parse_on(None));
+    fn off_by_default_until_opted_in() {
+        assert!(!on());
+        assert!(!parse_on(None));
         assert!(parse_on(Some("1")));
+        assert!(parse_on(Some("on")));
         assert!(!parse_on(Some("0")));
         assert!(!parse_on(Some("off")));
         assert!(!parse_on(Some("FALSE")));

@@ -29,9 +29,9 @@ fn cs_ttas_spin_cap() -> Option<u32> {
     })
 }
 
-/// `LARP_TTAS_SPINFIX` (default on; `0`/`off`/`false`/`no` keeps the title's own).
+/// `DARNER_TTAS_SPINFIX` / `LARP_TTAS_SPINFIX` (default off; `1`/`on`/`true`/`yes` enables TTAS spinlock/MPMC patches).
 fn ttas_spinfix_requested(raw: Option<&str>) -> bool {
-    !raw.map(str::trim).is_some_and(|v| ["0", "off", "false", "no"].iter().any(|o| v.eq_ignore_ascii_case(o)))
+    raw.map(str::trim).is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|o| v.eq_ignore_ascii_case(o)))
 }
 
 struct SpinFixState {

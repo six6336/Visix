@@ -43,7 +43,7 @@ pub(super) fn with_its_own(device: &ID3D12Device) -> &'static str {
 
 /// Has the driver leave the programs as they are compiled (SlopFactory, entry 24).
 ///
-/// Only for play (called after `prepare::before_play`), and opt-in (`DARNER_PC_DRIVER_STAYS_COMPILED=1`, off by default).
+/// Only for play (called after `prepare::before_play`), on by default (`DARNER_PC_DRIVER_STAYS_COMPILED=0` disables).
 /// Windows allows disabling background processing only when Developer Mode is enabled; if refused, the caller logs and continues.
 pub(super) fn stays_as_compiled(device: &ID3D12Device) -> Result<(), String> {
     let device = device.cast::<ID3D12Device6>().map_err(err("a device whose driver can be told"))?;
@@ -60,11 +60,11 @@ pub(super) fn stays_as_compiled(device: &ID3D12Device) -> Result<(), String> {
 }
 
 pub(super) fn stays_as_compiled_wanted() -> bool {
-    parse_opt_in(std::env::var("DARNER_PC_DRIVER_STAYS_COMPILED").ok().as_deref())
+    parse_default_on(std::env::var("DARNER_PC_DRIVER_STAYS_COMPILED").ok().as_deref())
 }
 
-fn parse_opt_in(raw: Option<&str>) -> bool {
-    raw.map(str::trim).is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true"))
+fn parse_default_on(raw: Option<&str>) -> bool {
+    !raw.map(str::trim).is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"))
 }
 
 /// Tells the driver that nothing it has found out about the programs while they ran is of use any more. By that it compiles some of them again, on two
@@ -410,14 +410,14 @@ mod tests {
     }
 
     #[test]
-    fn stays_as_compiled_is_opt_in() {
-        assert!(!parse_opt_in(None));
-        assert!(!parse_opt_in(Some("")));
-        assert!(!parse_opt_in(Some("0")));
-        assert!(!parse_opt_in(Some("off")));
-        assert!(parse_opt_in(Some("1")));
-        assert!(parse_opt_in(Some(" 1 ")));
-        assert!(parse_opt_in(Some("on")));
-        assert!(parse_opt_in(Some("TRUE")));
+    fn stays_as_compiled_is_on_by_default() {
+        assert!(parse_default_on(None));
+        assert!(parse_default_on(Some("")));
+        assert!(parse_default_on(Some("1")));
+        assert!(parse_default_on(Some("on")));
+        assert!(!parse_default_on(Some("0")));
+        assert!(!parse_default_on(Some(" 0 ")));
+        assert!(!parse_default_on(Some("off")));
+        assert!(!parse_default_on(Some("FALSE")));
     }
 }

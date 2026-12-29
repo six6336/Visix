@@ -39,8 +39,9 @@ const GUARDS: &[(usize, &[u8])] = &[
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
+/// Default off; `DARNER_RT_FAR_OBJECTS=1` opts in.
 fn enabled() -> bool {
-    !std::env::var("DARNER_RT_FAR_OBJECTS").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "off" | "false" | "no"))
+    std::env::var("DARNER_RT_FAR_OBJECTS").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
 
 /// Whether these bytes are at `base + rva`.
@@ -78,7 +79,15 @@ unsafe extern "system" fn fill(tier: u32) {
 /// # Safety
 /// The program of this build is mapped at `base` and nothing of it runs yet.
 pub(super) unsafe fn install(hash: &str, base: usize) {
-    if hash != crate::title::BUILD || !enabled() {
+    if !enabled() {
+        return;
+    }
+    // SAFETY: forwarded from caller.
+    unsafe { install_unchecked(hash, base) };
+}
+
+unsafe fn install_unchecked(hash: &str, base: usize) {
+    if hash != crate::title::BUILD {
         return;
     }
     // SAFETY: the caller's.
@@ -124,14 +133,14 @@ mod tests {
                 std::ptr::copy_nonoverlapping(code.as_ptr(), base.wrapping_add(rva) as *mut u8, code.len());
             }
             // Wrong build leaves JUMP untouched.
-            install("another build", base);
+            install_unchecked("another build", base);
             assert!(matches(base, JUMP, &JUMP_CODE));
 
             // One mismatched guard byte leaves JUMP untouched.
             let bad = base.wrapping_add(0x326_2126) as *mut u8;
             let saved = *bad;
             *bad ^= 0xFF;
-            install(crate::title::BUILD, base);
+            install_unchecked(crate::title::BUILD, base);
             assert!(matches(base, JUMP, &JUMP_CODE));
             *bad = saved;
 
@@ -140,7 +149,8 @@ mod tests {
             std::ptr::copy_nonoverlapping(epilogue.as_ptr(), base.wrapping_add(FILL + GUARDS[1].1.len()) as *mut u8, epilogue.len());
 
             // All guards match: JUMP is patched to call `fill`.
-            install(crate::title::BUILD, base);
+            assert!(!enabled());
+            install_unchecked(crate::title::BUILD, base);
             assert!(!matches(base, JUMP, &JUMP_CODE));
 
             let patched: unsafe extern "system" fn(u32) = std::mem::transmute(base.wrapping_add(JUMP));

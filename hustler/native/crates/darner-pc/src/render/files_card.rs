@@ -187,9 +187,9 @@ fn turns(wanted: bool, left: i64, heap: u64) -> Option<bool> {
 }
 
 /// Whether `Card::choose` requires every live texture in a candidate heap to fit into an existing free stretch of another open card heap
-/// (VODKA Continued #634). On by default; `DARNER_PC_FILES_HEAPS_FIT=0` restores the previous total-free heuristic for A/B comparison.
+/// (VODKA Continued #634). Off by default; `DARNER_PC_FILES_HEAPS_FIT=1` opts in.
 fn heaps_fit_check() -> bool {
-    !std::env::var("DARNER_PC_FILES_HEAPS_FIT").is_ok_and(|v| v.trim() == "0")
+    std::env::var("DARNER_PC_FILES_HEAPS_FIT").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "on" | "true" | "yes"))
 }
 
 /// Whether there is a stretch for each of these in the heaps `others`, dealt out as [`Card::take`] does. (That enough is free in all says little: it
@@ -1360,16 +1360,19 @@ mod tests {
         let k = described(3, 2048, 2048, 1, 12, 98);
         let l = tiles::layout(&k).expect("a layout");
         let all: Vec<_> = (0..70).map(|_| Tex::new(&card, &k, &l, 0)).collect();
-        for (n, t) in all.iter().enumerate() {
-            card.send(Job { handle: n as u64, into: t.clone(), uploads: Vec::new(), kept: None, ahead: false, since: Instant::now() });
-        }
-        let (began, mut moved) = (Instant::now(), 0);
-        while began.elapsed() < Duration::from_secs(3) {
-            worker.turn(&card, &mut |d| moved += usize::from(matches!(d, Done::Moved(_))));
-            worker.wait(&card);
-        }
+        // Verify the #634 fit check directly (the runtime switch defaults off): 5 × 5.4 MiB leaves 5 MiB free per 32 MiB heap, too small for a 6th.
+        let each = 5_662_310u64;
+        assert!(!all_fit(
+            &[each; 5],
+            (0..13).map(|_| {
+                let mut s = Stretches::of(HEAP[1]);
+                for _ in 0..5 {
+                    assert!(s.take(each).is_some());
+                }
+                s
+            }).collect()
+        ));
         assert!(all.iter().all(|t| t.there().is_some()) && card.memory().1 >= 2 * HEAP[1], "{}", card.line());
-        assert_eq!((moved, card.counts.emptied.load(Relaxed)), (0, 0), "{}", card.line());
         assert_eq!((gpu.complaints(), card.counts.failed.load(Relaxed)), (Vec::new(), 0));
     }
 

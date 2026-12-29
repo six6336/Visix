@@ -31,11 +31,12 @@ fn wanted(switch: &str, fallback: &str) -> u32 {
     asked(&value)
 }
 
+/// Default off; `DARNER_MESH_TRIM=1` enables below [`ENOUGH`], `all` enables for every pair.
 fn asked(value: &str) -> u32 {
-    match value.trim() {
-        "0" | "off" | "false" => 0,
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" => ENOUGH,
         "all" => u32::MAX,
-        _ => ENOUGH,
+        _ => 0,
     }
 }
 
@@ -1679,7 +1680,7 @@ mod tests {
 
     #[test]
     fn the_switch_says_which_pairs_take_part() {
-        assert_eq!(["", "0", "1", " on ", "all"].map(asked), [ENOUGH, 0, ENOUGH, ENOUGH, u32::MAX]);
+        assert_eq!(["", "0", "1", " on ", "all"].map(asked), [0, 0, ENOUGH, ENOUGH, u32::MAX]);
     }
 
     #[test]

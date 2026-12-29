@@ -143,10 +143,9 @@ unsafe extern "system" {
     fn WakeByAddressSingle(address: *const std::ffi::c_void);
 }
 
-/// `LARP_JOB_FUTEX` (default on; `0`/`off`/`false`/`no` keeps the title's
-/// kernel events).
+/// `DARNER_JOB_FUTEX` / `LARP_JOB_FUTEX` (default off; `1`/`on`/`true`/`yes` enables user-space futex worker wake).
 fn job_futex_requested(raw: Option<&str>) -> bool {
-    !raw.map(str::trim).is_some_and(|v| ["0", "off", "false", "no"].iter().any(|o| v.eq_ignore_ascii_case(o)))
+    raw.map(str::trim).is_some_and(|v| ["1", "on", "true", "yes"].iter().any(|o| v.eq_ignore_ascii_case(o)))
 }
 
 fn job_futex_enabled() -> bool {

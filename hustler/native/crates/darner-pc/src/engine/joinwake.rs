@@ -50,11 +50,11 @@ impl Mode {
     }
 }
 
-/// `LARP_JOIN_WAKE` (default `1` = `Queued`; `0`/`off` disables; `report` measures only; `all` wakes all).
+/// `DARNER_JOIN_WAKE` / `LARP_JOIN_WAKE` (default `0` = `Off`; `1`/`on`/`true` = `Queued`; `report` measures only; `all` wakes all).
 fn requested() -> Mode {
     match std::env::var("DARNER_JOIN_WAKE").or_else(|_| std::env::var("LARP_JOIN_WAKE")).ok().as_deref().map(str::trim) {
-        None | Some("") | Some("1") | Some("on") | Some("true") => Mode::Queued,
-        Some("0") | Some("off") | Some("false") => Mode::Off,
+        None | Some("") | Some("0") | Some("off") | Some("false") => Mode::Off,
+        Some("1") | Some("on") | Some("true") => Mode::Queued,
         Some("report") => Mode::Report,
         Some("all") => Mode::All,
         Some(other) => {

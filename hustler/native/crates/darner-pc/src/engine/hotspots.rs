@@ -15,8 +15,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 static BASE: AtomicUsize = AtomicUsize::new(0);
 
+/// Default off; `1`/`on`/`true`/`yes` opts in.
 fn on(value: Option<&str>) -> bool {
-    !matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("0" | "false" | "off" | "no"))
+    matches!(value.map(|v| v.trim().to_ascii_lowercase()).as_deref(), Some("1" | "true" | "on" | "yes"))
 }
 
 /// Call after every other hook is placed and before the program runs.
@@ -1290,9 +1291,9 @@ mod tests {
     use std::cell::RefCell;
 
     #[test]
-    fn on_unless_told_otherwise() {
-        assert!([None, Some(""), Some("1"), Some("typo")].into_iter().all(on));
-        assert!(![Some("0"), Some(" OFF "), Some("no"), Some("false")].into_iter().any(on));
+    fn off_unless_opted_in() {
+        assert!([Some("1"), Some(" ON "), Some("yes"), Some("TRUE")].into_iter().all(on));
+        assert!(![None, Some(""), Some("0"), Some(" OFF "), Some("no"), Some("false"), Some("typo")].into_iter().any(on));
     }
 
     fn decode_all(code: &[u8], ip: u64) -> Vec<(u64, x86::Insn)> {
