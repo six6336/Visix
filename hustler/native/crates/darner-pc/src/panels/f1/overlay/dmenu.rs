@@ -971,7 +971,7 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
     let hair = p(1.0).max(1.0);
     let ease = [0.45,0.72,0.90,1.][v.phase.min(3) as usize];
 
-    // The ground: turquoise, a little lighter to the right, a frame and a bar on top.
+    // The ground: dark slate-navy, a little lighter to the right, a frame and an accent bar on top.
     c.clear(theme::BG);
     c.shade((0.0, 0.0, p(w), p(h)), theme::BG, theme::ROW_HI, 1.0, 1.0);
     c.shade((0.0, 0.0, p(w), p(4.0)), theme::PINK, theme::CYAN, 1.0, 1.0);

@@ -21,35 +21,34 @@ const CJK: &str = "Microsoft YaHei UI";
 /// The settings menu's face (Windows' own; GDI falls back to another where it is missing).
 pub(in crate::panels) const UI: &str = "Bahnschrift";
 
-/// The colours of every box.
+/// The colours of every box: dark slate-navy with sky-blue accents.
 pub(in crate::panels) mod theme {
     use super::Rgb;
     /// The box's background, its border, and the line between its parts.
-    pub const BG: Rgb = (64, 200, 196);
-    pub const BORDER: Rgb = (112, 10, 44);
-    pub const DIVIDER: Rgb = (36, 146, 146);
+    pub const BG: Rgb = (15, 20, 31);
+    pub const BORDER: Rgb = (44, 58, 82);
+    pub const DIVIDER: Rgb = (34, 45, 64);
     /// The bar behind the row picked, and behind a graph.
-    pub const ROW_HI: Rgb = (88, 218, 212);
-    pub const GRAPH_BG: Rgb = (112, 230, 224);
+    pub const ROW_HI: Rgb = (26, 40, 64);
+    pub const GRAPH_BG: Rgb = (20, 27, 40);
     /// The two accents: the bar on top runs from one to the other.
-    pub const PINK: Rgb = (128, 0, 42);
-    pub const CYAN: Rgb = (104, 0, 52);
+    pub const PINK: Rgb = (62, 168, 250);
+    pub const CYAN: Rgb = (74, 188, 255);
     /// On and live; changed and notes; warnings.
-    pub const MINT: Rgb = (0, 74, 38);
-    pub const AMBER: Rgb = (104, 44, 0);
-    pub const CORAL: Rgb = (160, 0, 20);
+    pub const MINT: Rgb = (72, 224, 144);
+    pub const AMBER: Rgb = (245, 192, 72);
+    pub const CORAL: Rgb = (255, 98, 114);
     /// Text, a label beside a value, and what matters less (hints, off, the link).
-    pub const TEXT: Rgb = (72, 4, 28);
-    pub const LABEL: Rgb = (92, 8, 38);
-    pub const MUTED: Rgb = (104, 44, 66);
+    pub const TEXT: Rgb = (238, 243, 252);
+    pub const LABEL: Rgb = (196, 206, 224);
+    pub const MUTED: Rgb = (138, 152, 176);
     /// The shadow under every text.
-    pub const SHADOW: Rgb = (150, 240, 234);
-    /// (Visix Hustler: turquoise with burgundy on it, so what is laid over is the darkest burgundy.)
+    pub const SHADOW: Rgb = (6, 9, 14);
     /// Laid over at a part (the settings menu's action bar: its pills' outline, the
     /// focus' fill, a menu's border and dividers).
-    pub const WHITE: Rgb = (56, 0, 20);
+    pub const WHITE: Rgb = (255, 255, 255);
     /// The ground of a menu opened from the settings menu's action bar.
-    pub const MENU_BG: Rgb = (120, 234, 228);
+    pub const MENU_BG: Rgb = (24, 33, 49);
 }
 
 /// The scale of every box in percent for a picture `height` lines high: 100 at about 920
