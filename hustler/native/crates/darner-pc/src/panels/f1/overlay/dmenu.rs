@@ -1370,8 +1370,8 @@ fn render_in(v: &MenuView, height: u32, out_h: u32) -> Option<(Canvas, Hits)> {
                     p(g.list_right),
                     p(top + ROW_H - 1.0),
                 ),
-                (158, 244, 238),
-                (132, 236, 230),
+                (32, 54, 88),
+                (24, 40, 66),
                 0.95*ease,
                 0.95*ease,
             );
