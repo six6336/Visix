@@ -44,7 +44,7 @@ const OTHERS: [(&str, &str); 6] = [
 ];
 
 /// The colours of the small one's shade, at its corners (top left, top right, bottom left, bottom right); the first is the usual one.
-const COLOURS: [(&str, [Colour; 4]); 10] = [
+const COLOURS: [(&str, [Colour; 4]); 11] = [
     ("black", [[0, 0, 0], [22, 22, 26], [0, 0, 0], [8, 8, 10]]),
     ("plum", [[90, 46, 99], [146, 77, 138], [69, 36, 86], [91, 37, 101]]),
     ("graphite", [[38, 40, 44], [62, 65, 70], [30, 32, 35], [44, 46, 50]]),
@@ -55,6 +55,7 @@ const COLOURS: [(&str, [Colour; 4]); 10] = [
     ("violet", [[52, 26, 96], [90, 52, 150], [40, 18, 76], [60, 30, 106]]),
     ("brown", [[64, 40, 22], [104, 70, 42], [50, 30, 16], [72, 46, 26]]),
     ("midnight", [[10, 12, 30], [26, 30, 64], [6, 8, 22], [14, 16, 38]]),
+    ("visix", [[64, 200, 196], [86, 224, 220], [50, 178, 176], [64, 200, 196]]),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -91,7 +92,7 @@ impl Look {
     }
 
     /// An option by the menu's name for it; what is no value of it is its usual one. `false`: it is none of these.
-    fn set(&mut self, key: &str, value: &str) -> bool {
+    pub(super) fn set(&mut self, key: &str, value: &str) -> bool {
         let (value, usual) = (value.trim(), Look::default());
         let part = || value.trim_end_matches('%').parse::<f32>().ok().map(|n| n.clamp(0.0, 100.0) / 100.0);
         let off = matches!(value, "0" | "off" | "false" | "hidden");
@@ -124,6 +125,14 @@ impl Look {
 
     pub(super) fn colours(&self) -> &'static [Colour; 4] {
         &COLOURS[self.colour].1
+    }
+
+    pub(super) fn colour_name(&self) -> &'static str {
+        COLOURS[self.colour].0
+    }
+
+    pub(super) fn palette(&self) -> super::draw::Palette {
+        super::draw::Palette::for_colour(COLOURS[self.colour].0, &COLOURS[self.colour].1)
     }
 }
 

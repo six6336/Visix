@@ -8,25 +8,92 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use super::super::page::Colour;
 use super::super::paint::Canvas;
 
-/// The colours of every box: Visix Hustler's, turquoise with burgundy on it, as its menu has them.
-pub(super) mod theme {
-    use super::Colour;
-    pub const BG: Colour = [64, 200, 196];
-    pub const BORDER: Colour = [112, 10, 44];
-    pub const DIVIDER: Colour = [36, 146, 146];
-    pub const GRAPH_BG: Colour = [112, 230, 224];
+/// The colours of every box: Visix Hustler's turquoise with burgundy on it, or one of the dark themes chosen by `panel_color`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Palette {
+    pub(super) bg: Colour,
+    pub(super) border: Colour,
+    pub(super) divider: Colour,
+    pub(super) graph_bg: Colour,
+    pub(super) over_bg: Colour,
     /// The bar on top runs from one to the other.
-    pub const PINK: Colour = [128, 0, 42];
-    pub const CYAN: Colour = [104, 0, 52];
+    pub(super) pink: Colour,
+    pub(super) cyan: Colour,
     /// On; changed; too much.
-    pub const MINT: Colour = [0, 74, 38];
-    pub const AMBER: Colour = [104, 44, 0];
-    pub const CORAL: Colour = [160, 0, 20];
+    pub(super) mint: Colour,
+    pub(super) amber: Colour,
+    pub(super) coral: Colour,
+    pub(super) cpu_graph: Colour,
     /// A value, the name beside it, and what matters less.
-    pub const TEXT: Colour = [72, 4, 28];
-    pub const LABEL: Colour = [92, 8, 38];
-    pub const MUTED: Colour = [104, 44, 66];
-    pub const SHADOW: Colour = [150, 240, 234];
+    pub(super) text: Colour,
+    pub(super) label: Colour,
+    pub(super) muted: Colour,
+    pub(super) shadow: Colour,
+    pub(super) bar_text: Colour,
+    pub(super) light: bool,
+}
+
+impl Palette {
+    /// Visix's light turquoise palette.
+    pub(super) const VISIX: Palette = Palette {
+        bg: [64, 200, 196],
+        border: [112, 10, 44],
+        divider: [36, 146, 146],
+        graph_bg: [112, 230, 224],
+        over_bg: [226, 158, 166],
+        pink: [128, 0, 42],
+        cyan: [104, 0, 52],
+        mint: [0, 74, 38],
+        amber: [104, 44, 0],
+        coral: [160, 0, 20],
+        cpu_graph: [24, 60, 120],
+        text: [72, 4, 28],
+        label: [92, 8, 38],
+        muted: [104, 44, 66],
+        shadow: [150, 240, 234],
+        bar_text: [64, 200, 196],
+        light: true,
+    };
+
+    /// Palette for a `panel_color` choice (`"visix"` is light turquoise; all others are dark themes).
+    pub(super) fn for_colour(name: &str, corners: &[Colour; 4]) -> Palette {
+        if name == "visix" {
+            return Self::VISIX;
+        }
+        let (bg, border, graph_bg) = if name == "black" {
+            ([14, 15, 20], [44, 48, 62], [22, 24, 32])
+        } else {
+            let bg = corners[2];
+            let border = corners[1];
+            let graph_bg = bg.map(|c| (u32::from(c) * 70 / 100) as u8);
+            (bg, border, graph_bg)
+        };
+        let divider = mix(bg, border, 0.55);
+        Palette {
+            bg,
+            border,
+            divider,
+            graph_bg,
+            over_bg: [88, 28, 38],
+            pink: [255, 86, 140],
+            cyan: [72, 220, 230],
+            mint: [86, 224, 146],
+            amber: [255, 196, 76],
+            coral: [255, 96, 108],
+            cpu_graph: [96, 168, 255],
+            text: [236, 240, 248],
+            label: [176, 184, 200],
+            muted: [130, 138, 156],
+            shadow: [0, 0, 0],
+            bar_text: [14, 15, 20],
+            light: false,
+        }
+    }
+
+    /// Bar segment colour tuned for contrast against this palette's ground.
+    pub(super) const fn bar(&self, rgb: Colour) -> Colour {
+        if self.light { deep(rgb) } else { rgb }
+    }
 }
 
 /// A colour of a part, dark enough to be read on the turquoise ground.
@@ -85,12 +152,13 @@ pub(super) struct Face(pub(super) u32, pub(super) bool);
 pub(super) struct Sheet {
     canvas: Canvas,
     pub(super) size: [u32; 2],
+    palette: Palette,
     fonts: Vec<(Face, HFONT)>,
 }
 
 impl Sheet {
-    pub(super) fn new(size: [u32; 2]) -> Result<Sheet, String> {
-        Ok(Sheet { canvas: Canvas::new(size.map(|n| n.max(1) as usize))?, size, fonts: Vec::new() })
+    pub(super) fn new(size: [u32; 2], palette: Palette) -> Result<Sheet, String> {
+        Ok(Sheet { canvas: Canvas::new(size.map(|n| n.max(1) as usize))?, size, palette, fonts: Vec::new() })
     }
 
     /// From one corner to before the other, as far as it lies in the box.
@@ -105,9 +173,10 @@ impl Sheet {
     /// The box's ground, a line around it, and the coloured bar along its top.
     pub(super) fn ground(&mut self, line: u32, bar: u32) {
         let [w, h] = self.size;
-        self.fill([0, 0], [w, h], theme::BORDER);
-        self.fill([line, line], [w.saturating_sub(line), h.saturating_sub(line)], theme::BG);
-        let across: Vec<u32> = (0..w).map(|x| texel(mix(theme::PINK, theme::CYAN, x as f32 / w.saturating_sub(1).max(1) as f32))).collect();
+        let p = self.palette;
+        self.fill([0, 0], [w, h], p.border);
+        self.fill([line, line], [w.saturating_sub(line), h.saturating_sub(line)], p.bg);
+        let across: Vec<u32> = (0..w).map(|x| texel(mix(p.pink, p.cyan, x as f32 / w.saturating_sub(1).max(1) as f32))).collect();
         self.canvas.texels().chunks_exact_mut(w as usize).take(bar as usize).for_each(|row| row.copy_from_slice(&across));
     }
 
@@ -173,6 +242,7 @@ impl Sheet {
     /// A text with its upper left corner there, or (`from_right`) its upper right one, over a shadow so far away (0: none).
     pub(super) fn text(&mut self, [x, y]: [i32; 2], text: &str, face: Face, colour: Colour, shadow: i32, from_right: bool) {
         let text = wide(text);
+        let shadow_colour = self.palette.shadow;
         self.chosen(face, |dc| {
             let x = if from_right { x - width(dc, &text) } else { x };
             let put = |by: i32, [r, g, b]: Colour| {
@@ -183,7 +253,7 @@ impl Sheet {
                 }
             };
             if shadow > 0 {
-                put(shadow, theme::SHADOW);
+                put(shadow, shadow_colour);
             }
             put(0, colour);
         });
@@ -193,8 +263,8 @@ impl Sheet {
     pub(super) fn texels(&mut self, ground: f32) -> Vec<u32> {
         let covers = (ground.clamp(0.0, 1.0) * 255.0).round() as u32;
         let part = |shift: u32, c: u8| (u32::from(c) * covers + 127) / 255 << shift;
-        let [r, g, b] = theme::BG;
-        let (plain, laid) = (texel(theme::BG), covers << 24 | part(16, r) | part(8, g) | part(0, b));
+        let [r, g, b] = self.palette.bg;
+        let (plain, laid) = (texel(self.palette.bg), covers << 24 | part(16, r) | part(8, g) | part(0, b));
         self.canvas.texels().iter().map(|&t| if t & 0xff_ffff == plain { laid } else { t | 0xff00_0000 }).collect()
     }
 }

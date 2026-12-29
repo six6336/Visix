@@ -235,6 +235,7 @@
         "look.color.plum": "Švestková",
         "look.color.violet": "Fialová",
         "look.color.wine": "Vínová",
+        "look.color.visix": "Visix (Tyrkysová)",
         "look.console.about": "Podle typu konzole a její paměti si hra vybere nastavení. Projeví se při příštím spuštění. Parametr --console v příkazovém řádku má přednost.",
         "look.console.cli": "Parametr --console v příkazovém řádku má přednost před volbou v nabídce.",
         "look.console.label": "Konzole",

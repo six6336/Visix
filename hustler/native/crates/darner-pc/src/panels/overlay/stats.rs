@@ -2,14 +2,11 @@
 //! and numbers on the right, lines between the parts, then the graphs, and bars split into what they are made of, the largest first, each part named
 //! on a line of its own below.
 use super::super::page::Colour;
-use super::draw::{Face, Sheet, border, layout_scale, s, text_px, theme};
+use super::draw::{Face, Palette, Sheet, border, layout_scale, s, shadow, text_px};
 
 pub(super) const GRAPHS: usize = 4;
 /// Samples across a graph, the newest on the right.
 pub(super) const HISTORY: usize = 240;
-const GRAPH_LOOKS: [(&str, Colour); GRAPHS] = [("FPS/60", theme::CYAN), ("CPU", [24, 60, 120]), ("RAM", theme::AMBER), ("VRAM", theme::MINT)];
-/// The ground of a bar beyond its mark.
-const OVER_BG: Colour = [226, 158, 166];
 const WIDTH: u32 = 264;
 /// The line on top with the logo and the name, and the logo in it.
 const HEAD: u32 = 30;
@@ -28,12 +25,12 @@ pub(super) struct Piece {
 }
 
 /// The largest first; those below `least` together at the end.
-pub(super) fn largest_first(all: &[Piece], least: u64) -> Vec<Piece> {
+pub(super) fn largest_first(all: &[Piece], least: u64, other_colour: Colour) -> Vec<Piece> {
     let (mut out, small): (Vec<_>, Vec<_>) = all.iter().cloned().partition(|p| p.amount >= least);
     out.sort_by_key(|p| std::cmp::Reverse(p.amount));
     let amount = small.iter().map(|p| p.amount).sum();
     if amount > 0 {
-        out.push(Piece { short: OTHER, name: "", amount, colour: theme::MUTED });
+        out.push(Piece { short: OTHER, name: "", amount, colour: other_colour });
     }
     out
 }
@@ -143,27 +140,29 @@ pub(super) fn fit(of: &mut Stats, usual: u32, wanted: u32, room: [u32; 2]) -> u3
 }
 
 /// It as texels; `ground`: how much its ground covers.
-pub(super) fn paint(of: &Stats, pct: u32, ground: f32) -> Result<([u32; 2], Vec<u32>), String> {
+pub(super) fn paint(of: &Stats, pct: u32, ground: f32, palette: &Palette) -> Result<([u32; 2], Vec<u32>), String> {
     let size = size(of, pct);
     let (m, w, line) = (Measures::of(pct), size[0], border(pct));
-    let mut c = Sheet::new(size)?;
+    let mut c = Sheet::new(size, *palette)?;
     c.ground(line * 2, s(3, layout_scale(pct)));
     let (side, head) = (s(LOGO, layout_scale(pct)), s(3, layout_scale(pct)) + s(4, layout_scale(pct)));
     c.logo([m.pad, head], side);
     let name = Face(text_px(15, pct), true);
-    c.text([(m.pad + side + m.gap * 2) as i32, (head + side.saturating_sub(name.0) / 2) as i32 - 1], NAME, name, theme::TEXT, 0, false);
+    let shade = if palette.light { 0 } else { shadow(pct) };
+    c.text([(m.pad + side + m.gap * 2) as i32, (head + side.saturating_sub(name.0) / 2) as i32 - 1], NAME, name, palette.text, shade, false);
     let mut y = m.top;
     for row in &of.rows {
-        draw(&mut c, row, y, &m);
+        draw(&mut c, row, y, &m, palette);
         y += m.step(row);
     }
     if (of.graphs.is_some() || !of.below.is_empty()) && !of.rows.is_empty() {
-        draw(&mut c, &Row::Divider, y, &m);
+        draw(&mut c, &Row::Divider, y, &m, palette);
         y += m.divider;
     }
     let (x0, x1) = (m.pad, w - m.pad);
-    for (samples, (name, colour)) in of.graphs.iter().flatten().zip(GRAPH_LOOKS) {
-        c.fill([x0, y], [x1, y + m.graph], theme::GRAPH_BG);
+    let graph_looks = [("FPS/60", palette.cyan), ("CPU", palette.cpu_graph), ("RAM", palette.amber), ("VRAM", palette.mint)];
+    for (samples, (name, colour)) in of.graphs.iter().flatten().zip(graph_looks) {
+        c.fill([x0, y], [x1, y + m.graph], palette.graph_bg);
         for dx in 0..x1 - x0 {
             // (All of the history across it, however wide it is.)
             let back = (x1 - x0 - 1 - dx) as usize * HISTORY / (x1 - x0) as usize;
@@ -174,28 +173,28 @@ pub(super) fn paint(of: &Stats, pct: u32, ground: f32) -> Result<([u32; 2], Vec<
         // (On a patch of the ground: what is under it is bright.)
         let face = Face(text_px(9, pct), true);
         let patch = c.width(name, face).max(0) as u32 + 2 * line + 2;
-        c.fill([x0, y], [(x0 + patch).min(x1), y + (face.0 + 2 * line).min(m.graph)], theme::GRAPH_BG);
-        c.text([x0 as i32 + 2, y as i32], name, face, theme::TEXT, 0, false);
+        c.fill([x0, y], [(x0 + patch).min(x1), y + (face.0 + 2 * line).min(m.graph)], palette.graph_bg);
+        c.text([x0 as i32 + 2, y as i32], name, face, palette.text, 0, false);
         y += m.graph + m.gap;
     }
     for row in &of.below {
-        draw(&mut c, row, y, &m);
+        draw(&mut c, row, y, &m, palette);
         y += m.step(row);
     }
     let texels = c.texels(ground);
     Ok((size, texels))
 }
 
-fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
+fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures, palette: &Palette) {
     // (Dark words on a light ground: no shadow.)
-    let (line, shade, x0, x1) = (border(m.pct), 0, m.pad, c.size[0] - m.pad);
+    let (line, shade, x0, x1) = (border(m.pct), if palette.light { 0 } else { shadow(m.pct) }, m.pad, c.size[0] - m.pad);
     let (left, right, top) = (x0 as i32, x1 as i32, y as i32);
     match row {
         Row::Metric { label, value, colour, bold, small } => {
             let px = text_px(if *small { 10 } else { 12 }, m.pct);
             let (plain, face) = (Face(px, false), Face(px, *bold));
             let label = c.fitted(label, plain, (right - left) * 2 / 3);
-            c.text([left, top], label, plain, if *small { theme::MUTED } else { theme::LABEL }, shade, false);
+            c.text([left, top], label, plain, if *small { palette.muted } else { palette.label }, shade, false);
             let room = right - left - c.width(label, plain) - c.width(" ", plain);
             let value = c.fitted(value, face, room);
             c.text([right, top], value, face, *colour, shade, true);
@@ -203,16 +202,16 @@ fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
         Row::Line(text) => {
             let face = Face(text_px(10, m.pct), false);
             let text = c.fitted(text, face, right - left);
-            c.text([left, top], text, face, theme::MUTED, shade, false);
+            c.text([left, top], text, face, palette.muted, shade, false);
         }
-        Row::Divider => c.fill([x0, y + m.divider_at], [x1, y + m.divider_at + line], theme::DIVIDER),
+        Row::Divider => c.fill([x0, y + m.divider_at], [x1, y + m.divider_at + line], palette.divider),
         Row::Bar { name, pieces, whole, mark, over } => {
             let whole = (*whole).max(1);
             let low = y + m.graph;
             let at_mark = x0 + (mark.min(&whole) * u64::from(x1 - x0) / whole) as u32;
-            c.fill([x0, y], [x1, low], theme::GRAPH_BG);
+            c.fill([x0, y], [x1, low], palette.graph_bg);
             if *over {
-                c.fill([at_mark, y], [x1, low], OVER_BG);
+                c.fill([at_mark, y], [x1, low], palette.over_bg);
             }
             let face = Face(text_px(9, m.pct), true);
             for (piece, (at, end)) in pieces.iter().zip(spans(pieces, whole, x0, x1)) {
@@ -220,17 +219,17 @@ fn draw(c: &mut Sheet, row: &Row, y: u32, m: &Measures) {
                 let end = if end - at > 2 { end - line } else { end };
                 c.fill([at, y], [end, low], piece.colour);
                 if c.width(piece.short, face) + 2 <= (end.saturating_sub(at)) as i32 {
-                    c.text([at as i32 + 2, top], piece.short, face, theme::BG, 0, false);
+                    c.text([at as i32 + 2, top], piece.short, face, palette.bar_text, 0, false);
                 }
             }
             if *mark > 0 && (*over || *mark < whole) {
-                c.fill([at_mark, y], [(at_mark + line).min(x1), low], theme::TEXT);
+                c.fill([at_mark, y], [(at_mark + line).min(x1), low], palette.text);
             }
             // (Its name is a warning if its parts are more than it is long.)
             let cut = pieces.iter().map(|p| p.amount).sum::<u64>() > whole;
             let patch = c.width(name, face).max(0) as u32 + 2 * line + 2;
-            c.fill([x1.saturating_sub(patch).max(x0), y], [x1, y + (face.0 + 2 * line).min(m.graph)], theme::GRAPH_BG);
-            c.text([right - 2, top], name, face, if cut { theme::CORAL } else { theme::TEXT }, 0, true);
+            c.fill([x1.saturating_sub(patch).max(x0), y], [x1, y + (face.0 + 2 * line).min(m.graph)], palette.graph_bg);
+            c.text([right - 2, top], name, face, if cut { palette.coral } else { palette.text }, 0, true);
         }
     }
 }
@@ -240,12 +239,12 @@ mod tests {
     use super::*;
 
     fn piece(short: &'static str, amount: u64) -> Piece {
-        Piece { short, name: short, amount, colour: theme::CYAN }
+        Piece { short, name: short, amount, colour: Palette::VISIX.cyan }
     }
 
     #[test]
     fn a_bar_has_its_largest_part_first_and_the_small_ones_together() {
-        let out = largest_first(&[piece("A", 600), piece("B", 9000), piece("C", 100), piece("D", 200)], 500);
+        let out = largest_first(&[piece("A", 600), piece("B", 9000), piece("C", 100), piece("D", 200)], 500, Palette::VISIX.muted);
         assert_eq!(out.iter().map(|p| (p.short, p.amount)).collect::<Vec<_>>(), [("B", 9000), ("A", 600), (OTHER, 300)]);
         let parts = [piece("A", 30), piece("B", 20)];
         assert_eq!(spans(&parts, 100, 10, 110), [(10, 40), (40, 60)]);
@@ -254,7 +253,7 @@ mod tests {
 
     #[test]
     fn what_there_is_no_room_for_goes_from_below() {
-        let row = || metric("FPS", "60".into(), theme::TEXT);
+        let row = || metric("FPS", "60".into(), Palette::VISIX.text);
         let all = Stats { rows: vec![row(); 10], graphs: Some(Default::default()), below: vec![Row::Line("a part".into()); 5] };
         // As large as is wanted if there is room; else smaller, but not smaller than usual.
         let mut of = all.clone();
@@ -271,14 +270,14 @@ mod tests {
     #[test]
     fn a_box_is_as_large_as_is_said_and_covers_what_is_under_it() {
         let bar = Row::Bar { name: "FRAME", pieces: vec![piece("A", 20), piece("B", 13)], whole: 50, mark: 33, over: true };
-        let of = Stats { rows: vec![metric("FPS", "30.0".into(), theme::CYAN)], graphs: Some([const { Vec::new() }; GRAPHS]), below: vec![bar] };
-        let (at, texels) = paint(&of, 117, 1.0).unwrap();
+        let of = Stats { rows: vec![metric("FPS", "30.0".into(), Palette::VISIX.cyan)], graphs: Some([const { Vec::new() }; GRAPHS]), below: vec![bar] };
+        let (at, texels) = paint(&of, 117, 1.0, &Palette::VISIX).unwrap();
         assert_eq!((at, texels.len()), (size(&of, 117), (at[0] * at[1]) as usize));
         assert!(texels.iter().all(|t| t >> 24 == 255));
         let part = |t: u32| [t >> 16 & 255, t >> 8 & 255, t & 255];
         assert_eq!((part(texels[0]), part(texels[at[0] as usize - 1])), ([128, 0, 42], [104, 0, 52]));
         // Its ground alone lets something through.
-        let (_, half) = paint(&of, 117, 0.5).unwrap();
+        let (_, half) = paint(&of, 117, 0.5, &Palette::VISIX).unwrap();
         let ground = |of: &[u32]| of.iter().filter(|&&t| t >> 24 == 128).count();
         assert_eq!(ground(&half), texels.iter().filter(|&&t| t == 0xff40_c8c4).count());
         assert!(half.contains(&0x8020_6462), "multiplied by how much it covers");

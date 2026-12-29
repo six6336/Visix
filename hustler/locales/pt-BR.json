@@ -235,6 +235,7 @@
         "look.color.plum": "Ameixa",
         "look.color.violet": "Violeta",
         "look.color.wine": "Vinho",
+        "look.color.visix": "Visix (Turquesa)",
         "look.console.about": "O console que o jogo enxerga (tipo de dispositivo e memória): ele escolhe as configurações por ele. Aplicado na próxima inicialização; --console na linha de comando tem prioridade.",
         "look.console.cli": "Definido por --console na linha de comando: a escolha do menu não é usada.",
         "look.console.label": "Console",

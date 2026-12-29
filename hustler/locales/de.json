@@ -239,6 +239,7 @@
         "look.color.plum": "Pflaume",
         "look.color.violet": "Violett",
         "look.color.wine": "Weinrot",
+        "look.color.visix": "Visix (Türkis)",
         "look.console.about": "Die Konsole, die der Titel sieht (Gerätetyp und Speicher): er wählt danach seine Einstellungen. Gilt ab dem nächsten Start; --console in der Befehlszeile hat Vorrang.",
         "look.console.cli": "Durch --console in der Befehlszeile festgelegt: die Wahl im Menü wird nicht verwendet.",
         "look.console.label": "Konsole",

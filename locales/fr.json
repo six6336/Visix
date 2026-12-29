@@ -35,6 +35,7 @@
         "look.color.plum": "Prune",
         "look.color.violet": "Violet",
         "look.color.wine": "Bordeaux",
+        "look.color.visix": "Visix (Turquoise)",
         "look.console.about": "La console vue par le titre (type d’appareil et mémoire) : il choisit ses réglages selon elle. Pris au prochain démarrage ; --console en ligne de commande est prioritaire.",
         "look.console.cli": "Fixée par --console en ligne de commande : le choix du menu n’est pas utilisé.",
         "look.console.label": "Console",

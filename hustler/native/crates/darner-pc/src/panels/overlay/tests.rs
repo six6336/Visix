@@ -40,10 +40,11 @@ fn f3_shows_all_or_nothing() {
 #[test]
 fn the_upscaler_s_line_says_what_ray_reconstruction_does() {
     let mut facts = facts();
+    let p = Look::default().palette();
     let mut line = |state, upscaler| {
         (facts.made.reconstruction, facts.made.upscaler) = (state, upscaler);
         let rows = facts.stats(&Look::default()).rows;
-        rows.iter().find_map(|r| if let Row::Metric { label: "UPSCALER", value, colour, .. } = r { Some((value.clone(), *colour == theme::AMBER)) } else { None }).unwrap()
+        rows.iter().find_map(|r| if let Row::Metric { label: "UPSCALER", value, colour, .. } = r { Some((value.clone(), *colour == p.amber)) } else { None }).unwrap()
     };
     let dlss = Some(("DLSS", [1704, 960]));
     for (state, want) in [
@@ -131,8 +132,26 @@ fn a_card_filled_with_what_stays_for_later_is_not_called_full() {
         });
         (colour.unwrap(), values(&said.below).iter().any(|v| *v == ("KEPT FOR LATER", "2.00 GB")))
     };
-    assert_eq!(row(2.0), (theme::TEXT, true));
-    assert_eq!(row(0.0), (theme::CORAL, false));
+    let p = Look::default().palette();
+    assert_eq!(row(2.0), (p.text, true));
+    assert_eq!(row(0.0), (p.coral, false));
+}
+
+#[test]
+fn panel_color_changes_the_full_panel_palette_and_pixels() {
+    let mut overlay = Overlay::default();
+    let mut paint_with = |name: &str| {
+        let mut look = Look::default();
+        look.set("panel_color", name);
+        let says = Says::All(facts().stats(&look));
+        overlay.painted(says, look, [2560, 1440], 1.0, false).unwrap()
+    };
+    let dark = paint_with("black");
+    let navy = paint_with("navy");
+    let visix = paint_with("visix");
+    assert_ne!(dark.texels, navy.texels);
+    assert_ne!(dark.texels, visix.texels);
+    assert_ne!(navy.texels, visix.texels);
 }
 
 #[test]

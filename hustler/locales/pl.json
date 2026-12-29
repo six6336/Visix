@@ -235,6 +235,7 @@
         "look.color.plum": "Śliwkowy",
         "look.color.violet": "Fioletowy",
         "look.color.wine": "Bordowy",
+        "look.color.visix": "Visix (Turkusowy)",
         "look.console.about": "Konsola, za którą uważa się gra (typ urządzenia i pamięć): na tej podstawie dobiera ustawienia. Działa od następnego uruchomienia; --console w wierszu poleceń ma pierwszeństwo.",
         "look.console.cli": "Ustawione przez --console w wierszu poleceń: wybór z menu nie jest używany.",
         "look.console.label": "Konsola",

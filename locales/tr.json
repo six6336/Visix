@@ -32,6 +32,7 @@
         "look.color.plum": "Erik moru",
         "look.color.violet": "Menekşe",
         "look.color.wine": "Bordo",
+        "look.color.visix": "Visix (Turkuaz)",
         "look.console.about": "Başlığın gördüğü konsol (cihaz türü ve bellek): ayarlarını buna göre seçer. Bir sonraki başlatmada uygulanır; komut satırındaki --console önceliklidir.",
         "look.console.cli": "Komut satırındaki --console ile sabitlendi: menü seçimi kullanılmaz.",
         "look.console.label": "Konsol",

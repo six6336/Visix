@@ -237,6 +237,7 @@
         "look.color.plum": "Ciruela",
         "look.color.violet": "Violeta",
         "look.color.wine": "Granate",
+        "look.color.visix": "Visix (Turquesa)",
         "look.console.about": "La consola que ve el juego (tipo de dispositivo y memoria): elige sus ajustes según ella. Se aplica en el próximo inicio; --console en la línea de órdenes tiene prioridad.",
         "look.console.cli": "Fijada por --console en la línea de órdenes: no se usa la elección del menú.",
         "look.console.label": "Consola",

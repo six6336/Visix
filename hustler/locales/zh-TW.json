@@ -238,6 +238,7 @@
         "look.color.plum": "梅紫",
         "look.color.violet": "紫羅蘭",
         "look.color.wine": "酒紅",
+        "look.color.visix": "Visix（青綠）",
         "look.console.about": "遊戲看到的主機（裝置類型與記憶體）：遊戲據此選擇設定。下次啟動時生效；命令列的 --console 優先。",
         "look.console.cli": "已由命令列的 --console 固定：不使用選單中的選擇。",
         "look.console.label": "主機",
