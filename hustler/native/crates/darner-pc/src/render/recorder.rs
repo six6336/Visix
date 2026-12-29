@@ -1386,8 +1386,16 @@ impl Recorder {
                 };
                 (made, quad, form) = again;
             }
-            if !matches!(form, Form::Itself) && self.wrote && !self.divide() {
-                return;
+            if !matches!(form, Form::Itself) && self.wrote {
+                if !self.divide() {
+                    return;
+                }
+                if let Err(why) = self.bind_targets(&self.list()) {
+                    r.why(&why);
+                    r.counts.left_out.fetch_add(1, Relaxed);
+                    self.write_down(Pipe::Graphics, "LEFT OUT (targets)", None, None, None);
+                    return;
+                }
             }
             let list = self.list();
             self.wanted = matches!(form, Form::Vertices(_));
