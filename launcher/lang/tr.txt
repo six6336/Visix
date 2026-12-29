@@ -185,3 +185,5 @@ sm86.other = DLSS hızlandırıcı, MFG Unlocker ya da XeMFG ile birlikte kullan
 sm86.driver = DLSS hızlandırıcı için NVIDIA sürücüsü 580 ya da daha yenisi gerekir. Sizinki {0}.
 sm86.ask = RTX 20/30 için DLSSG for SM86 0.4.3-bugfix2 indirilecek ({1} MB):\n{0}\n\n- Ray Reconstruction'ı, ayrıca Performans ve Ultra performans modlarında DLSS'i hızlandırır. Geliştiricisinin ölçümlerine göre yaklaşık %10-15 fazla FPS; diğer ayarlarda kazanç az ya da hiç yok.\n- NVIDIA'nın kendi görüntüsüne yakın kalan hassas modları ayarlanır. Yine de küçük görüntü hataları olabilir.\n- Visix'in parçası değildir. Başka bir geliştiricinin, güvenilir imzası olmayan dosyasıdır. Doğru sürüm olduğu SHA256 ile denetlenir.\n- Visix ile henüz denenmedi. Oyun açılmazsa ya da görüntü bozulursa aynı düğmeyle kaldırın.\n\nİndirilsin mi?
 sm86.ready = Hazır. Oyunun bir sonraki açılışında çalışır.
+native.console.preset = Konsol görüntüsü
+native.console.set = {0} konsol görüntüsü uygulandı (sıcaklık dalgası kapalı, keskinlik 0.2, doku ölçeği 1:1).

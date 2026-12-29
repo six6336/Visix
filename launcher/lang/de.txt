@@ -185,3 +185,5 @@ sm86.other = Der DLSS-Beschleuniger arbeitet nicht zusammen mit MFG Unlocker ode
 sm86.driver = Der DLSS-Beschleuniger braucht den NVIDIA-Treiber 580 oder neuer. Installiert ist {0}.
 sm86.ask = DLSSG for SM86 0.4.3-bugfix2 wird für RTX 20/30 geladen ({1} MB):\n{0}\n\n- Es beschleunigt Ray Reconstruction sowie DLSS in Leistung und Ultra-Leistung. Nach Messungen des Autors etwa 10-15 % mehr FPS; andere Einstellungen gewinnen wenig oder nichts.\n- Eingestellt sind die genauen Modi, die nah an NVIDIAs Bild bleiben. Kleine Bildfehler sind trotzdem möglich.\n- Es ist kein Teil von Visix, sondern die Datei eines anderen Entwicklers ohne vertrauenswürdige Signatur. Per SHA256 wird geprüft, ob es die richtige Version ist.\n- Mit Visix wurde es noch nicht getestet. Startet das Spiel nicht oder ist das Bild falsch, entferne es mit demselben Knopf.\n\nHerunterladen?
 sm86.ready = Fertig. Es wirkt ab dem nächsten Start des Spiels.
+native.console.preset = Konsolen-Optik
+native.console.set = {0} Konsolen-Optik angewendet (Hitzeflimmern aus, Schärfe 0.2, Texturskalierung 1:1).

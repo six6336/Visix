@@ -185,3 +185,5 @@ sm86.other = L'accélérateur DLSS ne fonctionne pas avec MFG Unlocker ou XeMFG.
 sm86.driver = L'accélérateur DLSS demande le pilote NVIDIA 580 ou plus récent. Le vôtre est {0}.
 sm86.ask = DLSSG for SM86 0.4.3-bugfix2 va être téléchargé ({1} Mo) pour RTX 20/30 :\n{0}\n\n- Il accélère Ray Reconstruction, et DLSS en Performance et Ultra performance. Selon les mesures de son auteur, environ 10-15 % de FPS en plus ; les autres réglages gagnent peu ou rien.\n- Ses modes précis sont choisis, proches de l'image de NVIDIA. De petits défauts d'image restent possibles.\n- Il ne fait pas partie de Visix. C'est le fichier d'un autre développeur, sans signature reconnue. SHA256 vérifie que c'est la bonne version.\n- Il n'a pas encore été testé avec Visix. Si le jeu ne démarre pas ou si l'image est mauvaise, retirez-le avec le même bouton.\n\nLe télécharger ?
 sm86.ready = Prêt. Il agit dès le prochain démarrage du jeu.
+native.console.preset = Rendu console
+native.console.set = Rendu console {0} appliqué (brume de chaleur désactivée, netteté 0.2, échelle des textures 1:1).

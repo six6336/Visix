@@ -185,3 +185,5 @@ sm86.other = Przyspieszenie DLSS nie działa razem z MFG Unlocker ani XeMFG. Naj
 sm86.driver = Przyspieszenie DLSS wymaga sterownika NVIDIA 580 lub nowszego. Masz {0}.
 sm86.ask = Zostanie pobrany DLSSG for SM86 0.4.3-bugfix2 ({1} MB) dla RTX 20/30:\n{0}\n\n- Przyspiesza Ray Reconstruction oraz DLSS w trybach Wydajność i Ultrawydajność. Według pomiarów autora około 10-15% więcej fps; inne ustawienia zyskują mało albo nic.\n- Ustawiane są tryby dokładne, bliskie obrazowi NVIDII. Drobne błędy obrazu są mimo to możliwe.\n- To nie jest część Visix. To plik innego programisty bez zaufanego podpisu. SHA256 sprawdza, czy to właściwa wersja.\n- Nie testowano go jeszcze z Visix. Jeśli gra się nie uruchomi albo obraz jest zły, usuń go tym samym przyciskiem.\n\nPobrać?
 sm86.ready = Gotowe. Działa od następnego uruchomienia gry.
+native.console.preset = Wygląd konsoli
+native.console.set = Zastosowano wygląd konsoli {0} (mgiełka cieplna wył., ostrość 0.2, skala tekstur 1:1).

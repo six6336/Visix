@@ -2136,6 +2136,106 @@ namespace Visix
             if (value != null && Ini.Get(SettingsIni, key) != value) Ini.Set(SettingsIni, "picture", key, value);
         }
 
+        public static readonly string[] PicturePresets = { "custom", "ultra", "low", "medium", "high", "veryhigh", "max" };
+        public static readonly string[] ConsolePresets = { "custom", "series-x", "series-s" };
+
+        public static string PicturePresetName(string preset)
+        {
+            return Say.Menu("look.start.picture_preset." + preset, true) ?? preset;
+        }
+
+        public static string ConsolePresetName(string preset)
+        {
+            if (preset == "series-x") return "Xbox Series X";
+            if (preset == "series-s") return "Xbox Series S";
+            return Say.Menu("look.preset.custom");
+        }
+
+        static bool PicturePresetValues(string preset, out string console, out string resolution, out string upscalerMode, out string textureDetail, out string rayTracing, out bool setLight)
+        {
+            console = resolution = upscalerMode = textureDetail = rayTracing = null; setLight = false;
+            switch (preset)
+            {
+                case "ultra":
+                    console = "series-s"; resolution = "1920x1080"; upscalerMode = "performance"; textureDetail = "2 levels down"; rayTracing = "off"; return true;
+                case "low":
+                    console = "series-s"; resolution = "1920x1080"; upscalerMode = "performance"; textureDetail = "1 level down"; rayTracing = "off"; setLight = true; return true;
+                case "medium":
+                    console = "series-s"; resolution = "1920x1080"; upscalerMode = "quality"; textureDetail = "1 level down"; rayTracing = "off"; setLight = true; return true;
+                case "high":
+                    console = "series-x"; resolution = "2560x1440"; upscalerMode = "quality"; textureDetail = "1 level down"; rayTracing = "off"; setLight = true; return true;
+                case "veryhigh":
+                    console = "series-x"; resolution = "2560x1440"; upscalerMode = "native"; textureDetail = "default"; rayTracing = "software"; setLight = true; return true;
+                case "max":
+                    console = "series-x"; resolution = "3840x2160"; upscalerMode = "native"; textureDetail = "default"; rayTracing = "hardware"; setLight = true; return true;
+            }
+            return false;
+        }
+
+        /// Applies one of Hustler's F10 picture presets to its own INI files.
+        public static void ApplyPicturePreset(string preset)
+        {
+            Directory.CreateDirectory(Folder);
+            Ini.Set(MenuIni, null, "picture_preset", preset);
+            string console, resolution, mode, detail, rt; bool light;
+            if (!PicturePresetValues(preset, out console, out resolution, out mode, out detail, out rt, out light)) return;
+            Ini.Set(MenuIni, null, "console", console);
+            Set("resolution", resolution);
+            Set("upscaler_mode", mode);
+            Set("texture_detail", detail);
+            Ini.Set(MenuIni, null, "ray_tracing", rt);
+            if (light)
+            {
+                Ini.Set(MenuIni, null, "light_estimate", "0.8");
+                Ini.Set(MenuIni, null, "reflection_estimate", "1");
+                Ini.Set(MenuIni, null, "fog_cap", "1");
+            }
+        }
+
+        public static string ActivePicturePreset()
+        {
+            string kept = Ini.Get(MenuIni, "picture_preset");
+            string console, resolution, mode, detail, rt; bool light;
+            if (string.IsNullOrEmpty(kept) || !PicturePresetValues(kept, out console, out resolution, out mode, out detail, out rt, out light))
+                return "custom";
+            string curDetail = Ini.Get(SettingsIni, "texture_detail") ?? "default";
+            string curRt = Ini.Get(MenuIni, "ray_tracing") ?? "hardware";
+            if (Ini.Get(MenuIni, "console") == console && Ini.Get(SettingsIni, "resolution") == resolution
+                && Ini.Get(SettingsIni, "upscaler_mode") == mode && curDetail == detail && curRt == rt)
+                return kept;
+            return "custom";
+        }
+
+        /// Applies a console-look preset (Series X or Series S) in Hustler with heat haze off,
+        /// sharpening 0.2, and 1:1 texture scaling.
+        public static void ApplyConsolePreset(string consolePreset)
+        {
+            if (consolePreset != "series-x" && consolePreset != "series-s") return;
+            Directory.CreateDirectory(Folder);
+            Ini.Set(MenuIni, null, "console", consolePreset);
+            Ini.Set(MenuIni, null, "picture_preset", "custom");
+            Ini.Set(MenuIni, null, "ray_tracing", "hardware");
+            Ini.Set(MenuIni, null, "light_estimate", "0.8");
+            Ini.Set(MenuIni, null, "reflection_estimate", "1");
+            Ini.Set(MenuIni, null, "fog_cap", "1");
+            Set("texture_detail", "default");
+            Set("heat_haze", "off");
+            Set("upscaler_sharpening", "0.2");
+            Set("scaling_mode", "1/1");
+        }
+
+        public static string ActiveConsolePreset()
+        {
+            string c = Ini.Get(MenuIni, "console");
+            if (c != "series-x" && c != "series-s") return "custom";
+            string rt = Ini.Get(MenuIni, "ray_tracing");
+            bool rtOk = string.IsNullOrEmpty(rt) || rt == "default" || rt == "hardware";
+            if (rtOk && Unset("texture_detail") && Ini.Get(SettingsIni, "heat_haze") == "off"
+                && Ini.Get(SettingsIni, "upscaler_sharpening") == "0.2" && Ini.Get(SettingsIni, "scaling_mode") == "1/1")
+                return c;
+            return "custom";
+        }
+
         public static DateTime Last(string logs)
         {
             DateTime last = DateTime.MinValue;
@@ -2238,11 +2338,12 @@ namespace Visix
         readonly Step game, system, nvidia, save;
         readonly ToolTip tips = new ToolTip();
         readonly ComboBox console = new ComboBox(), controls = new ComboBox(), resolution = new ComboBox(),
-            quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox(), preset = new ComboBox();
+            quality = new ComboBox(), frames = new ComboBox(), language = new ComboBox(), preset = new ComboBox(),
+            hustlerPreset = new ComboBox(), hustlerConsolePreset = new ComboBox();
         readonly Dictionary<string, Option> options = OptionTab.ByKey();
         readonly Button play = new Button(), photos = new Button(), first = new Button(), second = new Button(), unlocker = new Button(), xemfg = new Button(), update = new Button(), details = new Button(), mods = new Button();
         readonly Label framesName, title, note, hustler;
-        Label presetName;
+        Label presetName, hustlerPresetName, hustlerConsolePresetName;
         readonly Label status = new Label();
         readonly ProgressBar bar = new ProgressBar();
         string gameDir = "";
@@ -2364,8 +2465,15 @@ namespace Visix
                 TextRenderer.DrawText(e.Graphics, play.Text, play.Font, play.ClientRectangle, Theme.Wait, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             };
             Controls.Add(play);
-            hustler = new Label { Text = Say.S("native.tip") + "\n" + Say.S("native.more"), ForeColor = Theme.Dim, Visible = false };
-            hustler.SetBounds(S(20), S(323), S(640), S(50));
+            hustlerPresetName = AddChoice(Say.Menu("look.start.picture_preset.label", true), hustlerPreset, 20, 323,
+                Array.ConvertAll(Native.PicturePresets, delegate(string p) { return new Choice(p, Native.PicturePresetName(p)); }));
+            hustlerConsolePresetName = AddChoice(Say.S("native.console.preset"), hustlerConsolePreset, 237, 323,
+                Array.ConvertAll(Native.ConsolePresets, delegate(string p) { return new Choice(p, Native.ConsolePresetName(p)); }));
+            hustlerPreset.SelectionChangeCommitted += delegate { HustlerPicturePreset(); };
+            hustlerConsolePreset.SelectionChangeCommitted += delegate { HustlerConsolePreset(); };
+            hustler = new Label { Text = Say.S("native.tip") + "\n" + Say.S("native.more"), ForeColor = Theme.Dim, AutoEllipsis = true, Visible = false };
+            hustler.SetBounds(S(454), S(323), S(206), S(50));
+            tips.SetToolTip(hustler, hustler.Text);
             Controls.Add(hustler);
             bar.SetBounds(S(20), S(550), S(640), S(6)); bar.Visible = false; Controls.Add(bar);
             status.ForeColor = Theme.Dim; status.SetBounds(S(20), S(560), S(640), S(40)); Controls.Add(status);
@@ -2442,7 +2550,7 @@ namespace Visix
             foreach (Control c in new Control[] { preset, presetName, note, xemfg, system.Action, system.Second }) c.Visible = !own;
             if (nvidia.Second != null) nvidia.Second.Visible = !own;
             unlocker.Visible = !own && (pc.RtxSeries == 20 || pc.RtxSeries == 30);
-            hustler.Visible = own;
+            foreach (Control c in new Control[] { hustler, hustlerPreset, hustlerPresetName, hustlerConsolePreset, hustlerConsolePresetName }) c.Visible = own;
             ShowMods();
         }
 
@@ -2637,11 +2745,55 @@ namespace Visix
             Pick(resolution, Ini.Get(Native.SettingsIni, "resolution") ?? Ini.Get(Paths.SettingsIni, "resolution"), ScreenSize());
             Pick(quality, Ini.Get(Native.SettingsIni, "upscaler_mode") ?? Ini.Get(Paths.SettingsIni, "upscaler_mode"), "quality");
             LoadFrames(Ini.Get(Native.SettingsIni, "frame_generation"));
+            ShowHustlerPresets();
+        }
+
+        void ShowHustlerPresets()
+        {
+            Pick(hustlerPreset, Native.ActivePicturePreset(), "custom");
+            Pick(hustlerConsolePreset, Native.ActiveConsolePreset(), "custom");
+        }
+
+        void HustlerPicturePreset()
+        {
+            string to = Picked(hustlerPreset);
+            if (busy || running || GameOpen()) { ShowHustlerPresets(); status.Text = Say.S("game.first"); return; }
+            try
+            {
+                SaveChoices();
+                Native.ApplyPicturePreset(to);
+                LoadHustler();
+                if (to != "custom") status.Text = Say.Menu("look.preset.set").Replace("{}", Native.PicturePresetName(to));
+            }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, Say.S("write.failed") + "\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                LoadHustler();
+            }
+        }
+
+        void HustlerConsolePreset()
+        {
+            string to = Picked(hustlerConsolePreset);
+            if (busy || running || GameOpen()) { ShowHustlerPresets(); status.Text = Say.S("game.first"); return; }
+            if (to == "custom") return;
+            try
+            {
+                SaveChoices();
+                Native.ApplyConsolePreset(to);
+                LoadHustler();
+                status.Text = Say.S("native.console.set", Native.ConsolePresetName(to));
+            }
+            catch (Exception e)
+            {
+                MessageBox.Show(this, Say.S("write.failed") + "\n\n" + e.Message, "Visix", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                LoadHustler();
+            }
         }
 
         void Keep()
         {
-            try { SaveChoices(); if (!Native.Chosen) ShowPreset(); }
+            try { SaveChoices(); if (Native.Chosen) ShowHustlerPresets(); else ShowPreset(); }
             catch (Exception e) { status.Text = Say.S("write.failed") + " " + e.Message; }
         }
 

@@ -511,6 +511,26 @@ namespace Visix
             Saves.Install(ours, Native.Data);
             Saves.Found there = Saves.In(Path.Combine(Native.Folder, "saves"));
             Is(there != null && there.Count == ours.Count && Saves.Ours().Count == ours.Count, true, "native: saves copied, Visix's stay");
+
+            // Hustler F10 picture presets and console-look presets (Series X / Series S).
+            Native.ApplyPicturePreset("low");
+            Is(Native.ActivePicturePreset(), "low", "native preset: low active");
+            Is(Ini.Get(Native.MenuIni, "console") + "|" + Ini.Get(Native.SettingsIni, "resolution") + "|" + Ini.Get(Native.SettingsIni, "upscaler_mode") + "|" + Ini.Get(Native.SettingsIni, "texture_detail") + "|" + Ini.Get(Native.MenuIni, "ray_tracing"),
+                "series-s|1920x1080|performance|1 level down|off", "native preset: low writes expected values");
+            Native.ApplyPicturePreset("max");
+            Is(Native.ActivePicturePreset(), "max", "native preset: max active");
+            Is(Ini.Get(Native.MenuIni, "console") + "|" + Ini.Get(Native.SettingsIni, "resolution") + "|" + Ini.Get(Native.SettingsIni, "upscaler_mode") + "|" + Ini.Get(Native.MenuIni, "ray_tracing"),
+                "series-x|3840x2160|native|hardware", "native preset: max writes expected values");
+            Native.ApplyConsolePreset("series-x");
+            Is(Native.ActiveConsolePreset() + "|" + Native.ActivePicturePreset(), "series-x|custom", "native console preset: series-x active, picture_preset custom");
+            Is(Ini.Get(Native.MenuIni, "console") + "|" + Ini.Get(Native.SettingsIni, "heat_haze") + "|" + Ini.Get(Native.SettingsIni, "upscaler_sharpening") + "|" + Ini.Get(Native.SettingsIni, "scaling_mode"),
+                "series-x|off|0.2|1/1", "native console preset: series-x sets heat_haze off, sharpening 0.2, scaling 1/1");
+            Native.ApplyConsolePreset("series-s");
+            Is(Native.ActiveConsolePreset() + "|" + Native.ActivePicturePreset(), "series-s|custom", "native console preset: series-s active");
+            Is(Ini.Get(Native.MenuIni, "console") + "|" + Ini.Get(Native.SettingsIni, "heat_haze") + "|" + Ini.Get(Native.SettingsIni, "upscaler_sharpening") + "|" + Ini.Get(Native.SettingsIni, "scaling_mode"),
+                "series-s|off|0.2|1/1", "native console preset: series-s sets heat_haze off, sharpening 0.2, scaling 1/1");
+            Ini.Set(Native.SettingsIni, "picture", "scaling_mode", "2/3");
+            Is(Native.ActiveConsolePreset(), "custom", "native console preset: changing scaling_mode back to 2/3 makes it custom");
         }
 
         /// The detailed settings of Visix Hustler: its menu's own list, in files of its own.
