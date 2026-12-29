@@ -11,7 +11,7 @@
 //! is nearly used up it goes once more, behind those that never came back, and later each time.
 //!
 //! Ported from Ememas07/tequila (`2e1260be`, `ecb045d3`, GPL-3.0-or-later; itself after Tequila's `crates/larp-gpu/src/coldtargets.rs`),
-//! kept opt-in (`DARNER_PC_RENDER_REST=1`) until measured in play.
+//! on by default after A/B measurement (`DARNER_PC_RENDER_REST=0` turns it off).
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
@@ -36,12 +36,12 @@ thread_local! {
     pub(super) static TEST_ON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
-fn parse_default_off(raw: Option<&str>) -> bool {
-    raw.map(str::trim)
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("on") || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes"))
+fn parse_default_on(raw: Option<&str>) -> bool {
+    !raw.map(str::trim)
+        .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("off") || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("no"))
 }
 
-/// Off by default until measured in play; `DARNER_PC_RENDER_REST=1` (or `LARP_PC_RENDER_REST=1`) turns it on.
+/// On by default; `DARNER_PC_RENDER_REST=0` (or `LARP_PC_RENDER_REST=0`) turns it off.
 pub(super) fn on() -> bool {
     #[cfg(test)]
     if let Some(value) = TEST_ON.get() {
@@ -50,7 +50,7 @@ pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let v = std::env::var("DARNER_PC_RENDER_REST").or_else(|_| std::env::var("LARP_PC_RENDER_REST"));
-        parse_default_off(v.ok().as_deref())
+        parse_default_on(v.ok().as_deref())
     })
 }
 
@@ -314,19 +314,6 @@ mod tests {
     }
 
     #[test]
-    fn rest_is_opt_in_by_default() {
-        assert!(!parse_default_off(None));
-        assert!(!parse_default_off(Some("")));
-        assert!(!parse_default_off(Some("0")));
-        assert!(!parse_default_off(Some("false")));
-        assert!(!parse_default_off(Some("off")));
-        assert!(parse_default_off(Some("1")));
-        assert!(parse_default_off(Some("true")));
-        assert!(parse_default_off(Some("ON")));
-        assert!(parse_default_off(Some(" yes ")));
-    }
-
-    #[test]
     fn only_what_another_one_was_written_over_goes_and_only_while_memory_is_short() {
         let books = Books::default();
         // The second lies on a page of the first, the third on pages of its own, the fourth on a page of the fifth.
@@ -399,5 +386,16 @@ mod tests {
         all.remove(41);
         let next = looks(&books, &all, &[&new], 1, Short);
         assert_eq!((next[0], next.len()), (7, MOST));
+    }
+
+    #[test]
+    fn rest_is_on_by_default_and_zero_turns_it_off() {
+        assert!(parse_default_on(None));
+        assert!(parse_default_on(Some("")));
+        assert!(parse_default_on(Some("1")));
+        assert!(!parse_default_on(Some("0")));
+        assert!(!parse_default_on(Some("off")));
+        assert!(!parse_default_on(Some("false")));
+        assert!(!parse_default_on(Some("no")));
     }
 }
