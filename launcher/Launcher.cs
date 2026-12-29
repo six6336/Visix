@@ -2428,7 +2428,8 @@ namespace Visix
                 new Choice("xbox", Say.S("pads.xbox")), new Choice("ps", Say.S("pads.ps")) });
             AddChoice(Say.S("res"), resolution, 454, 377, new[] { new Choice("1280x720", "1280 x 720"), new Choice("1920x1080", "1920 x 1080"),
                 new Choice("1920x1200", "1920 x 1200"), new Choice("2560x1440", "2560 x 1440"), new Choice("2560x1600", "2560 x 1600"),
-                new Choice("3440x1440", "3440 x 1440"), new Choice("3840x2160", "3840 x 2160") });
+                new Choice("3440x1440", "3440 x 1440"), new Choice("3840x2160", "3840 x 2160"), new Choice("5120x2160", "5120 x 2160"),
+                new Choice("5160x2160", "5160 x 2160") });
             AddChoice(Say.S("quality"), quality, 20, 431, new[] { new Choice("native", Say.S("q.native")), new Choice("ultra quality", Say.S("q.ultra")),
                 new Choice("quality", Say.S("q.quality")), new Choice("balanced", Say.S("q.balanced")), new Choice("performance", Say.S("q.performance")),
                 new Choice("ultra performance", Say.S("q.ultraperf")) });
@@ -2720,6 +2721,8 @@ namespace Visix
 
         public static string ScreenSizeFor(int w, int h)
         {
+            if (w == 5160 && h == 2160) return "5160x2160";
+            if (w == 5120 && h == 2160) return "5120x2160";
             if (w == 1920 && h == 1200) return "1920x1200";
             if (w == 2560 && h == 1600) return "2560x1600";
             return h < 1080 ? "1280x720" : "1920x1080";

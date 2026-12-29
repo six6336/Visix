@@ -2,7 +2,7 @@
 tab	look.tab.display
 section	look.section.output
 menu	display_mode	look.start.display_mode.label	look.start.display_mode.about	=windowed	start	LARP_DISPLAY_MODE	windowed=look.display.windowed|borderless=look.display.borderless
-picture	resolution	setting.resolution.label	setting.resolution.about	game	start	LARP_RESOLUTION	3840x2160=3840x2160|5120x1440=5120x1440|3440x1440=3440x1440|2560x1600=2560x1600|2560x1440=2560x1440|1920x1200=1920x1200|1920x1080=1920x1080|1664x936=1664x936|1280x720=1280x720
+picture	resolution	setting.resolution.label	setting.resolution.about	game	start	LARP_RESOLUTION	5160x2160=5160x2160|5120x2160=5120x2160|3840x2160=3840x2160|5120x1440=5120x1440|3440x1440=3440x1440|2560x1600=2560x1600|2560x1440=2560x1440|1920x1200=1920x1200|1920x1080=1920x1080|1664x936=1664x936|1280x720=1280x720
 picture	frame_rate	setting.frame_rate.label	setting.frame_rate.about	game	now	LARP_FRAME_RATE	25=25|30=30|40=40|60=60|120=120|240=240|unlimited=menu.choice.unlimited
 menu	no_tearing	look.start.no_tearing.label	look.start.no_tearing.about	=0	start	LARP_NO_TEARING	0=menu.choice.off|1=menu.choice.on
 picture	sync_interval	setting.sync_interval.label	setting.sync_interval.about	game	reset		1=1|2=2|3=3|4=4

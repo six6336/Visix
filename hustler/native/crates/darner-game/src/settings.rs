@@ -705,6 +705,7 @@ pub const SETTINGS: &[Setting] = &[
         // camera, the UI and the render pools its aspect.
         target: Target::OutputSize { width_at: 0x654, height_at: 0x658 },
         choices: &[
+            c("5160x2160", size(5160, 2160)),
             c("5120x2160", size(5120, 2160)),
             c("5120x1440", size(5120, 1440)),
             c("3840x2400", size(3840, 2400)),

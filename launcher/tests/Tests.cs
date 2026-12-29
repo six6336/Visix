@@ -597,8 +597,8 @@ namespace Visix
             Is(Machine.StreamBudget(12288), 7000, "12 GB");
             Is(Machine.LowRam(-1) || Machine.LowRam(9000), false, "ram: nothing said of enough, or of what is not known");
             Is(Machine.LowRam(5000), true, "ram: 5 GB free is little");
-            Is(MainForm.ScreenSizeFor(1920, 1200) + "|" + MainForm.ScreenSizeFor(2560, 1600) + "|" + MainForm.ScreenSizeFor(1920, 1080) + "|" + MainForm.ScreenSizeFor(1366, 768),
-                "1920x1200|2560x1600|1920x1080|1280x720", "screen size picks 1200p and 1600p");
+            Is(MainForm.ScreenSizeFor(5160, 2160) + "|" + MainForm.ScreenSizeFor(5120, 2160) + "|" + MainForm.ScreenSizeFor(1920, 1200) + "|" + MainForm.ScreenSizeFor(2560, 1600) + "|" + MainForm.ScreenSizeFor(1920, 1080) + "|" + MainForm.ScreenSizeFor(1366, 768),
+                "5160x2160|5120x2160|1920x1200|2560x1600|1920x1080|1280x720", "screen size picks 5160x2160, 5120x2160, 1200p and 1600p");
             long free = Machine.FreeRamMb();
             Is(free > 0 && free <= Machine.Read().RamMb, true, "ram: what is free is read");
             Machine m = Machine.Read();
