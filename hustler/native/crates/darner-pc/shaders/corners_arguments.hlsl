@@ -13,7 +13,7 @@ ByteAddressBuffer draws : register(t1, space7);     // for each draw: where its 
 RWByteAddressBuffer to : register(u0, space7);      // the slots, 32 bytes each, and the ring's counter behind them
 cbuffer B : register(b0, space7) { uint count; };
 
-static const uint ROOM = 1 << 26;                   // numbers in the ring
+static const uint ROOM = 1 << 25;                   // numbers in the ring
 static const uint COUNTER = 65536 * 32;
 
 [numthreads(64, 1, 1)]

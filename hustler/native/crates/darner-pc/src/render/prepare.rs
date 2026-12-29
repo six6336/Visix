@@ -681,6 +681,35 @@ fn all(
         listed = alone(pack);
         tracing::info!("PC renderer: no list of the engine's pipelines is there yet: the {} of compute programs are compiled, which need none", listed.len());
     }
+    if pack.has_vertices() {
+        let mut extra = Vec::new();
+        let mut seen_writes = HashSet::new();
+        for p in &listed {
+            if let Some(forms) = pipelines.vertex_forms_of(p) {
+                if let Some(writes) = forms.writes.filter(|w| seen_writes.insert(w.compute)) {
+                    extra.push(writes);
+                }
+                extra.push(forms.draws);
+            }
+        }
+        listed.extend(extra);
+    }
+    let drawn = if pack.has_vertices() {
+        let mut both = Vec::with_capacity(drawn.len() * 2);
+        let mut seen_writes = HashSet::new();
+        for (p, quad) in drawn {
+            if let Some(forms) = pipelines.vertex_forms_of(&p) {
+                if let Some(writes) = forms.writes.filter(|w| seen_writes.insert(w.compute)) {
+                    both.push((writes, false));
+                }
+                both.push((forms.draws, quad));
+            }
+            both.push((p, quad));
+        }
+        both
+    } else {
+        drawn
+    };
     let wanted = in_order(listed, drawn);
     let (failed, missing) = (Mutex::new(Vec::<String>::new()), Mutex::new(Vec::<(usize, Missing)>::new()));
     let (first, never) = (Mutex::new(HashMap::<usize, usize>::new()), AtomicUsize::new(0));

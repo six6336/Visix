@@ -87,7 +87,7 @@ const STRETCH: u32 = 64;
 const COUNTER: u64 = SLOTS * SLOT;
 const NUMBERS: u64 = COUNTER + (64 << 10);
 /// Words of the ring (the program that makes the arguments has this number too).
-const ROOM: u32 = 1 << 26;
+const ROOM: u32 = 1 << 25;
 const TRIANGLES: u32 = 128;
 /// Set in a slot's number: its draw is of a mesh program in quarters (the program that makes the arguments has this bit too).
 const IN_QUARTERS: u32 = 1 << 31;
