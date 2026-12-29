@@ -2032,6 +2032,21 @@ namespace Visix
         /// Everything was made once. (A new driver or card is seen to by the program itself, in a window of its own.)
         public static bool Ready { get { return File.Exists(Pack) && File.Exists(Path.Combine(Root, "native", "prepared.txt")); } }
 
+        /// On a fresh install without a pipeline list yet, `darner native-ready` finishes stage 1 (`render.pack`),
+        /// compiles what needs no list, prints `steps done`, and exits 0 without writing `prepared.txt`. Creating an
+        /// empty `prepared.txt` lets the launcher start the game while keeping darner's own `is_done()` false so the
+        /// full pipeline list is compiled after the first play session.
+        public static bool FinishPrepare(int code, bool stepsDone)
+        {
+            if (code != 0) return false;
+            if (Ready) return true;
+            if (!stepsDone || !File.Exists(Pack)) return false;
+            string marker = Path.Combine(Root, "native", "prepared.txt");
+            Directory.CreateDirectory(Path.GetDirectoryName(marker));
+            File.WriteAllText(marker, "");
+            return Ready;
+        }
+
         /// Whether its game is open. The same file also compiles behind a closed game, without a window.
         public static bool Running()
         {
@@ -3172,6 +3187,7 @@ namespace Visix
             }
             if (MessageBox.Show(this, Say.S("native.ask", Native.NeedGb), Native.Name, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             stopped = false;
+            bool stepsDone = false;
             string why = null;
             int code = -1;
             Work(true, delegate {
@@ -3188,6 +3204,7 @@ namespace Visix
                         int pct;
                         string step = Native.Step(line, out pct);
                         if (line.StartsWith("failed: ")) why = line.Substring(8);
+                        if (line.Trim() == "steps done") stepsDone = true;
                         if (step == null) { log.WriteLine(line); continue; }
                         string now = step + pct;
                         if (now == last) continue;
@@ -3200,7 +3217,7 @@ namespace Visix
                 }
             }, delegate {
                 if (stopped) { status.Text = Say.S("native.stopped"); return; }
-                if (code != 0 || !Native.Ready)
+                if (!Native.FinishPrepare(code, stepsDone))
                 {
                     MessageBox.Show(this, Say.S("native.failed", why ?? "0x" + code.ToString("X8")), Native.Name, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;

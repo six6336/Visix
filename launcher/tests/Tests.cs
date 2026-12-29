@@ -444,7 +444,10 @@ namespace Visix
             Is(Native.Step("step 1 1 native.step.programs 0 0", out pct) + pct, "native.pack0", "native: before the first number");
             Is(Native.Step("native         made", out pct) == null && Native.Step("step x", out pct) == null, true, "native: other lines");
             File.WriteAllText(Native.Pack, ""); Is(Native.Ready, false, "native: a pack alone is not all");
-            File.WriteAllText(Path.Combine(Native.Root, "native", "prepared.txt"), ""); Is(Native.Ready, true, "native: ready");
+            Is(Native.FinishPrepare(1, true), false, "native: non-zero exit is not ready");
+            Is(Native.FinishPrepare(0, false), false, "native: exit 0 without steps done is not ready");
+            Is(Native.FinishPrepare(0, true), true, "native: exit 0 with steps done marks fresh install ready");
+            Is(Native.Ready, true, "native: ready");
             Ini.Set(Paths.MenuIni, null, "console", "series-s");
             Native.Keep("series-s", "mnk", "1920x1080", "native", "off", "tr", 50);
             Is(Ini.Get(Native.MenuIni, "language") + Ini.Get(Native.MenuIni, "console") + Ini.Get(Native.MenuIni, "controls") + Ini.Get(Native.MenuIni, "prompts"), "trseries-smnkkeys", "native: the menu's file");
