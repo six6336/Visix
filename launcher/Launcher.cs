@@ -2424,12 +2424,12 @@ namespace Visix
                 Action.Size = new Size((int)(120 * s), (int)(32 * s));
                 Action.Location = new Point(Width - Action.Width - (int)(14 * s), (Height - Action.Height) / 2);
                 Control leftMost = Action;
-                if (Second != null && Second.Visible)
+                if (Second != null && showSecond)
                 {
                     Second.Bounds = new Rectangle(leftMost.Left - (int)((Wide + 6) * s), Action.Top, (int)(Wide * s), Action.Height);
                     leftMost = Second;
                 }
-                if (Third != null && Third.Visible)
+                if (Third != null && showThird)
                 {
                     Third.Bounds = new Rectangle(leftMost.Left - (int)((Wide3 + 6) * s), Action.Top, (int)(Wide3 * s), Action.Height);
                     leftMost = Third;
@@ -2444,6 +2444,7 @@ namespace Visix
         /// Smaller buttons left of the first.
         public Button Second, Third;
         public int Wide = 96, Wide3 = 96;
+        bool showSecond = true, showThird = true;
         public void Add(string text)
         {
             Second = new Button { Text = text };
@@ -2456,6 +2457,13 @@ namespace Visix
             Third = new Button { Text = text };
             Theme.Flat(Third, false);
             Controls.Add(Third);
+            LayoutButtons();
+        }
+        public void ShowButtons(bool second, bool third)
+        {
+            showSecond = second; showThird = third;
+            if (Second != null) Second.Visible = second;
+            if (Third != null) Third.Visible = third;
             LayoutButtons();
         }
         public void LayoutButtons() { OnResize(EventArgs.Empty); }
@@ -2719,12 +2727,11 @@ namespace Visix
             title.Text = own ? "VISIX HUSTLER" : "VISIX";
             first.BackColor = own ? Theme.Card : Theme.Accent; second.BackColor = own ? Theme.Accent : Theme.Card;
             first.ForeColor = own ? Theme.Dim : Theme.Text; second.ForeColor = own ? Theme.Text : Theme.Dim;
-            foreach (Control c in new Control[] { preset, presetName, note, system.Action, system.Second }) c.Visible = !own;
+            foreach (Control c in new Control[] { preset, presetName, note, system.Action }) c.Visible = !own;
+            system.ShowButtons(!own, false);
             xemfg.Visible = true;
             unlocker.Visible = pc.RtxSeries == 20 || pc.RtxSeries == 30;
-            if (nvidia.Second != null) nvidia.Second.Visible = pc.RtxSeries >= 20;
-            if (nvidia.Third != null) nvidia.Third.Visible = own && pc.RtxSeries >= 20;
-            nvidia.LayoutButtons();
+            nvidia.ShowButtons(pc.RtxSeries >= 20, own && pc.RtxSeries >= 20);
             foreach (Control c in new Control[] { hustlerPreset, hustlerPresetName, hustlerConsolePreset, hustlerConsolePresetName }) c.Visible = own;
             hustler.Visible = own && !(pc.RtxSeries == 20 || pc.RtxSeries == 30);
             ShowMods();
