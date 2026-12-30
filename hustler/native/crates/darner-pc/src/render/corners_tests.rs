@@ -155,9 +155,9 @@ fn a_list_is_cut_by_what_its_draws_took() {
 }
 
 #[test]
-fn ring_size_spares_vram_on_8gb_cards_and_respects_override() {
-    assert_eq!(ring_words_for(None, Some(7890 << 20)), ROOM_COMPACT);
-    assert_eq!(ring_words_for(None, Some(8192 << 20)), ROOM_COMPACT);
+fn ring_size_defaults_to_64mb_and_respects_override() {
+    assert_eq!(ring_words_for(None, Some(7890 << 20)), ROOM);
+    assert_eq!(ring_words_for(None, Some(8192 << 20)), ROOM);
     assert_eq!(ring_words_for(None, Some(10053 << 20)), ROOM);
     assert_eq!(ring_words_for(None, Some(16384 << 20)), ROOM);
     assert_eq!(ring_words_for(None, None), ROOM);

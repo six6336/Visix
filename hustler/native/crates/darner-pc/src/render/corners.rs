@@ -95,17 +95,12 @@ const IN_QUARTERS: u32 = 1 << 31;
 /// The most draws of a list in front.
 pub(super) const DRAWS: usize = 4096;
 
-/// Chooses the corners index-ring size in uint32 words: 32 MiB (`1 << 23`) on <= 8 GiB GPUs
-/// to spare VRAM below Windows' ~7.1 GiB WDDM eviction cliff, 64 MiB (`1 << 24`) on 10+ GiB GPUs.
-/// Override with `DARNER_PC_CORNERS_RING_MB=32|64`.
-fn ring_words_for(switch: Option<&str>, dedicated_vram: Option<u64>) -> u32 {
+/// Chooses the corners index-ring size in uint32 words: 64 MiB (`1 << 24`) by default on all GPUs
+/// (a 32 MiB ring triggers frequent `cut()` list splits on heavy scenes); override with `DARNER_PC_CORNERS_RING_MB=32|64`.
+fn ring_words_for(switch: Option<&str>, _dedicated_vram: Option<u64>) -> u32 {
     match switch.map(str::trim) {
         Some("32") => ROOM_COMPACT,
-        Some("64") => ROOM,
-        _ => match dedicated_vram {
-            Some(mem) if mem > 0 && mem <= (8704 << 20) => ROOM_COMPACT,
-            _ => ROOM,
-        },
+        _ => ROOM,
     }
 }
 
