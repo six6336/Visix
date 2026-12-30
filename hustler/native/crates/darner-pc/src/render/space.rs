@@ -1615,9 +1615,16 @@ impl Space {
         // (The tile both kinds share is of the second.)
         let card = (read / GRANULE).min(tiles);
         let own = tiles - card;
-        let heaps = self.in_a_row(card * GRANULE, own * GRANULE)?;
+        let put_on_card = !self.copies && arena_on_card();
+        if card != 0 && !self.copies && !put_on_card {
+            tracing::info!(
+                "PC renderer: keeping {} MiB of the frames' data in ordinary memory to spare VRAM on <= 8 GiB cards (DARNER_PC_ARENA_ON_CARD=1 forces VRAM)",
+                (card * GRANULE) >> 20
+            );
+        }
+        let heaps = self.in_a_row(card * GRANULE, own * GRANULE, put_on_card)?;
         let cpu = heaps[0].1.cpu;
-        let on_card = if !self.copies && (heaps.len() == 2 || own == 0) { card * GRANULE } else { 0 };
+        let on_card = if put_on_card && (heaps.len() == 2 || own == 0) { card * GRANULE } else { 0 };
         let copy = (own != 0).then(|| self.heap(own * GRANULE)).transpose()?;
         // SAFETY: two mappings that stay (below), on 64 KiB each; memory of a new heap is nought.
         let cached = copy.as_ref().map(|c| unsafe { Cached::new(cpu + (card * GRANULE) as usize, c.cpu, (own * GRANULE) as usize) });
@@ -1790,21 +1797,24 @@ impl Space {
 
     /// Memory of the card and ordinary memory behind it, in one piece for the processor. (Heaps made one after the other are mapped so unless
     /// something else is mapped in between.) Else ordinary memory for all of it: slower for the card, and right.
-    fn in_a_row(&self, card: u64, own: u64) -> Result<Vec<(u64, Heap)>, String> {
+    fn in_a_row(&self, card: u64, own: u64, put_on_card: bool) -> Result<Vec<(u64, Heap)>, String> {
         let ordinary = cvv::ORDINARY;
         if own == 0 {
-            return Ok(vec![(card, self.heap(card)?)]);
+            let heap = if put_on_card { self.heap(card)? } else { self.heap_of(card, ordinary, D3D12_HEAP_FLAG_NONE)? };
+            return Ok(vec![(card, heap)]);
         }
-        if card != 0 && !self.copies {
+        if card != 0 && put_on_card {
             // (What does not fit is kept until the end: it fills the holes between others' addresses that the next would go to.)
             let mut others = Vec::new();
             while others.len() < 64 && (others.len() as u64 + 1) * (card + own) <= TRIED {
                 let (a, b) = (self.heap(card)?, self.heap_of(own, ordinary, D3D12_HEAP_FLAG_NONE)?);
                 if b.cpu == a.cpu + card as usize {
+                    self.counts.heaps.fetch_sub(others.len() as u64 * (card + own), Relaxed);
                     return Ok(vec![(card, a), (own, b)]);
                 }
                 others.push((a, b));
             }
+            self.counts.heaps.fetch_sub(others.len() as u64 * (card + own), Relaxed);
         }
         Ok(vec![(card + own, self.heap_of(card + own, ordinary, D3D12_HEAP_FLAG_NONE)?)])
     }
@@ -2018,12 +2028,47 @@ impl Space {
     }
 }
 
+/// Whether the write-only front part of the engine's frame arena (~120 MiB) should live in GPU VRAM
+/// (`GPU_UPLOAD`) instead of ordinary write-back system RAM (`L0`). On <= 8 GiB GPUs (where Windows'
+/// budget is ~7.1 GiB), keeping it in ordinary RAM frees 120 MiB of VRAM to keep active textures and
+/// render targets below the WDDM eviction cliff (override with `DARNER_PC_ARENA_ON_CARD=1|0`).
+fn arena_on_card() -> bool {
+    arena_on_card_for(
+        std::env::var("DARNER_PC_ARENA_ON_CARD").ok().as_deref(),
+        super::card::get().map(|c| c.memory),
+    )
+}
+
+fn arena_on_card_for(switch: Option<&str>, dedicated_vram: Option<u64>) -> bool {
+    match switch.map(str::trim) {
+        Some("1" | "on" | "true") => true,
+        Some("0" | "off" | "false") => false,
+        _ => match dedicated_vram {
+            Some(mem) if mem > 0 && mem <= (8704 << 20) => false,
+            _ => true,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use windows::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
 
     use super::*;
     use crate::render::testgpu::Gpu;
+
+    #[test]
+    fn arena_on_card_respects_vram_and_override() {
+        // <= 8 GiB GPUs (e.g. 7,890 MiB reported by 8 GB RTX cards) default to ordinary RAM;
+        // 10+ GiB GPUs (and unit tests without an initialized Card) keep the arena on the card.
+        assert!(!arena_on_card_for(None, Some(7890 << 20)));
+        assert!(!arena_on_card_for(None, Some(8192 << 20)));
+        assert!(arena_on_card_for(None, Some(10053 << 20)));
+        assert!(arena_on_card_for(None, Some(12288 << 20)));
+        assert!(arena_on_card_for(None, None));
+        assert!(arena_on_card_for(Some("1"), Some(7890 << 20)));
+        assert!(!arena_on_card_for(Some("0"), Some(16384 << 20)));
+    }
 
     #[test]
     fn decommit_overlaps_only_the_opened_granules() {
