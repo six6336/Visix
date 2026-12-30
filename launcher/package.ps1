@@ -39,6 +39,12 @@ if ($whole) {
     git -C $src archive --format=zip --prefix=visix-kaynak/ -o "$p\kaynak\visix-kaynak.zip" HEAD
     if ($LASTEXITCODE) { throw 'git archive failed' }
 } else { Write-Warning 'The source is not in this folder (no repository, or changes not committed): do not pass it on.' }
+if ($D3D12 -and (Test-Path "$D3D12\D3D12Core.dll")) {
+    $sig = Get-AuthenticodeSignature "$D3D12\D3D12Core.dll"
+    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Microsoft') { throw "D3D12Core.dll is not Microsoft's" }
+    New-Item -ItemType Directory -Force "$p\bin\D3D12" | Out-Null
+    Copy-Item "$D3D12\D3D12Core.dll", "$D3D12\microsoft-d3d12-license.txt" "$p\bin\D3D12"
+}
 if ($NativeProgram) {
     $n = Join-Path $p 'VisixHustler'
     New-Item -ItemType Directory -Force "$n\D3D12" | Out-Null

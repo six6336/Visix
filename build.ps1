@@ -13,7 +13,7 @@
 #   -Out         another folder than Visix-build; not one inside the source
 #   -PipelineList <file>   a list of the engine's pipelines for Visix Hustler to carry (`darner pipeline-list --carry`):
 #                its first preparation is then more complete. Without one it works too.
-param([string]$Out, [string]$Version = '1.0.5', [switch]$Zip, [switch]$VisixOnly, [string]$PipelineList)
+param([string]$Out, [string]$Version = '1.0.7', [switch]$Zip, [switch]$VisixOnly, [string]$PipelineList)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $root = $PSScriptRoot
@@ -65,7 +65,7 @@ if (-not (Test-Path "$fsr\license.md")) { Invoke-WebRequest -Uri "$amd/docs/lice
 
 $d3d = Join-Path $made 'D3D12'
 $core = '70A6D47D335B4A15180544C01A35B84474522A369DC582D85FE057313A3AEAA0'
-if (-not $VisixOnly -and -not ((Test-Path "$d3d\D3D12Core.dll") -and (Test-Path "$d3d\microsoft-d3d12-license.txt") -and (Get-FileHash "$d3d\D3D12Core.dll").Hash -eq $core)) {
+if (-not ((Test-Path "$d3d\D3D12Core.dll") -and (Test-Path "$d3d\microsoft-d3d12-license.txt") -and (Get-FileHash "$d3d\D3D12Core.dll").Hash -eq $core)) {
     $url = 'https://api.nuget.org/v3-flatcontainer/microsoft.direct3d.d3d12/1.620.2/microsoft.direct3d.d3d12.1.620.2.nupkg'
     New-Item -ItemType Directory -Force $d3d | Out-Null
     Write-Host "fetching $url"
