@@ -753,6 +753,7 @@ namespace Visix
         public static string Dll { get { return Main.Target; } }
         /// The names this launcher put beside larp.exe: only those are taken away again.
         static string Placed { get { return Path.Combine(Engine.MfgFolder, "xemfg.txt"); } }
+        static string HustlerPlaced { get { return Path.Combine(Engine.MfgFolder, "xemfg-hustler.txt"); } }
         public static string Settings { get { return Path.Combine(Paths.Bin, "MFGAdaUnlock.ini"); } }
         public static string CoreSettings { get { return Path.Combine(Paths.Bin, "MFGUnlock-Core.ini"); } }
 
@@ -824,9 +825,40 @@ namespace Visix
                     else Choose(rtx);
                     File.Move(Temp(f), f.Target);
                 }
+                SyncForHustler();
                 progress("XeMFG", 100);
             }
             finally { foreach (NvFile f in ready) if (File.Exists(Temp(f))) File.Delete(Temp(f)); }
+        }
+
+        /// Places XeMFG's Intel DLLs and settings beside darner.exe so Hustler finds them too.
+        public static void SyncForHustler()
+        {
+            if (!Installed || !Directory.Exists(Native.Root)) return;
+            var placed = File.Exists(HustlerPlaced) ? new List<string>(File.ReadAllLines(HustlerPlaced)) : new List<string>();
+            bool changed = false;
+            foreach (NvFile f in All)
+            {
+                if (f == Main || !File.Exists(f.Target)) continue;
+                string dst = Path.Combine(Native.Root, f.Name);
+                if (!Right(dst, f))
+                {
+                    if (File.Exists(dst) && !placed.Contains(f.Name) && !File.Exists(dst + Aside)) File.Move(dst, dst + Aside);
+                    File.Copy(f.Target, dst, true);
+                    if (!placed.Contains(f.Name)) { placed.Add(f.Name); changed = true; }
+                }
+            }
+            foreach (string ini in new[] { Settings, CoreSettings })
+            {
+                if (!File.Exists(ini)) continue;
+                string name = Path.GetFileName(ini), dst = Path.Combine(Native.Root, name);
+                if (!File.Exists(dst))
+                {
+                    File.Copy(ini, dst, false);
+                    if (!placed.Contains(name)) { placed.Add(name); changed = true; }
+                }
+            }
+            if (changed) File.WriteAllLines(HustlerPlaced, placed.ToArray());
         }
 
         static string Temp(NvFile f) { return Path.Combine(Engine.MfgFolder, f.Name + ".indiriliyor"); }
@@ -843,6 +875,17 @@ namespace Visix
         public static void Remove()
         {
             if (File.Exists(Dll)) File.Delete(Dll);
+            if (File.Exists(HustlerPlaced))
+            {
+                foreach (string name in File.ReadAllLines(HustlerPlaced))
+                {
+                    if (string.IsNullOrEmpty(name)) continue;
+                    string dst = Path.Combine(Native.Root, name);
+                    if (File.Exists(dst)) File.Delete(dst);
+                    if (File.Exists(dst + Aside) && !File.Exists(dst)) File.Move(dst + Aside, dst);
+                }
+                File.Delete(HustlerPlaced);
+            }
             if (!File.Exists(Placed)) return;
             var names = new List<string>(File.ReadAllLines(Placed));
             foreach (NvFile f in All)
@@ -855,10 +898,9 @@ namespace Visix
         }
     }
 
-    /// Faster Super Resolution and Ray Reconstruction on RTX 20 and 30: DLSSG for SM86 (sdli1995, MIT) runs NVIDIA's
-    /// models there in 8 bits. Not in the package: its author's release is taken when the player asks, and only the
-    /// version below. Its frame generation stays off (XeMFG and MFG Unlocker are for that); of its modes the precise
-    /// ones are set. The layer loads it before NVIDIA's files (LARP_SM86_DLL).
+    /// Faster Ray Reconstruction (RTX 20-50) and Super Resolution (RTX 20/30): DLSSG for SM86 (sdli1995, MIT)
+    /// runs NVIDIA's models in INT8/Mixed precision. Not in the package: its author's release is taken when the
+    /// player asks, and only the version below. Loaded before NVIDIA's files (LARP_SM86_DLL / DARNER_SM86_DLL).
     static class Sm86
     {
         public const string Page = "https://github.com/sdli1995/dlssg_for_sm86";
@@ -873,8 +915,8 @@ namespace Visix
         public static string Settings { get { return Path.Combine(Folder, "dlssg_sm86.ini"); } }
         public static bool Installed { get { return File.Exists(Dll) && File.Exists(Settings); } }
 
-        /// Not beside another program that changes NVIDIA's files while they run.
-        public static bool Used(int rtx) { return (rtx == 20 || rtx == 30) && Installed && !MfgUnlocker.Installed && !Xemfg.Installed; }
+        /// Supported on RTX 20/30/40/50 (v0.4.0+), never beside MFG Unlocker or XeMFG.
+        public static bool Used(int rtx) { return rtx >= 20 && Installed && !MfgUnlocker.Installed && !Xemfg.Installed; }
 
         const string First = "; Written by the Visix launcher. Off | Auto-INT8 (precise) | Auto-PERF (faster)\r\n; Off | Mixed (precise) | Performance (faster)\r\n" +
             "[General]\r\nEnabled=0\r\n\r\n[SuperResolution]\r\nMode=Auto-INT8\r\n\r\n[RayReconstruction]\r\nMode=Mixed\r\n\r\n[Logging]\r\nLevel=1\r\nDirectory=dlssg_sm86\\logs\r\n";
@@ -913,6 +955,41 @@ namespace Visix
         }
 
         public static void Remove() { if (Directory.Exists(Folder)) Directory.Delete(Folder, true); }
+    }
+
+    /// Player-supplied DLSS 5 Neural Rendering library (`nvngx_dlssnr.dll`), placed in `bin\dlss\`
+    /// so Visix Hustler loads it automatically and exposes all tuning controls in F10 > DLSS 5.
+    static class Dlss5
+    {
+        public const string FileName = "nvngx_dlssnr.dll";
+        public static string Target { get { return Path.Combine(Paths.Bin, "dlss", FileName); } }
+        public static bool Installed { get { var i = new FileInfo(Target); return i.Exists && i.Length > 0; } }
+
+        public static bool IsNamed(string path)
+        {
+            return !string.IsNullOrEmpty(path) && File.Exists(path) &&
+                string.Equals(Path.GetFileName(path), FileName, StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool Valid(string path)
+        {
+            if (!IsNamed(path)) return false;
+            var info = new FileInfo(path);
+            if (info.Length < 1024 * 1024) return false;
+            byte[] head = new byte[2];
+            using (FileStream s = File.OpenRead(path))
+                return s.Read(head, 0, 2) == 2 && head[0] == 'M' && head[1] == 'Z';
+        }
+
+        public static void Install(string source)
+        {
+            if (!Valid(source)) throw new InvalidDataException(Say.S("dlss5.bad"));
+            Directory.CreateDirectory(Path.GetDirectoryName(Target));
+            if (!string.Equals(Path.GetFullPath(source), Path.GetFullPath(Target), StringComparison.OrdinalIgnoreCase))
+                File.Copy(source, Target, true);
+        }
+
+        public static void Remove() { if (File.Exists(Target)) File.Delete(Target); }
     }
 
     /// Where the cache is: beside this program, or in a VisixCache folder where the player wants it.
@@ -2012,10 +2089,10 @@ namespace Visix
         }
 
         /// What it is started with, but for the game's folder.
-        public static Dictionary<string, string> Env()
+        public static Dictionary<string, string> Env(int rtx = 0)
         {
             var p = new ProcessStartInfo { UseShellExecute = false };
-            Env(p, "");
+            Env(p, "", rtx);
             var r = new Dictionary<string, string>();
             foreach (System.Collections.DictionaryEntry e in p.EnvironmentVariables) if ((string)e.Value != "") r[((string)e.Key).ToUpperInvariant()] = (string)e.Value;
             return r;
@@ -2056,7 +2133,7 @@ namespace Visix
             return false;
         }
 
-        public static void Env(ProcessStartInfo p, string gameDir)
+        public static void Env(ProcessStartInfo p, string gameDir, int rtx = 0)
         {
             p.EnvironmentVariables["DARNER_HOME"] = Root;
             p.EnvironmentVariables["DARNER_DATA_DIR"] = Data;
@@ -2064,9 +2141,32 @@ namespace Visix
             p.EnvironmentVariables["DARNER_GAME_DIR"] = gameDir;
             p.EnvironmentVariables["DARNER_UPDATE_CHECK"] = "0";
             if (!Mods.Wanted) p.EnvironmentVariables["DARNER_NO_MODS"] = "1";
-            // The weather fix has no row in its menu. With every weather in turn asked for it would be in the way.
-            if (!p.EnvironmentVariables.ContainsKey("DARNER_WEATHER_FIX") && Ini.Get(SettingsIni, "weather") != "varied")
+            // Weather & rain fixes: on by default in every preset unless the player picked otherwise.
+            string weather = Ini.Get(SettingsIni, "weather");
+            if (!p.EnvironmentVariables.ContainsKey("DARNER_WEATHER_FIX") && weather != "varied")
                 p.EnvironmentVariables["DARNER_WEATHER_FIX"] = "1";
+            if (!p.EnvironmentVariables.ContainsKey("DARNER_RAIN_FIX") && weather != "game")
+                p.EnvironmentVariables["DARNER_RAIN_FIX"] = "1";
+            // Frame generation unlockers and SM86 accelerator.
+            bool xess = UsesXess(Ini.Get(SettingsIni, "frame_generation"));
+            if (!xess && Xemfg.Installed)
+            {
+                Xemfg.SyncForHustler();
+                if (!p.EnvironmentVariables.ContainsKey("DARNER_MFG_UNLOCKER")) p.EnvironmentVariables["DARNER_MFG_UNLOCKER"] = "1";
+                if (!p.EnvironmentVariables.ContainsKey("DARNER_MFG_UNLOCKER_DLL")) p.EnvironmentVariables["DARNER_MFG_UNLOCKER_DLL"] = Xemfg.Dll;
+            }
+            else if (!xess && rtx == 40)
+            {
+                if (!p.EnvironmentVariables.ContainsKey("DARNER_MFG_UNLOCKER")) p.EnvironmentVariables["DARNER_MFG_UNLOCKER"] = "1";
+            }
+            else if (!xess && (rtx == 20 || rtx == 30) && MfgUnlocker.Installed)
+            {
+                if (!p.EnvironmentVariables.ContainsKey("DARNER_MFG_UNLOCKER")) p.EnvironmentVariables["DARNER_MFG_UNLOCKER"] = "1";
+                if (!p.EnvironmentVariables.ContainsKey("DARNER_MFG_UNLOCKER_DLL"))
+                    p.EnvironmentVariables["DARNER_MFG_UNLOCKER_DLL"] = Path.Combine(Engine.MfgFolder, MfgUnlocker.Dll);
+            }
+            if (Sm86.Used(rtx) && !p.EnvironmentVariables.ContainsKey("DARNER_SM86_DLL"))
+                p.EnvironmentVariables["DARNER_SM86_DLL"] = Sm86.Dll;
             foreach (string[] v in new[] { new[] { "DARNER_DLSS_PATH", "dlss" }, new[] { "DARNER_STREAMLINE_DIR", "streamline" }, new[] { "DARNER_FSR_PATH", "fsr" } })
                 if (Directory.Exists(Path.Combine(Paths.Bin, v[1]))) p.EnvironmentVariables[v[0]] = Path.Combine(Paths.Bin, v[1]);
             if (Xess.Installed) p.EnvironmentVariables["DARNER_XESS_PATH"] = Path.Combine(Paths.Bin, "xess");
@@ -2082,12 +2182,12 @@ namespace Visix
             return p;
         }
 
-        public static ProcessStartInfo Command(string gameDir, string log)
+        public static ProcessStartInfo Command(string gameDir, string log, int rtx = 0)
         {
             var p = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"));
             p.Arguments = "/d /v:off /s /c \"\"%VISIX_ENGINE%\" run \"%VISIX_GAME%\" --execute > \"%VISIX_LOG%\" 2>&1\"";
             p.UseShellExecute = false; p.CreateNoWindow = true; p.WorkingDirectory = Root;
-            Env(p, gameDir);
+            Env(p, gameDir, rtx);
             p.EnvironmentVariables["VISIX_ENGINE"] = Program;
             p.EnvironmentVariables["VISIX_GAME"] = Path.Combine(gameDir, Paths.GameExe);
             p.EnvironmentVariables["VISIX_LOG"] = log;
@@ -2124,7 +2224,9 @@ namespace Visix
             else
             {
                 Set("frame_generation", frames);
-                if (Unset("frame_generator") || Ini.Get(SettingsIni, "frame_generator") == Xess.Value)
+                string curGen = Ini.Get(SettingsIni, "frame_generator");
+                bool follow = rtx < 40 && Engine.External(rtx) && curGen == "fsr";
+                if (Unset("frame_generator") || curGen == Xess.Value || follow)
                     Set("frame_generator", Generator(rtx));
             }
             // As Visix has them by default (its sharpening is 0.2 by itself). Once: the player's own afterwards.
@@ -2136,7 +2238,7 @@ namespace Visix
             }
         }
 
-        public static string Generator(int rtx) { return rtx >= 40 ? "dlss" : "fsr"; }
+        public static string Generator(int rtx) { return rtx >= 40 || Engine.External(rtx) ? "dlss" : "fsr"; }
 
         /// Whether Hustler's own settings have Intel XeSS making frames right now.
         public static bool UsesXess(string generation)
@@ -2151,8 +2253,13 @@ namespace Visix
             if (value != null && Ini.Get(SettingsIni, key) != value) Ini.Set(SettingsIni, "picture", key, value);
         }
 
+        static void SetUntested(string key, string value)
+        {
+            if (value != null && Ini.Get(SettingsIni, key) != value) Ini.Set(SettingsIni, "untested", key, value);
+        }
+
         public static readonly string[] PicturePresets = { "custom", "ultra", "low", "medium", "high", "veryhigh", "max" };
-        public static readonly string[] ConsolePresets = { "custom", "series-x", "series-s" };
+        public static readonly string[] ConsolePresets = { "custom", "series-x", "series-s", "ps5-pro" };
 
         public static string PicturePresetName(string preset)
         {
@@ -2163,6 +2270,7 @@ namespace Visix
         {
             if (preset == "series-x") return "Xbox Series X";
             if (preset == "series-s") return "Xbox Series S";
+            if (preset == "ps5-pro") return "PS5 Pro (by feroz)";
             return Say.Menu("look.preset.custom");
         }
 
@@ -2221,22 +2329,39 @@ namespace Visix
             return "custom";
         }
 
-        /// Applies a console-look preset (Series X or Series S) in Hustler with heat haze off,
-        /// sharpening 0.2, and 1:1 texture scaling.
+        /// Applies a console-look preset (Series X, Series S, or PS5 Pro) in Hustler with heat haze off,
+        /// sharpening 0.2, 1:1 texture scaling, and rain fix on.
         public static void ApplyConsolePreset(string consolePreset)
         {
-            if (consolePreset != "series-x" && consolePreset != "series-s") return;
+            if (consolePreset != "series-x" && consolePreset != "series-s" && consolePreset != "ps5-pro") return;
             Directory.CreateDirectory(Folder);
-            Ini.Set(MenuIni, null, "console", consolePreset);
+            bool pro = consolePreset == "ps5-pro";
+            Ini.Set(MenuIni, null, "console", pro ? "series-x" : consolePreset);
             Ini.Set(MenuIni, null, "picture_preset", "custom");
             Ini.Set(MenuIni, null, "ray_tracing", "hardware");
             Ini.Set(MenuIni, null, "light_estimate", "0.8");
             Ini.Set(MenuIni, null, "reflection_estimate", "1");
             Ini.Set(MenuIni, null, "fog_cap", "1");
+            Ini.Set(MenuIni, null, "aniso", pro ? "16" : "default");
             Set("texture_detail", "default");
             Set("heat_haze", "off");
             Set("upscaler_sharpening", "0.2");
             Set("scaling_mode", "1/1");
+            Set("weather", "rain");
+            // PS5 Pro (by feroz) settings supported by Hustler; reset to default for Series X/S.
+            Set("reflex", pro ? "boost" : "default");
+            Set("ray_reconstruction", pro ? "on" : "default");
+            Set("rr_raw", pro ? "on" : "default");
+            Set("frame_rate", pro ? "60" : "default");
+            Set("motion_blur", pro ? "off" : "default");
+            Set("motion_blur_limit", pro ? "4" : "default");
+            Set("motion_blur_scale", pro ? "0.25" : "default");
+            SetUntested("desired_fps", pro ? "60" : "default");
+            SetUntested("global_illumination_quality", pro ? "high" : "default");
+            SetUntested("bvh_quality", pro ? "ultra" : "default");
+            SetUntested("rt_lod_light_shadows", pro ? "on" : "default");
+            SetUntested("shadow_alpha_shadow_quality", pro ? "high" : "default");
+            SetUntested("shadow_soft_shadows", pro ? "low" : "default");
         }
 
         public static string ActiveConsolePreset()
@@ -2245,10 +2370,21 @@ namespace Visix
             if (c != "series-x" && c != "series-s") return "custom";
             string rt = Ini.Get(MenuIni, "ray_tracing");
             bool rtOk = string.IsNullOrEmpty(rt) || rt == "default" || rt == "hardware";
-            if (rtOk && Unset("texture_detail") && Ini.Get(SettingsIni, "heat_haze") == "off"
-                && Ini.Get(SettingsIni, "upscaler_sharpening") == "0.2" && Ini.Get(SettingsIni, "scaling_mode") == "1/1")
-                return c;
-            return "custom";
+            if (!rtOk || !Unset("texture_detail") || Ini.Get(SettingsIni, "heat_haze") != "off"
+                || Ini.Get(SettingsIni, "upscaler_sharpening") != "0.2" || Ini.Get(SettingsIni, "scaling_mode") != "1/1")
+                return "custom";
+            bool pro = c == "series-x"
+                && Ini.Get(SettingsIni, "ray_reconstruction") == "on"
+                && Ini.Get(SettingsIni, "rr_raw") == "on"
+                && Ini.Get(SettingsIni, "frame_rate") == "60"
+                && Ini.Get(SettingsIni, "global_illumination_quality") == "high"
+                && Ini.Get(SettingsIni, "bvh_quality") == "ultra"
+                && Ini.Get(SettingsIni, "shadow_soft_shadows") == "low";
+            if (pro) return "ps5-pro";
+            bool hasProOverrides = Ini.Get(SettingsIni, "global_illumination_quality") == "high"
+                || Ini.Get(SettingsIni, "bvh_quality") == "ultra"
+                || Ini.Get(SettingsIni, "shadow_soft_shadows") == "low";
+            return hasProOverrides ? "custom" : c;
         }
 
         public static DateTime Last(string logs)
@@ -2287,24 +2423,42 @@ namespace Visix
             Resize += delegate {
                 Action.Size = new Size((int)(120 * s), (int)(32 * s));
                 Action.Location = new Point(Width - Action.Width - (int)(14 * s), (Height - Action.Height) / 2);
-                if (Second != null) Second.Bounds = new Rectangle(Action.Left - (int)((Wide + 8) * s), Action.Top, (int)(Wide * s), Action.Height);
-                Body.Size = new Size((Second ?? Action).Left - Body.Left - (int)(10 * s), Height - Body.Top - (int)(4 * s));
+                Control leftMost = Action;
+                if (Second != null && Second.Visible)
+                {
+                    Second.Bounds = new Rectangle(leftMost.Left - (int)((Wide + 6) * s), Action.Top, (int)(Wide * s), Action.Height);
+                    leftMost = Second;
+                }
+                if (Third != null && Third.Visible)
+                {
+                    Third.Bounds = new Rectangle(leftMost.Left - (int)((Wide3 + 6) * s), Action.Top, (int)(Wide3 * s), Action.Height);
+                    leftMost = Third;
+                }
+                Body.Size = new Size(leftMost.Left - Body.Left - (int)(10 * s), Height - Body.Top - (int)(4 * s));
             };
             Paint += delegate(object o, PaintEventArgs e) {
                 e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 using (var b = new SolidBrush(light)) e.Graphics.FillEllipse(b, 16 * s, 12 * s, 11 * s, 11 * s);
             };
         }
-        /// A smaller button left of the first.
-        public Button Second;
-        public int Wide = 96;
+        /// Smaller buttons left of the first.
+        public Button Second, Third;
+        public int Wide = 96, Wide3 = 96;
         public void Add(string text)
         {
             Second = new Button { Text = text };
             Theme.Flat(Second, false);
             Controls.Add(Second);
-            OnResize(EventArgs.Empty);
+            LayoutButtons();
         }
+        public void AddThird(string text)
+        {
+            Third = new Button { Text = text };
+            Theme.Flat(Third, false);
+            Controls.Add(Third);
+            LayoutButtons();
+        }
+        public void LayoutButtons() { OnResize(EventArgs.Empty); }
         public void Show(Color c, string body) { light = c; Body.Text = body; Invalidate(); }
     }
 
@@ -2420,10 +2574,12 @@ namespace Visix
             save.Add(Say.S("save.load"));
             system.Add(Say.S("cache"));
             system.Second.Click += delegate { CacheButton(); };
-            if (pc.RtxSeries == 20 || pc.RtxSeries == 30)
+            if (pc.RtxSeries >= 20)
             {
-                nvidia.Wide = 130; nvidia.Add("");
+                nvidia.Wide = 122; nvidia.Add("");
                 nvidia.Second.Click += delegate { Sm86Button(); };
+                nvidia.Wide3 = 104; nvidia.AddThird("");
+                nvidia.Third.Click += delegate { Dlss5Button(); };
             }
             save.Action.Click += delegate { OpenSaves(); };
             save.Second.Click += delegate { LoadSaves(); };
@@ -2563,10 +2719,14 @@ namespace Visix
             title.Text = own ? "VISIX HUSTLER" : "VISIX";
             first.BackColor = own ? Theme.Card : Theme.Accent; second.BackColor = own ? Theme.Accent : Theme.Card;
             first.ForeColor = own ? Theme.Dim : Theme.Text; second.ForeColor = own ? Theme.Text : Theme.Dim;
-            foreach (Control c in new Control[] { preset, presetName, note, xemfg, system.Action, system.Second }) c.Visible = !own;
-            if (nvidia.Second != null) nvidia.Second.Visible = !own;
-            unlocker.Visible = !own && (pc.RtxSeries == 20 || pc.RtxSeries == 30);
-            foreach (Control c in new Control[] { hustler, hustlerPreset, hustlerPresetName, hustlerConsolePreset, hustlerConsolePresetName }) c.Visible = own;
+            foreach (Control c in new Control[] { preset, presetName, note, system.Action, system.Second }) c.Visible = !own;
+            xemfg.Visible = true;
+            unlocker.Visible = pc.RtxSeries == 20 || pc.RtxSeries == 30;
+            if (nvidia.Second != null) nvidia.Second.Visible = pc.RtxSeries >= 20;
+            if (nvidia.Third != null) nvidia.Third.Visible = own && pc.RtxSeries >= 20;
+            nvidia.LayoutButtons();
+            foreach (Control c in new Control[] { hustlerPreset, hustlerPresetName, hustlerConsolePreset, hustlerConsolePresetName }) c.Visible = own;
+            hustler.Visible = own && !(pc.RtxSeries == 20 || pc.RtxSeries == 30);
             ShowMods();
         }
 
@@ -2625,6 +2785,12 @@ namespace Visix
         void BringIn(string item)
         {
             if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
+            if (Dlss5.IsNamed(item))
+            {
+                try { Dlss5.Install(item); SetPlay(); status.Text = Say.S("dlss5.ready"); }
+                catch (Exception e) { MessageBox.Show(this, e.Message, "DLSS 5", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+                return;
+            }
             Saves.Found found = null;
             Work(false, delegate { found = Saves.Find(item); }, delegate {
                 if (found == null) { MessageBox.Show(this, Say.S("save.none", item), Say.S("save.load"), MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
@@ -2876,14 +3042,16 @@ namespace Visix
         {
             bool own = Native.Chosen;
             string maker = Ini.Get(own ? Native.SettingsIni : Paths.SettingsIni, "frame_generator");
-            // (The unlockers are DLLs for Visix alone.)
-            bool external = !own && Engine.External(pc.RtxSeries), card = pc.RtxSeries >= 40 || external,
-                dlss = maker == "mvfg" || card && maker != "fsr";
+            bool external = Engine.External(pc.RtxSeries), card = pc.RtxSeries >= 40 || external,
+                dlss = maker == "mvfg" || card && (maker != "fsr" || external);
             framesName.Text = Say.S("frames", maker == "mvfg" ? "MVFG" : dlss ? "DLSS" : "AMD FSR");
             unlocker.Text = MfgUnlocker.Installed ? Say.S("mfg.off") : Say.S("mfg.on");
             xemfg.Text = Xemfg.Installed ? Say.S("xe.off") : Say.S("xe.on");
             frames.Items.Clear();
-            foreach (string v in dlss ? own && pc.RtxSeries >= 50 ? new[] { "off", "2x", "3x", "4x", "5x", "6x" } : new[] { "off", "2x", "3x", "4x" } : new[] { "off", "2x" })
+            string[] choices = !dlss ? new[] { "off", "2x" }
+                : own && (pc.RtxSeries >= 50 || Xemfg.Installed) ? new[] { "off", "2x", "3x", "4x", "5x", "6x" }
+                : new[] { "off", "2x", "3x", "4x" };
+            foreach (string v in choices)
                 frames.Items.Add(new Choice(v, v == "off" ? Say.S("off") : v != "2x" && !own && Engine.NeedsXemfg(pc.RtxSeries, maker) ? v + " (XeMFG)" : v));
             // FSR makes one frame to each, whatever was chosen before.
             if (!dlss && !string.IsNullOrEmpty(value) && value != "off" && value != "default") value = "2x";
@@ -2928,6 +3096,7 @@ namespace Visix
                 try { MfgUnlocker.Remove(); status.Text = Say.S("mfg.removed"); }
                 catch (Exception e) { status.Text = Say.S("mfg.notremoved", e.Message); }
                 LoadFrames(Picked(frames));
+                Keep();
                 return;
             }
             string ask = Say.S("mfg.ask", MfgUnlocker.Page);
@@ -2938,6 +3107,7 @@ namespace Visix
                 });
             }, delegate {
                 LoadFrames(Picked(frames));
+                Keep();
                 status.Text = MfgUnlocker.Installed ? Say.S("mfg.ready")
                     : Say.S("mfg.gone");
             });
@@ -2953,6 +3123,7 @@ namespace Visix
                 try { Xemfg.Remove(); status.Text = Say.S("xe.removed"); }
                 catch (Exception e) { status.Text = Say.S("mfg.notremoved", e.Message); }
                 LoadFrames(Picked(frames));
+                Keep();
                 return;
             }
             // It is NVIDIA's DLSS-G that shows its frames: without those files the game does not load it at all.
@@ -2967,6 +3138,7 @@ namespace Visix
                 });
             }, delegate {
                 LoadFrames(Picked(frames));
+                Keep();
                 status.Text = Say.S(Xemfg.Said());
             });
         }
@@ -2990,6 +3162,25 @@ namespace Visix
                     Ui(delegate { if (busy) { bar.Value = Math.Min(100, pct); status.Text = Say.S("loading", what, pct); } });
                 });
             }, delegate { status.Text = Sm86.Installed ? Say.S("sm86.ready") : Say.S("mfg.gone"); });
+        }
+
+        void Dlss5Button()
+        {
+            if (busy || running || GameOpen()) { status.Text = Say.S("game.first"); return; }
+            if (Dlss5.Installed)
+            {
+                if (MessageBox.Show(this, Say.S("dlss5.remove"), "DLSS 5", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                try { Dlss5.Remove(); status.Text = Say.S("dlss5.removed"); }
+                catch (Exception e) { status.Text = Say.S("mfg.notremoved", e.Message); }
+                SetPlay();
+                return;
+            }
+            using (var d = new OpenFileDialog { Title = Say.S("dlss5.pick"), Filter = "nvngx_dlssnr.dll|nvngx_dlssnr.dll|DLL (*.dll)|*.dll", CheckFileExists = true })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                try { Dlss5.Install(d.FileName); SetPlay(); status.Text = Say.S("dlss5.ready"); }
+                catch (Exception e) { MessageBox.Show(this, e.Message, "DLSS 5", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            }
         }
 
         void CacheButton()
@@ -3147,6 +3338,7 @@ namespace Visix
             bool own = Native.Chosen, open = GameOpen();
             unlocker.Enabled = xemfg.Enabled = details.Enabled = mods.Enabled = language.Enabled = save.Second.Enabled = system.Second.Enabled = !busy && !running && !open;
             if (nvidia.Second != null) { nvidia.Second.Enabled = mods.Enabled; nvidia.Second.Text = Say.S(Sm86.Installed ? "sm86.off" : "sm86.on"); }
+            if (nvidia.Third != null) { nvidia.Third.Enabled = mods.Enabled; nvidia.Third.Text = Say.S(Dlss5.Installed ? "dlss5.off" : "dlss5.on"); }
             first.Enabled = second.Enabled = !busy && !running && !open;
             foreach (ComboBox c in new[] { console, controls, resolution, quality, frames }) c.Enabled = !running && !open && making == null;
             play.Enabled = making != null || !busy && !running && !open && gameDir != "" && pc.Avx2 && (pc.RtxSeries == 0 || Nvidia.Missing().Count == 0);
@@ -3235,7 +3427,7 @@ namespace Visix
         {
             string log = Path.Combine(Native.Logs, "visixhustler-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".log");
             Process p;
-            try { Directory.CreateDirectory(Native.Logs); p = Process.Start(Native.Command(gameDir, log)); }
+            try { Directory.CreateDirectory(Native.Logs); p = Process.Start(Native.Command(gameDir, log, pc.RtxSeries)); }
             catch (Exception e) { MessageBox.Show(this, Say.S("start.failed") + "\n\n" + e.Message, Native.Name, MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
             running = true;
             status.Text = Say.S("native.starting");
@@ -3802,7 +3994,7 @@ namespace Visix
             this.pc = pc; this.s = s; this.screen = screen;
             own = Native.Chosen;
             tabs = OptionTab.Read(own);
-            env = own ? Native.Env() : Engine.Env("", controls, pc.RtxSeries);
+            env = own ? Native.Env(pc.RtxSeries) : Engine.Env("", controls, pc.RtxSeries);
             Text = (own ? Native.Name : "Visix") + " - " + Say.S("details").TrimEnd('.');
             Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
             AutoScaleMode = AutoScaleMode.None;

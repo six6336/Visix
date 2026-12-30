@@ -328,10 +328,14 @@ namespace Visix
                 Is(Ini.Get(Sm86.Settings, "Enabled") + File.ReadAllText(Sm86.Settings).Contains("Mode=Mixed") + File.ReadAllText(Sm86.Settings).Contains("Mode=Auto-INT8"), "0TrueTrue", "sm86: its frame generation off, the precise modes");
                 string on = "";
                 foreach (int rtx in new[] { 0, 20, 30, 40, 50 }) if (Engine.Env(game, "auto", rtx).ContainsKey("LARP_SM86_DLL")) on += rtx + " ";
-                Is(on, "20 30 ", "sm86: on RTX 20 and 30 alone");
+                Is(on, "20 30 40 50 ", "sm86: on all RTX cards (20-50)");
+                string nativeOn = "";
+                foreach (int rtx in new[] { 0, 20, 30, 40, 50 }) if (Native.Env(rtx).ContainsKey("DARNER_SM86_DLL")) nativeOn += rtx + " ";
+                Is(nativeOn, "20 30 40 50 ", "sm86: in Hustler on all RTX cards (20-50)");
                 string dll = Path.Combine(Engine.MfgFolder, "MFGUnlocker.dll");
                 File.WriteAllText(dll, "");
                 Is(Engine.Env(game, "auto", 30).ContainsKey("LARP_SM86_DLL"), false, "sm86: not beside MFG Unlocker");
+                Is(Native.Env(30).ContainsKey("DARNER_SM86_DLL"), false, "sm86: not beside MFG Unlocker in Hustler");
                 File.Delete(dll);
                 Sm86.Remove();
                 Is(Sm86.Installed || Engine.Env(game, "auto", 30).ContainsKey("LARP_SM86_DLL"), false, "sm86: taken away");
@@ -456,8 +460,20 @@ namespace Visix
             Is(Ini.Get(Native.SettingsIni, "heat_haze") + Ini.Get(Native.SettingsIni, "weather"), "offrain", "native: heat haze off and rain, the first time");
             Ini.Set(Native.SettingsIni, "picture", "heat_haze", "default"); Ini.Set(Native.SettingsIni, "picture", "weather", "varied");
             Is(Native.Command(game, log).EnvironmentVariables.ContainsKey("DARNER_WEATHER_FIX"), false, "native: no weather fix beside every weather in turn");
+            Is(Native.Command(game, log).EnvironmentVariables["DARNER_RAIN_FIX"], "1", "native: rain fix still on with varied weather");
+            Ini.Set(Native.SettingsIni, "picture", "weather", "game");
+            Is(Native.Command(game, log).EnvironmentVariables.ContainsKey("DARNER_RAIN_FIX"), false, "native: rain fix off when weather=game");
             Ini.Set(Native.SettingsIni, "picture", "weather", "default");
-            Is(Native.Command(game, log).EnvironmentVariables["DARNER_WEATHER_FIX"], "1", "native: the weather fix");
+            Is(Native.Command(game, log).EnvironmentVariables["DARNER_WEATHER_FIX"] + Native.Command(game, log).EnvironmentVariables["DARNER_RAIN_FIX"], "11", "native: weather and rain fixes on by default");
+            // Hustler RTX 40 built-in MFG unlocker and RTX 20/30 external MFG unlocker.
+            Is(Native.Command(game, log, 40).EnvironmentVariables["DARNER_MFG_UNLOCKER"], "1", "native: RTX 40 built-in MFG unlocker enabled");
+            Is(Native.Command(game, log, 40).EnvironmentVariables.ContainsKey("DARNER_MFG_UNLOCKER_DLL"), false, "native: RTX 40 without external DLL leaves DLL unset");
+            Directory.CreateDirectory(Engine.MfgFolder);
+            string mfgDll = Path.Combine(Engine.MfgFolder, MfgUnlocker.Dll);
+            File.WriteAllText(mfgDll, "x");
+            Is(Native.Command(game, log, 30).EnvironmentVariables["DARNER_MFG_UNLOCKER"] + "|" + Native.Command(game, log, 30).EnvironmentVariables["DARNER_MFG_UNLOCKER_DLL"],
+                "1|" + mfgDll, "native: RTX 30 MFG Unlocker wired to DARNER_MFG_UNLOCKER_DLL");
+            File.Delete(mfgDll);
             Ini.Set(Native.SettingsIni, "picture", "upscaler", "fsr"); Ini.Set(Native.SettingsIni, "picture", "frame_generator", "mvfg"); Ini.Set(Native.SettingsIni, "picture", "gamma", "15");
             string before = File.Exists(Paths.SettingsIni) ? File.ReadAllText(Paths.SettingsIni) : "", menu = File.ReadAllText(Paths.MenuIni);
             Native.Keep("series-x", "ps", "2560x1440", "quality", "2x", "de", 50);
@@ -528,12 +544,33 @@ namespace Visix
             Is(Native.ActiveConsolePreset() + "|" + Native.ActivePicturePreset(), "series-x|custom", "native console preset: series-x active, picture_preset custom");
             Is(Ini.Get(Native.MenuIni, "console") + "|" + Ini.Get(Native.SettingsIni, "heat_haze") + "|" + Ini.Get(Native.SettingsIni, "upscaler_sharpening") + "|" + Ini.Get(Native.SettingsIni, "scaling_mode"),
                 "series-x|off|0.2|1/1", "native console preset: series-x sets heat_haze off, sharpening 0.2, scaling 1/1");
+            Native.ApplyConsolePreset("ps5-pro");
+            Is(Native.ActiveConsolePreset() + "|" + Native.ActivePicturePreset(), "ps5-pro|custom", "native console preset: ps5-pro active");
+            Is(Ini.Get(Native.MenuIni, "console") + "|" + Ini.Get(Native.MenuIni, "aniso") + "|" + Ini.Get(Native.SettingsIni, "ray_reconstruction") + "|" + Ini.Get(Native.SettingsIni, "rr_raw")
+                + "|" + Ini.Get(Native.SettingsIni, "frame_rate") + "|" + Ini.Get(Native.SettingsIni, "global_illumination_quality") + "|" + Ini.Get(Native.SettingsIni, "bvh_quality")
+                + "|" + Ini.Get(Native.SettingsIni, "shadow_soft_shadows") + "|" + Ini.Get(Native.SettingsIni, "weather"),
+                "series-x|16|on|on|60|high|ultra|low|rain", "native console preset: ps5-pro writes expected values");
             Native.ApplyConsolePreset("series-s");
-            Is(Native.ActiveConsolePreset() + "|" + Native.ActivePicturePreset(), "series-s|custom", "native console preset: series-s active");
-            Is(Ini.Get(Native.MenuIni, "console") + "|" + Ini.Get(Native.SettingsIni, "heat_haze") + "|" + Ini.Get(Native.SettingsIni, "upscaler_sharpening") + "|" + Ini.Get(Native.SettingsIni, "scaling_mode"),
-                "series-s|off|0.2|1/1", "native console preset: series-s sets heat_haze off, sharpening 0.2, scaling 1/1");
+            Is(Native.ActiveConsolePreset() + "|" + Native.ActivePicturePreset(), "series-s|custom", "native console preset: series-s active after ps5-pro");
+            Is(Ini.Get(Native.MenuIni, "console") + "|" + Ini.Get(Native.SettingsIni, "heat_haze") + "|" + Ini.Get(Native.SettingsIni, "upscaler_sharpening") + "|" + Ini.Get(Native.SettingsIni, "scaling_mode")
+                + "|" + Ini.Get(Native.SettingsIni, "global_illumination_quality") + "|" + Ini.Get(Native.SettingsIni, "weather"),
+                "series-s|off|0.2|1/1|default|rain", "native console preset: series-s resets ps5-pro overrides and keeps rain fix");
             Ini.Set(Native.SettingsIni, "picture", "scaling_mode", "2/3");
             Is(Native.ActiveConsolePreset(), "custom", "native console preset: changing scaling_mode back to 2/3 makes it custom");
+
+            // DLSS 5 DLL installer / validator / remover.
+            string fakeBad = Path.Combine(Paths.Root, "other.dll");
+            File.WriteAllText(fakeBad, "not-a-dll");
+            Is(Dlss5.Valid(fakeBad), false, "dlss5: wrong name rejected");
+            string fakeNr = Path.Combine(Paths.Root, Dlss5.FileName);
+            byte[] pe = new byte[1024 * 1024 + 16]; pe[0] = (byte)'M'; pe[1] = (byte)'Z';
+            File.WriteAllBytes(fakeNr, pe);
+            Is(Dlss5.Valid(fakeNr), true, "dlss5: valid MZ nvngx_dlssnr.dll accepted");
+            Dlss5.Install(fakeNr);
+            Is(Dlss5.Installed && File.Exists(Dlss5.Target), true, "dlss5: installed to bin\\dlss");
+            Dlss5.Remove();
+            Is(Dlss5.Installed, false, "dlss5: removed cleanly");
+            File.Delete(fakeBad); File.Delete(fakeNr);
         }
 
         /// The detailed settings of Visix Hustler: its menu's own list, in files of its own.
