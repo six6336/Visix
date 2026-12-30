@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 /// NVIDIA GPU architecture class used for MFG unlocker policy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Arch {
+pub(crate) enum Arch {
     Blackwell,
     Ada,
     AmpereTuring,
@@ -83,7 +83,7 @@ pub(super) fn forced() -> bool {
     parse_enabled(std::env::var("DARNER_FORCE_MFG_RTX40").ok().as_deref())
 }
 
-pub(super) fn classify_adapter_description(description: &str) -> Arch {
+pub(crate) fn classify_adapter_description(description: &str) -> Arch {
     let upper = description.to_ascii_uppercase();
     let has_ada = upper
         .split(|c: char| !c.is_ascii_alphanumeric())

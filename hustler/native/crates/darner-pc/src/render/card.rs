@@ -376,6 +376,7 @@ pub(super) fn make() -> Result<(), String> {
         let name = name_of(&said);
         if said.VendorId == driver_profile::NVIDIA {
             driver_profile::ask_for_room();
+            crate::mods::load_sm86(super::mfg::classify_adapter_description(&name));
         }
         // (It has to be there before the device.)
         streamline::before_device(&said, &name);

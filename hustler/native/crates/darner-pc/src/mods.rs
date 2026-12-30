@@ -157,6 +157,42 @@ pub(crate) fn unlocker() -> Option<PathBuf> {
     places_of_unlocker().into_iter().find(|file| file.is_file())
 }
 
+/// Whether `DARNER_MFG_UNLOCKER_DLL` explicitly names an external unlocker DLL (e.g. XeMFG or MFG Unlocker).
+pub(crate) fn explicit_unlocker() -> bool {
+    std::env::var_os("DARNER_MFG_UNLOCKER_DLL").is_some_and(|v| !v.is_empty())
+}
+
+/// Whether `arch` can use DLSSG for SM86 (v0.4.0+ supports RTX 20/30/40/50).
+fn sm86_arch_supported(arch: crate::render::mfg::Arch) -> bool {
+    matches!(
+        arch,
+        crate::render::mfg::Arch::AmpereTuring
+            | crate::render::mfg::Arch::Ada
+            | crate::render::mfg::Arch::Blackwell
+    )
+}
+
+/// `DARNER_SM86_DLL=<path>`: DLSSG for SM86 (`version.dll` of its release, its settings and folder
+/// beside it), which accelerates Ray Reconstruction (RTX 20-50) and Super Resolution (RTX 20/30).
+/// Loaded once before Streamline / NGX / DLSS on RTX cards.
+pub(crate) fn load_sm86(arch: crate::render::mfg::Arch) {
+    static ONCE: AtomicBool = AtomicBool::new(false);
+    if ONCE.swap(true, Relaxed) {
+        return;
+    }
+    let Some(dll) = std::env::var_os("DARNER_SM86_DLL").filter(|v| !v.is_empty()).map(PathBuf::from) else {
+        return;
+    };
+    if !sm86_arch_supported(arch) {
+        tracing::warn!(?arch, "mods: DLSSG for SM86 not loaded: it is for RTX cards");
+        return;
+    }
+    match load_library(&dll) {
+        Ok(()) => tracing::info!(path = %dll.display(), ?arch, "mods: DLSSG for SM86 loaded"),
+        Err(code) => tracing::warn!(path = %dll.display(), error = code, "mods: DLSSG for SM86 did not load"),
+    }
+}
+
 /// The player asked for it on an RTX 20 or 30, and there is none: the log says where it was looked for.
 pub(crate) fn no_unlocker() {
     let places: Vec<String> = places_of_unlocker().iter().map(|file| file.display().to_string()).collect();
@@ -321,6 +357,15 @@ mod tests {
         assert_eq!(misplaced(native, there(&["game/version.dll", "game/dxgi.dll", "game/native/dxgi.dll"])), ["version.dll"]);
         // This program stands where `darner.exe` would.
         assert!(misplaced(Path::new("game"), there(&["game/dxgi.dll"])).is_empty());
+    }
+
+    #[test]
+    fn sm86_supports_all_rtx_architectures() {
+        use crate::render::mfg::Arch;
+        assert!(super::sm86_arch_supported(Arch::AmpereTuring));
+        assert!(super::sm86_arch_supported(Arch::Ada));
+        assert!(super::sm86_arch_supported(Arch::Blackwell));
+        assert!(!super::sm86_arch_supported(Arch::Other));
     }
 
     #[test]

@@ -9,7 +9,7 @@ pub(in super::super) fn in_front() {
     IN_FRONT.store(true, Relaxed);
 }
 
-const PLAIN: Start = Start { wish: Wish::Auto, nvidia: true, card: Arch::Blackwell, unlocker: false, others: false, wine: false, generates: true, upscaled: true, warp: false, unfinished: false };
+const PLAIN: Start = Start { wish: Wish::Auto, nvidia: true, card: Arch::Blackwell, unlocker: false, others: false, external_dll: false, wine: false, generates: true, upscaled: true, warp: false, unfinished: false };
 
 #[test]
 fn the_row_says_who() {
@@ -56,6 +56,9 @@ fn by_itself_it_is_streamline_on_cards_that_have_it() {
     }
     let older = Start { card: Arch::AmpereTuring, ..PLAIN };
     assert_eq!(stays_out(&Start { unlocker: true, others: true, ..older }), None);
+    // Explicit external unlocker DLL (e.g. XeMFG) uses Streamline on Ada/Blackwell too.
+    assert_eq!(stays_out(&Start { unlocker: true, others: true, external_dll: true, ..ada }), None);
+    assert_eq!(stays_out(&Start { unlocker: true, others: true, external_dll: true, ..PLAIN }), None);
     // Nothing of it is loaded for any of these.
     for start in [
         Start { nvidia: false, card: Arch::Other, ..PLAIN },

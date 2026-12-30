@@ -74,6 +74,8 @@ struct Start {
     /// The player asks for more pictures than the card's maker allows, and has another maker's library for that (which needs Streamline).
     unlocker: bool,
     others: bool,
+    /// Explicit external unlocker DLL (`DARNER_MFG_UNLOCKER_DLL`, e.g. XeMFG on any RTX card).
+    external_dll: bool,
     wine: bool,
     /// Pictures of DLSS's are asked for, and of an upscaler that says what they are made of.
     generates: bool,
@@ -95,7 +97,7 @@ fn stays_out(s: &Start) -> Option<&'static str> {
         (auto && s.wine, "Streamline is not tried by itself under Wine"),
         (auto && without, "DLSS frame generation needs an RTX 40 or 50"),
         (auto && s.card == Arch::Other, "this card is not known to have DLSS frame generation"),
-        (auto && s.card == Arch::Ada && s.unlocker, "more than 2x on an RTX 40 does not work through Streamline"),
+        (auto && s.card == Arch::Ada && s.unlocker && !s.external_dll, "more than 2x on an RTX 40 does not work through Streamline"),
         (auto && s.warp, "Frame Warp is on, which goes with Streamline only where that is chosen by name"),
         // (By name too: it would end the next start at the same place.)
         (s.unfinished, "the last start with Streamline ended early. Pick Streamline again under Frame generation pacing to try it once more"),
@@ -538,12 +540,14 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
     }
     let kind = if card.VendorId == NVIDIA { mfg::classify_adapter_description(name) } else { Arch::Other };
     let others = crate::mods::unlocker();
+    let external_dll = crate::mods::explicit_unlocker();
     let start = Start {
         wish: wish(std::env::var("DARNER_FG_BACKEND").ok().as_deref()),
         nvidia: card.VendorId == NVIDIA,
         card: kind,
         unlocker: mfg::others_asked(),
         others: others.is_some(),
+        external_dll,
         wine: crate::panels::on_wine(),
         generates: generate::asked_of_streamline() > 0,
         upscaled: super::upscaler::may_be_ours() && !crate::settings::upscaler_kept(),
@@ -560,9 +564,9 @@ pub(super) fn before_device(card: &DXGI_ADAPTER_DESC1, name: &str) {
         Err(why) => return out(format!("Streamline's files: {why}")),
     };
     tries(|t| t.starts += 1);
-    // (Another maker's library for the RTX 20 and 30 changes what Streamline finds, so it comes before it.)
-    if kind == Arch::AmpereTuring
-        && start.unlocker
+    // (External unlocker / XeMFG changes what Streamline sees, so it must load before slInit.)
+    if (kind == Arch::AmpereTuring && start.unlocker)
+        || (start.external_dll && matches!(kind, Arch::Ada | Arch::Blackwell))
     {
         match others {
             Some(dll) => crate::mods::load_unlocker(&dll),

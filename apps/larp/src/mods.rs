@@ -261,15 +261,15 @@ pub fn load_mfg() {
 }
 
 /// `LARP_SM86_DLL=<path>`: DLSSG for SM86 (`version.dll` of its release, its settings and folder
-/// beside it), which runs NVIDIA's Super Resolution and Ray Reconstruction faster on RTX 20 and 30.
-/// Before anything loads NVIDIA's files, and on those cards only.
+/// beside it), which accelerates Ray Reconstruction (RTX 20-50) and Super Resolution (RTX 20/30).
+/// Before anything loads NVIDIA's files, and on RTX cards only.
 fn load_sm86() {
     let Some(dll) = std::env::var_os("LARP_SM86_DLL").filter(|v| !v.is_empty()).map(PathBuf::from) else {
         return;
     };
     let arch = larp_hle::mfg::arch();
-    if arch != larp_hle::mfg::Arch::AmpereTuring {
-        tracing::warn!(?arch, "DLSSG for SM86 not loaded: it is for RTX 20 and 30");
+    if !matches!(arch, larp_hle::mfg::Arch::AmpereTuring | larp_hle::mfg::Arch::Ada | larp_hle::mfg::Arch::Blackwell) {
+        tracing::warn!(?arch, "DLSSG for SM86 not loaded: it is for RTX cards");
         return;
     }
     match load_library(&dll) {
