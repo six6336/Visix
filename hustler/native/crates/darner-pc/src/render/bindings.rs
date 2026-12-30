@@ -36,6 +36,7 @@ const QUAD_MASK: u32 = FROM_US + 0x109;
 const ZERO: u32 = FROM_US + 0x10a;
 const RAW_SHIFTS: u32 = FROM_US + 0x10b;
 const FRAMES: u32 = FROM_US + 0x10c;
+const STRANDS: u32 = FROM_US + 0x10d;
 /// Stands for "every entry of the table" where the data names an entry whose word is taken as a place in the view heap.
 const EVERY_ENTRY: u32 = u32::MAX;
 
@@ -255,6 +256,7 @@ fn words(rows: &[[u32; 4]], packed: bool) -> Result<Vec<(u32, Source)>, String> 
             QUAD_MASK => Source::QuadMask,
             RAW_SHIFTS => Source::RawShifts,
             FRAMES => Source::Frames,
+            STRANDS => Source::Strands,
             FIRST_GROUP_X => Source::FirstGroupX,
             // (Counted in words of the table, a record has eight.)
             ADDRESS | ADDRESS_HIGH if dword % 8 == 0 => Source::Address { slot: byte(slot, "a table")?, entry: dword / 8, high: from == ADDRESS_HIGH },

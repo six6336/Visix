@@ -60,7 +60,8 @@ pub(super) const STEPS: [Step; 1] = [
     // (8 for both: what Darner's 5 changed: the programs that count in a buffer they also read by its format, those of the lists of lighting tiles, the
     // light grid's, the shadow mask builders, and our own programs. All else is taken from 7's.)
     // (9 for NVIDIA alone: mesh shaders also carry form 4 vertex + corners programs (`render/corners.rs`); non-mesh programs are taken from 8's.)
-    Step { file: "render.pack", tag: b"HUSTLER2", version: 8, nvidia: 9, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
+    // (10 for NVIDIA alone: 1-pixel fine hair strands + distance-dependent hair blur (`emit/bitcode/hair.rs`); all other programs are taken from 9's, or non-mesh from 8's.)
+    Step { file: "render.pack", tag: b"HUSTLER2", version: 8, nvidia: 10, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
 /// The raw forms of the programs behind the reflections, for players who want those (`rr_raw`): the program does without. The other pack stays as it
@@ -159,12 +160,15 @@ impl Step {
         format!("{build} {} {bytes}", self.version(build))
     }
 
-    /// The file there is, if it is whole and the version before this one made it for `build`.
+    /// The file there is, if it is whole and an earlier version we can incrementally upgrade from made it for `build`.
     fn before(&self, folder: &Path, build: &str) -> Option<PathBuf> {
         let file = folder.join(self.file);
         let bytes = self.whole(&file).filter(|_| !self.damaged(folder).exists())?;
         let note = std::fs::read_to_string(self.note(folder)).ok()?;
-        (note.trim() == format!("{build} {} {bytes}", self.version(build).checked_sub(1)?)).then_some(file)
+        let cur = self.version(build);
+        let ok = cur.checked_sub(1).is_some_and(|v| note.trim() == format!("{build} {v} {bytes}"))
+            || (self.file == "render.pack" && cur == 10 && note.trim() == format!("{build} 8 {bytes}"));
+        ok.then_some(file)
     }
 
     fn work(&self, folder: &Path, build: &str) -> PathBuf {

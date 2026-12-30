@@ -268,6 +268,9 @@ pub const USER_POSTFX_STRIPS: u32 = 0x10f;
 /// with b [`super::Tables::unordered_shift_base`].
 pub const USER_RAW_SHIFTS: u32 = 0x110;
 pub const USER_FRAMES: u32 = 0x111;
+/// `RootType::Other` code of a user-data dword holding the hair strand width multiplier
+/// (f32 bits: `0.5` when DLSS fine hair is active, `1.0` for stock game behaviour).
+pub const USER_STRANDS: u32 = 0x112;
 pub const GLASS_SMUDGE_SLOT_MASK: u32 = 0x00FF_FFFF;
 pub const GLASS_SMUDGE_FULL_BIT: u32 = 1 << 31;
 
@@ -439,6 +442,8 @@ pub(crate) struct Shader {
     /// Thread-group shared memory, in dwords.
     pub lds_dwords: u32,
     pub(crate) lds: Option<V>,
+    /// Allocated `USER_STRANDS` `(dword_index, user_data_handle, user_zero)` for [`super::bitcode::hair`].
+    pub(crate) hair_strands_word: Option<(u32, V, Option<V>)>,
     pub(crate) main: V,
     pub entry: usize,
 }
@@ -446,6 +451,38 @@ pub(crate) struct Shader {
 thread_local! {
     static WANT_VERTEX_PAIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static VERTEX_PAIR: std::cell::RefCell<Option<Result<(Vec<u8>, Vec<u8>, bool), &'static str>>> = const { std::cell::RefCell::new(None) };
+    /// Scoped hair shader pass: `0` = none, `1` = strands (`1df91ec81a678fd0`), `2` = blur (`3c0e984537499224`).
+    static HAIR_PASS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    static HAIR_RESULT: std::cell::RefCell<Option<Result<(), &'static str>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn hair_pass() -> u8 {
+    HAIR_PASS.with(|h| h.get())
+}
+
+/// Takes the result of the last hair shader transform on this thread, if one ran.
+pub fn take_hair_result() -> Option<Result<(), &'static str>> {
+    HAIR_RESULT.with(|r| r.borrow_mut().take())
+}
+
+/// Runs `f` while applying the 1-pixel hair strand transform (`VS_HairStrandGeometry`).
+pub fn with_hair_strands<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    HAIR_PASS.with(|h| {
+        let was = h.replace(if on { 1 } else { h.get() });
+        let out = f();
+        h.set(was);
+        out
+    })
+}
+
+/// Runs `f` while applying the distance-dependent hair blur transform (`PS_SingleDrawBlurLowMaskUpscale2x`).
+pub fn with_hair_blur<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    HAIR_PASS.with(|h| {
+        let was = h.replace(if on { 2 } else { h.get() });
+        let out = f();
+        h.set(was);
+        out
+    })
 }
 
 /// Runs `f` while requesting [`super::bitcode::mesh_vertex::split_with_reason`] for any translated mesh shader.
@@ -558,6 +595,7 @@ impl Shader {
             wave_size: None,
             lds_dwords: 0,
             lds: None,
+            hair_strands_word: None,
             main,
             entry,
         }
@@ -1109,6 +1147,17 @@ impl Shader {
             if self.pixel && super::radeon().is_some() {
                 self.m.views_of_the_first_lane(VIEW_LIMIT.load(std::sync::atomic::Ordering::Relaxed));
             }
+        }
+        if let Some((index, ud_handle, user_zero)) = self.hair_strands_word {
+            let res = match hair_pass() {
+                1 => super::bitcode::hair::apply_strands(&mut self, index, ud_handle, user_zero),
+                2 => super::bitcode::hair::apply_blur(&mut self, index, ud_handle, user_zero),
+                _ => Ok(()),
+            };
+            if let Err(why) = res {
+                eprintln!("darner-shader: hair transform skipped: {why}");
+            }
+            HAIR_RESULT.with(|r| *r.borrow_mut() = Some(res));
         }
         if self.mesh.is_some() && WANT_VERTEX_PAIR.with(|w| w.get()) {
             let pair = super::bitcode::mesh_vertex::split_with_reason(&self);

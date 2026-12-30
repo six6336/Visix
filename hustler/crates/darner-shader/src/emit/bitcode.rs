@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
 mod fastfp;
+pub(crate) mod hair;
 pub(crate) mod mesh_vertex;
 pub mod opt;
 mod pairs;

@@ -267,16 +267,24 @@ const TILES: [u64; 34] = [
 /// The program that writes the light grid, by the view's true size now (the converter's own rules: `by_hash/code.rs`, "Light grid").
 const GRID: u64 = 0x5ad3_a82b_1c3c_c63a;
 
-/// Whether the converter makes program `hash` otherwise than for the pack of the version before (7, which has the cullers of far trees
-/// and plants with their halves waiting, by way of Suspect, already).
+/// Hair strand geometry (`VS_HairStrandGeometry`) and post-upscale hair blur (`PS_SingleDrawBlurLowMaskUpscale2x`),
+/// transformed to 1-pixel fine strands + distance-dependent blur when DLSS is active (`emit/bitcode/hair.rs`).
+const HAIR_STRANDS: u64 = 0x1df9_1ec8_1a67_8fd0;
+const HAIR_BLUR: u64 = 0x3c0e_9845_3749_9224;
+
+/// Whether the converter makes program `hash` otherwise than for the pack of the version before.
 fn anew(hash: u64) -> bool {
-    COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || hash == GRID
+    COUNTS.contains(&hash) || TILES.contains(&hash) || AGREED.contains(&hash) || hash == GRID || hash == HAIR_STRANDS || hash == HAIR_BLUR
 }
 
 /// Runs `f` with the rules for program `hash` alone.
 fn by_program<R>(hash: u64, f: impl FnOnce() -> R) -> R {
-    emit::with_idle_lds_reads(IDLE_READS.contains(&hash), || {
-        emit::with_typed_counts(COUNTS.contains(&hash), || emit::with_agreed_branches(AGREED.contains(&hash), f))
+    emit::with_hair_strands(hash == HAIR_STRANDS, || {
+        emit::with_hair_blur(hash == HAIR_BLUR, || {
+            emit::with_idle_lds_reads(IDLE_READS.contains(&hash), || {
+                emit::with_typed_counts(COUNTS.contains(&hash), || emit::with_agreed_branches(AGREED.contains(&hash), f))
+            })
+        })
     })
 }
 
@@ -1392,5 +1400,36 @@ mod tests {
         }
         assert_eq!(st.2, st.0, "vertex validation failures");
         assert_eq!(st.3, st.0, "corners validation failures");
+    }
+
+    #[test]
+    #[ignore = "requires local game files via DARNER_TEST_GAME_DIR"]
+    fn real_game_hair_validate() {
+        use darner_shader::emit::validator::Validator;
+
+        let game = std::env::var("DARNER_TEST_GAME_DIR").expect("set DARNER_TEST_GAME_DIR");
+        let card = Card { nvidia: true, amd: false, rdna2: false, lanes: 32, rays: true };
+        set_card(card);
+        let all = of_game_where(Path::new(&game), 8, |h| h == HAIR_STRANDS || h == HAIR_BLUR).expect("of_game_where");
+        assert_eq!(all.len(), 2, "expected both HAIR_STRANDS and HAIR_BLUR in game files");
+        let val_path = Validator::default_path().expect("dxil.dll");
+        let mut val = Validator::load(Some(&val_path)).expect("load validator");
+        for (hash, container) in all {
+            let _ = emit::take_hair_result();
+            let results = program(hash, &container, false);
+            assert!(!results.is_empty());
+            let hr = emit::take_hair_result().expect("hair transform should have run");
+            hr.unwrap_or_else(|e| panic!("hair transform failed for {hash:016x}: {e}"));
+            for item in results {
+                let mut m = item.expect("hair shader translate");
+                val.validate(&mut m.code).unwrap_or_else(|e| panic!("dxil validate failed for {hash:016x} {:?}: {e}", m.stage));
+                assert!(
+                    m.bindings.windows(4).any(|w| w == (6u32 + 0x10d).to_le_bytes()),
+                    "bindings for {hash:016x} {:?} missing STRANDS word",
+                    m.stage
+                );
+                eprintln!("VALIDATED {hash:016x} {:?}: code={} B, bindings={} B", m.stage, m.code.len(), m.bindings.len());
+            }
+        }
     }
 }

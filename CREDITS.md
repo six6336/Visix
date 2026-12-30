@@ -68,6 +68,10 @@ what came from where.
   geometry read in place, and the upper half of products in replacement shaders (`shaders/replace/high_product.hlsli`).
   Adapted here to this tree; the first three files keep their own headers.
 - **GhostX, dilih, AMER**: single fixes and ideas.
+- **CoinTosser's Hustler / LarpSandwich Native** (**MishuMocha**, `git.gtahub.st/LarpSandwich/LarpSandwich_Native`, GPL-3.0-or-later):
+  1-pixel fine hair strands (`VS_HairStrandGeometry`) and distance-dependent near-hair blur removal
+  (`PS_SingleDrawBlurLowMaskUpscale2x`) under DLSS in Visix Hustler (`hustler/crates/darner-shader/src/emit/bitcode/hair.rs`,
+  `hustler/native/crates/darner-pc/src/render/hair.rs`).
 
 Other projects and people are named in the code the base came with, beside what is theirs; among them MiniXS,
 DelusionFix, SAS CNF LARP LAUNCHER, CuteBooty/victory-8gb and lobomfz/VIctory-xmem.

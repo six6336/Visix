@@ -26,6 +26,8 @@ pub enum Source {
     /// The first group in x of the dispatch.
     FirstGroupX,
     Frames,
+    /// Hair strand width multiplier (`0.5` under DLSS fine hair, `1.0` stock game; `hair.rs`).
+    Strands,
     /// Half of the address of the structure for rays at entry `entry` of the table at the title's root parameter `slot`, bits 32 and up
     /// where `high`. The programs tell by it which structure a hit is in; they read nothing there.
     Address { slot: u8, entry: u32, high: bool },

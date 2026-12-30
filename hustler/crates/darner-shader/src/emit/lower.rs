@@ -4520,6 +4520,20 @@ impl<'a> Lower<'a> {
         if LANE_PAIRS.get() {
             self.s.pair_lanes(MEETING_MODE).map_err(|w| unsupported(0, w))?;
         }
+        if super::shader::hair_pass() != 0 {
+            let index = self.alloc_host_word(RootType::Other(super::shader::USER_STRANDS), 0, 0);
+            self.s.user_data = self.s.user_data.max(index + 1);
+            let h = match self.user_data {
+                Some(h) => h,
+                None => {
+                    let h = self.s.user_data_handle();
+                    self.user_data = Some(h);
+                    h
+                }
+            };
+            let z = self.row_zero();
+            self.s.hair_strands_word = Some((index, h, z));
+        }
         let user_data = self.user_reads.values().copied().collect();
         self.s.samplers = self.samplers.len() as u32;
         let root_cbvs = self.s.root_cbvs.iter().map(|r| r.0).collect();
@@ -4948,13 +4962,13 @@ impl<'a> Lower<'a> {
     /// A user-data dword no register of the console's holds: one the host
     /// computes when it binds (`root` says what, an `Other` code of
     /// `shader.rs`), placed after the layout's own dwords.
-    fn host_word(&mut self, root: RootType, slot: u8, dword: u32) -> V {
+    fn alloc_host_word(&mut self, root: RootType, slot: u8, dword: u32) -> u32 {
         let known = self
             .user_reads
             .values()
             .find(|u| u.root == root && u.slot == slot && u.dword == dword)
             .map(|u| u.index);
-        let index = match known {
+        match known {
             Some(index) => index,
             None => {
                 let first = self.user_first();
@@ -4979,7 +4993,11 @@ impl<'a> Lower<'a> {
                 );
                 index
             }
-        };
+        }
+    }
+
+    fn host_word(&mut self, root: RootType, slot: u8, dword: u32) -> V {
+        let index = self.alloc_host_word(root, slot, dword);
         self.user_at(index)
     }
 
