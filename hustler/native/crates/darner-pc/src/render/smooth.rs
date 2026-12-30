@@ -2,7 +2,8 @@
 //! mirrors ([`water`]). After PengVIn's `external/{fog,water}` (GPL-3.0-or-later).
 //!
 //! The engine's own step runs as ever and ours goes over what it wrote. Where something is not as it has to be, its picture stays, and the log
-//! says once why. Both are off until the player asks (F1, `crate::rows`), and count from the next frame on.
+//! says once why. Fog and smoke is on by default (`DARNER_FOG_FILTER=0`, or F1, turns it off); what water mirrors is off until the player asks
+//! (F1, `crate::rows`). Both count from the next frame on.
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::sync::{Mutex, MutexGuard};
 
@@ -14,7 +15,7 @@ use super::textures::Tex;
 mod fog;
 mod water;
 
-static FOG: AtomicBool = AtomicBool::new(false);
+static FOG: AtomicBool = AtomicBool::new(true);
 static WATER: AtomicBool = AtomicBool::new(false);
 
 /// The player wants the pattern in fog and smoke evened out, or not.

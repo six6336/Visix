@@ -768,8 +768,8 @@ pub(super) const STARTS: &[Start] = &[
     // Shown by default, unlike the rows above: off (`DARNER_NO_HEAT_HAZE=1`) leaves out the
     // shimmer alone, where the Lighting tab's `leave_out` also skips the heap defrag.
     Start { key: "heat_haze", store: Store::Menu, values: ON_OFF, first: Some("DARNER_NO_HEAT_HAZE") },
-    // The pattern in fog and smoke evened out (`crate::render::smooth`): off by default, at once.
-    Start { key: "fog_filter", store: Store::Menu, values: OFF_ON, first: Some("DARNER_FOG_FILTER") },
+    // The pattern in fog and smoke evened out (`crate::render::smooth`): on by default, at once.
+    Start { key: "fog_filter", store: Store::Menu, values: ON_OFF, first: Some("DARNER_FOG_FILTER") },
     // DLSS Ray Reconstruction (`DARNER_RR=1`): off by default, at the next start.
     Start { key: "ray_reconstruction", store: Store::Menu, values: OFF_ON, first: Some("DARNER_RR") },
     // Its model (`DARNER_RR_PRESET`): NGX's own pick by default, shown as F (what it picks on a

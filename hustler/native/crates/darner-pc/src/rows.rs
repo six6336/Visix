@@ -48,7 +48,7 @@ pub static ROWS: &[Row] = &[
     now("advisor", "DARNER_ADVISOR", &["1", "0"]),
     now("fps_line", "DARNER_FPS_LINE", &["1", "0"]),
     now("cores", "DARNER_CORES", &["free", "ccd"]),
-    now("fog_filter", "DARNER_FOG_FILTER", &["0", "1"]),
+    now("fog_filter", "DARNER_FOG_FILTER", &["1", "0"]),
     now("water_filter", "DARNER_WATER_FILTER", &["0", "1"]),
     always("rebar", "The game writes straight into the card's memory. The renderer needs that and has no other way."),
     always("wc_no_back", "Only the few pictures the game itself reads are copied back."),

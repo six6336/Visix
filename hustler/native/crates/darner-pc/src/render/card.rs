@@ -63,6 +63,17 @@ impl Radeon {
 }
 
 static RADEON: OnceLock<Option<Radeon>> = OnceLock::new();
+static RDNA4: OnceLock<bool> = OnceLock::new();
+
+/// Whether a card's maker and number are those of an RX 9000 card.
+fn rdna4(vendor: u32, device: u32) -> bool {
+    vendor == 0x1002 && (0x7550..=0x759f).contains(&device)
+}
+
+/// Whether the renderer's card is one of the RX 9000 series. (None is until there is one.)
+pub(super) fn is_rdna4() -> bool {
+    RDNA4.get().copied().unwrap_or(false)
+}
 
 #[cfg(test)]
 thread_local! {
@@ -418,6 +429,7 @@ pub(super) fn make() -> Result<(), String> {
         let version: Vec<_> = (0..4).rev().map(|i| (driver >> (16 * i) & 0xffff).to_string()).collect();
         tracing::info!("PC renderer: the card: {name}, {} MiB, driver {}; {can:x?}", said.DedicatedVideoMemory >> 20, version.join("."));
         renewed::drawn_with(said.VendorId, crate::panels::on_wine());
+        RDNA4.get_or_init(|| rdna4(said.VendorId, said.DeviceId));
         if let Some(kind) = *RADEON.get_or_init(|| Radeon::of(said.VendorId, said.DeviceId)) {
             tracing::info!("PC renderer: one of AMD's cards ({kind:?}, {:#06x}): made for with the care its driver wants", said.DeviceId);
         }
@@ -456,6 +468,8 @@ mod tests {
         assert_eq!([0x744c, 0x73f0].map(of), [Some(Radeon::Rdna3); 2]);
         assert_eq!([0x7550, 0x7590, 0x15bf].map(of), [Some(Radeon::Later); 3]);
         assert_eq!(Radeon::of(0x10de, 0x73df), None);
+        assert!([0x7550, 0x7551, 0x7590].iter().all(|d| rdna4(0x1002, *d)));
+        assert!(![0x73df, 0x744c, 0x15bf].iter().any(|d| rdna4(0x1002, *d)) && !rdna4(0x10de, 0x7550));
     }
 
     #[test]

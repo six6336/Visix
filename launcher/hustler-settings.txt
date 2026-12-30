@@ -76,7 +76,7 @@ picture	screen_overlay	look.start.screen_overlay.label	look.start.screen_overlay
 picture	lens_flare	look.start.lens_flare.label	look.start.lens_flare.about	*on	now	DARNER_LENS_FLARE	off=menu.choice.off|on=menu.choice.on
 picture	depth_of_field	look.start.depth_of_field.label	look.start.depth_of_field.about	*on	now	DARNER_DEPTH_OF_FIELD	off=menu.choice.off|on=menu.choice.on
 picture	heat_haze	look.start.heat_haze.label	look.start.heat_haze.about	*on	now	DARNER_HEAT_HAZE	on=menu.choice.on|off=menu.choice.off
-menu	fog_filter	look.start.fog_filter.label	look.start.fog_filter.about	=0	now	DARNER_FOG_FILTER	0=menu.choice.off|1=menu.choice.on
+menu	fog_filter	look.start.fog_filter.label	look.start.fog_filter.about	=1	now	DARNER_FOG_FILTER	1=menu.choice.on|0=menu.choice.off
 picture	weather	look.start.weather.label	look.start.weather.about	*game	start	DARNER_WEATHER	game=look.start.weather.game|rain=look.start.weather.rain|varied=look.start.weather.varied
 section	look.section.blur
 picture	motion_blur	setting.motion_blur.label	setting.motion_blur.about	game	reset		off=menu.choice.off|on=menu.choice.on

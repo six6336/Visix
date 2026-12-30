@@ -112,6 +112,7 @@ impl Step {
 #[test]
 fn fog_is_evened_out_behind_the_step_that_makes_it() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    ask_fog(false);
     let textures = [(42, 8, 22, None), (24, 8, 25, None), (41, 8, 30, Some(15))];
     let Some(mut step) = Step::new("fog", 0x982f_3ccc_d5c0_4294, FOG, &textures, &[], &[]) else { return };
     // Off: as the step leaves it.
@@ -120,7 +121,8 @@ fn fog_is_evened_out_behind_the_step_that_makes_it() {
     ask_fog(true);
     let row = step.row(0, 1);
     ask_fog(false);
-    assert!((2..6).all(|x| (red(row[x].0) - 1.75).abs() < 0.01 && (row[x].1 - 0.625).abs() < 0.002), "{row:x?}");
+    // (The last point at x = 7 borders the texture: the first round clamps there and the second carries that edge two points in, to x = 5.)
+    assert!((2..5).all(|x| (red(row[x].0) - 1.75).abs() < 0.01 && (row[x].1 - 0.625).abs() < 0.002), "{row:x?}");
     // Another program with the same textures is left alone.
     assert!((red(step.row(0, 1)[1].0) - 4.0).abs() < 0.01);
     step.d.quiet();

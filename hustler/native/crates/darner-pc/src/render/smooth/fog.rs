@@ -1,12 +1,19 @@
 //! The engine traces one point in four of its fog and smoke in a frame, and takes the others from the frames before. Where the light in them moves,
 //! new and old differ in a pattern that comes again every four points. This evens it out (`shaders/fog_even.hlsl`) in the picture the engine goes
 //! on with, not in the one it keeps for the next frame: what is wrong for one frame stays out of the next.
-use std::sync::Mutex;
+//!
+//! One round along rows and down columns evens out the pattern of four, but the beams of local lights far from the camera still break up into
+//! dots where the fog is only a few texels wide. A second round, over the result of the first, smooths those blocks as well.
+//!
+//! On cards of the RX 9000 series one point of each block of 8 by 4 that the engine traces comes out far too bright and blue, always the same one: dots
+//! in a grid all over the fog. Why is not known. There ([`lone`]) no point is brighter or darker than all those around it that lie past such a dot (`AROUND` in the program).
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 
+use super::super::card;
 use super::super::clock;
 use super::super::engine::Pipe;
 use super::super::passes::{Is, Pass, texture, turn};
@@ -25,6 +32,16 @@ const LIGHT: u32 = 21;
 const CLEAR: u32 = 24;
 
 const PROGRAM: &[u8] = include_bytes!("../../../shaders/fog_even.dxil");
+/// Whether this card makes them. `DARNER_PC_RENDER_FOG_DOTS=1` looks for them on every card, `0` on none.
+fn lone() -> bool {
+    static LONE: OnceLock<bool> = OnceLock::new();
+    *LONE.get_or_init(|| match std::env::var("DARNER_PC_RENDER_FOG_DOTS").ok().as_deref().map(str::trim) {
+        Some("1") => true,
+        Some("0") => false,
+        _ => card::is_rdna4(),
+    })
+}
+
 const FORMATS: [DXGI_FORMAT; 2] = [DXGI_FORMAT_R32_UINT, DXGI_FORMAT_R10G10B10A2_UNORM];
 
 struct Between {
@@ -63,8 +80,14 @@ pub(super) fn fits(light: &Tex, clear: &Tex, depth: &Tex) -> Result<(), String> 
     Ok(())
 }
 
-/// Records both runs; all textures are at home, before and after.
-pub(super) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, light: &Tex, clear: &Tex, depth: &Tex) -> Result<(), String> {
+/// How many rounds of the two runs (along rows, then down columns): the pattern of four needs one, the blocks that remain a second.
+const ROUNDS: usize = 2;
+/// The depth a neighbour may be from the point, as a share of its distance, for each round. A loose first round let a bright beam behind
+/// a person within a tenth of their depth count for them; the tight ones keep the light on its own surface and still even out the fog around it.
+const TOLERANCE: [f32; 2] = [0.02, 0.02];
+
+/// Records both runs, the first without lone dots if there are any (`lone`); all textures are at home, before and after.
+pub(super) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, light: &Tex, clear: &Tex, depth: &Tex, lone: bool) -> Result<(), String> {
     clock::part("fog and smoke evened out");
     let size = size(light);
     let mut kept = held(&KEPT);
@@ -78,7 +101,7 @@ pub(super) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, l
         kept.between = Some(Between { size, textures: [a?, b?] });
     }
     if kept.pass.is_none() {
-        kept.pass = Some(Pass::new(device, PROGRAM, 2, 3, 2)?);
+        kept.pass = Some(Pass::new(device, PROGRAM, 4, 3, 2)?);
     }
     let (Some(pass), Some(Between { textures: between, .. })) = (&mut kept.pass, &kept.between) else { return Err("no program".into()) };
     let groups = size.map(|s| s.div_ceil(8));
@@ -87,15 +110,18 @@ pub(super) fn record(device: &ID3D12Device, list: &ID3D12GraphicsCommandList7, l
     let with = |of: [_; 2]| [(of[0], FORMATS[0]), (of[1], FORMATS[1])];
     let ours = [&between[0], &between[1]];
 
-    ours.iter().for_each(|t| turn(list, t, Is::Home, Is::Written));
-    let [a, b] = with(theirs);
-    pass.run(device, list, &[1, 0], &[Some(a), Some(b), far], &with(ours), groups);
-    ours.iter().for_each(|t| turn(list, t, Is::Written, Is::Read));
-    theirs.iter().for_each(|t| turn(list, t, Is::Home, Is::Written));
-    let [a, b] = with(ours);
-    pass.run(device, list, &[0, 1], &[Some(a), Some(b), far], &with(theirs), groups);
-    ours.iter().for_each(|t| turn(list, t, Is::Read, Is::Home));
-    theirs.iter().for_each(|t| turn(list, t, Is::Written, Is::Home));
+    for round in 0..ROUNDS {
+        let strict = TOLERANCE[round.min(TOLERANCE.len() - 1)].to_bits();
+        ours.iter().for_each(|t| turn(list, t, Is::Home, Is::Written));
+        let [a, b] = with(theirs);
+        pass.run(device, list, &[1, 0, strict, u32::from(lone && round == 0)], &[Some(a), Some(b), far], &with(ours), groups);
+        ours.iter().for_each(|t| turn(list, t, Is::Written, Is::Read));
+        theirs.iter().for_each(|t| turn(list, t, Is::Home, Is::Written));
+        let [a, b] = with(ours);
+        pass.run(device, list, &[0, 1, strict, 0], &[Some(a), Some(b), far], &with(theirs), groups);
+        ours.iter().for_each(|t| turn(list, t, Is::Read, Is::Home));
+        theirs.iter().for_each(|t| turn(list, t, Is::Written, Is::Home));
+    }
     Ok(())
 }
 
@@ -122,7 +148,7 @@ impl Recorder {
         unsafe {
             self.aside(&[light.clone(), clear.clone(), depth.clone()], |list| {
                 rays::barrier(list);
-                done = record(&r.device, list, &light, &clear, &depth);
+                done = record(&r.device, list, &light, &clear, &depth, lone());
             })
         };
         done
