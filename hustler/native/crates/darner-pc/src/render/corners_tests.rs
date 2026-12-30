@@ -145,13 +145,26 @@ fn only_a_list_that_is_too_large_for_the_ring_counts() {
 #[test]
 fn a_list_is_cut_by_what_its_draws_took() {
     let all = DRAWS as u32;
-    assert_eq!(cut(all, 4000, ROOM / 2), Some(all));
-    assert_eq!(cut(all, 1000, ROOM), Some(250));
-    assert_eq!(cut(100, 1000, ROOM), Some(100));
-    assert_eq!(cut(all, 70, ROOM), Some(LEAST));
-    assert_eq!([cut(all, LEAST, ROOM), cut(all, LEAST, ROOM + 1)], [Some(LEAST), None]);
+    assert_eq!(cut(all, 4000, ROOM / 2, ROOM), Some(all));
+    assert_eq!(cut(all, 1000, ROOM, ROOM), Some(250));
+    assert_eq!(cut(100, 1000, ROOM, ROOM), Some(100));
+    assert_eq!(cut(all, 70, ROOM, ROOM), Some(LEAST));
+    assert_eq!([cut(all, LEAST, ROOM, ROOM), cut(all, LEAST, ROOM + 1, ROOM)], [Some(LEAST), None]);
     // (More than the ring, with draws enough to divide.)
-    assert_eq!(cut(all, 1000, 2 * ROOM), Some(125));
+    assert_eq!(cut(all, 1000, 2 * ROOM, ROOM), Some(125));
+}
+
+#[test]
+fn ring_size_spares_vram_on_8gb_cards_and_respects_override() {
+    assert_eq!(ring_words_for(None, Some(7890 << 20)), ROOM_COMPACT);
+    assert_eq!(ring_words_for(None, Some(8192 << 20)), ROOM_COMPACT);
+    assert_eq!(ring_words_for(None, Some(10053 << 20)), ROOM);
+    assert_eq!(ring_words_for(None, Some(16384 << 20)), ROOM);
+    assert_eq!(ring_words_for(None, None), ROOM);
+    assert_eq!(ring_words_for(Some("64"), Some(7890 << 20)), ROOM);
+    assert_eq!(ring_words_for(Some("32"), Some(16384 << 20)), ROOM_COMPACT);
+    assert_eq!(max_groups_for(ROOM), 21845);
+    assert_eq!(max_groups_for(ROOM_COMPACT), 10922);
 }
 
 #[test]

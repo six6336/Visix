@@ -86,15 +86,32 @@ const STRETCH: u32 = 64;
 /// Where the ring's counter and the ring begin.
 const COUNTER: u64 = SLOTS * SLOT;
 const NUMBERS: u64 = COUNTER + (64 << 10);
-/// Words of the ring (the program that makes the arguments has this number too).
+/// Words of the default 64 MiB ring (`1 << 24` uint32s) and compact 32 MiB ring (`1 << 23` uint32s) for <= 8 GiB GPUs.
 const ROOM: u32 = 1 << 24;
+const ROOM_COMPACT: u32 = 1 << 23;
 const TRIANGLES: u32 = 128;
 /// Set in a slot's number: its draw is of a mesh program in quarters (the program that makes the arguments has this bit too).
 const IN_QUARTERS: u32 = 1 << 31;
 /// The most draws of a list in front.
 pub(super) const DRAWS: usize = 4096;
-/// The most groups of a draw: half of the 64 MiB ring (21,845 * 384 <= ROOM / 2), so a wrap fits in one step.
-pub(super) const GROUPS: u32 = 21845;
+
+/// Chooses the corners index-ring size in uint32 words: 32 MiB (`1 << 23`) on <= 8 GiB GPUs
+/// to spare VRAM below Windows' ~7.1 GiB WDDM eviction cliff, 64 MiB (`1 << 24`) on 10+ GiB GPUs.
+/// Override with `DARNER_PC_CORNERS_RING_MB=32|64`.
+fn ring_words_for(switch: Option<&str>, dedicated_vram: Option<u64>) -> u32 {
+    match switch.map(str::trim) {
+        Some("32") => ROOM_COMPACT,
+        Some("64") => ROOM,
+        _ => match dedicated_vram {
+            Some(mem) if mem > 0 && mem <= (8704 << 20) => ROOM_COMPACT,
+            _ => ROOM,
+        },
+    }
+}
+
+fn max_groups_for(room: u32) -> u32 {
+    (room / 2) / (3 * TRIANGLES)
+}
 /// Words of the mesh program's constants, at most.
 pub(super) const WORDS: usize = 32;
 /// Views of the mesh program's (t0 on, space 2) the program that writes the numbers may read.
@@ -211,15 +228,15 @@ struct Seen {
 }
 
 /// The most draws lists in front may have now that one of `draws` took `words` numbers. None: it had few, and still took more than there is.
-fn cut(most: u32, draws: u32, words: u32) -> Option<u32> {
-    if words <= ROOM / 2 {
+fn cut(most: u32, draws: u32, words: u32, room: u32) -> Option<u32> {
+    if words <= room / 2 {
         return Some(most);
     }
     if draws <= LEAST {
-        return (words <= ROOM).then_some(LEAST);
+        return (words <= room).then_some(LEAST);
     }
     // (To a quarter of the ring, were all its draws alike.)
-    Some(((u64::from(draws) * u64::from(ROOM / 4) / u64::from(words)) as u32).clamp(LEAST, most))
+    Some(((u64::from(draws) * u64::from(room / 4) / u64::from(words)) as u32).clamp(LEAST, most))
 }
 
 pub(super) struct Corners {
@@ -227,6 +244,9 @@ pub(super) struct Corners {
     off: AtomicBool,
     /// The most draws of a list in front, for now.
     limit: AtomicU32,
+    /// Active ring capacity in uint32 words (`1 << 23` = 32 MiB on <= 8 GiB, `1 << 24` = 64 MiB on 10+ GiB).
+    room: u32,
+    max_groups: u32,
     arguments: ID3D12PipelineState,
     arguments_root: ID3D12RootSignature,
     root: ID3D12RootSignature,
@@ -287,8 +307,19 @@ fn buffer(device: &ID3D12Device, heap: D3D12_HEAP_TYPE, bytes: u64, flags: D3D12
 
 impl Corners {
     pub(super) fn new(device: &ID3D12Device) -> Result<Corners, String> {
+        let room = ring_words_for(
+            std::env::var("DARNER_PC_CORNERS_RING_MB").ok().as_deref(),
+            super::card::get().map(|c| c.memory),
+        );
+        let max_groups = max_groups_for(room);
+        if room < ROOM {
+            tracing::info!(
+                "PC renderer: corners index ring set to {} MiB to spare VRAM on <= 8 GiB cards (DARNER_PC_CORNERS_RING_MB=64 forces 64 MiB)",
+                (u64::from(room) * 4) >> 20
+            );
+        }
         let arguments_root = signature_of_arguments(device)?;
-        let pool = buffer(device, D3D12_HEAP_TYPE_DEFAULT, NUMBERS + 4 * u64::from(ROOM), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)?;
+        let pool = buffer(device, D3D12_HEAP_TYPE_DEFAULT, NUMBERS + 4 * u64::from(room), D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS)?;
         let readings = buffer(device, D3D12_HEAP_TYPE_READBACK, 4 * READINGS as u64, D3D12_RESOURCE_FLAG_NONE)?;
         let mut mapped = std::ptr::null_mut();
         // SAFETY: a buffer the processor reads, mapped for as long as it lives.
@@ -300,6 +331,8 @@ impl Corners {
         Ok(Corners {
             off: AtomicBool::new(false),
             limit: AtomicU32::new(DRAWS as u32),
+            room,
+            max_groups,
             arguments: compute(device, &arguments_root, ARGUMENTS)?,
             arguments_root,
             root,
@@ -350,9 +383,15 @@ impl Corners {
         self.counts.kept[why as usize].fetch_add(1, Relaxed);
     }
 
+    /// Maximum mesh groups per single vertex-form draw for the active ring size.
+    #[inline]
+    pub(super) fn max_groups(&self) -> u32 {
+        self.max_groups
+    }
+
     /// The index buffer of every such draw: the whole ring.
     pub(super) fn numbers(&self) -> (u64, u32) {
-        (self.va + NUMBERS, 4 * ROOM)
+        (self.va + NUMBERS, 4 * self.room)
     }
 
     /// Takes a draw and records it: its arguments are what the list in front of this one writes into its slot.
@@ -397,6 +436,9 @@ impl Corners {
             list.SetComputeRootDescriptorTable(1, views.card(SYSTEM));
             list.SetComputeRootUnorderedAccessView(2, self.va + NUMBERS);
             list.SetComputeRootShaderResourceView(3, slots);
+            // Each compute dispatch writes to its own slot-allocated region in the ring, so draws in `front`
+            // are order-independent: sorting by (program, views, addrs) batches Compute PSOs and descriptors.
+            front.draws.sort_unstable_by_key(|(_, d)| (d.program as usize, d.views, d.addrs));
             // Only what another draw changed is set again.
             let (mut program, mut words, mut shown, mut shown_addrs) = (std::ptr::null(), None::<&[u32; WORDS]>, [u32::MAX; VIEWS], [0u64; ADDRS]);
             for (slot, d) in front.draws.iter().filter(|(_, d)| !d.program.is_null()) {
@@ -458,12 +500,22 @@ impl Corners {
         self.asked[n].store(places.len() as u32, Relaxed);
         // SAFETY: the caller's; live objects of ours, and addresses with memory behind them.
         unsafe {
-            // All that came before is through and seen: dispatches that wrote arguments, and draws that read what is written over now.
-            // (Named as unordered access, the list does not close.)
+            // Synchronize only stages that produce mesh/indirect arguments or consume the corners ring/slots:
+            // avoid SYNC_ALL so pixel shading, render targets, depth, and ray tracing keep overlapping on the GPU.
+            let before_sync = D3D12_BARRIER_SYNC_COMPUTE_SHADING.0
+                | D3D12_BARRIER_SYNC_INDEX_INPUT.0
+                | D3D12_BARRIER_SYNC_EXECUTE_INDIRECT.0
+                | D3D12_BARRIER_SYNC_COPY.0;
+            let before_access = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0
+                | D3D12_BARRIER_ACCESS_INDEX_BUFFER.0
+                | D3D12_BARRIER_ACCESS_INDIRECT_ARGUMENT.0
+                | D3D12_BARRIER_ACCESS_COPY_DEST.0
+                | D3D12_BARRIER_ACCESS_COPY_SOURCE.0;
+            let after_access = D3D12_BARRIER_ACCESS_UNORDERED_ACCESS.0 | D3D12_BARRIER_ACCESS_SHADER_RESOURCE.0;
             global(
                 list,
-                (D3D12_BARRIER_SYNC_ALL, D3D12_BARRIER_ACCESS_COMMON),
-                (D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_ACCESS_COMMON),
+                (D3D12_BARRIER_SYNC(before_sync), D3D12_BARRIER_ACCESS(before_access)),
+                (D3D12_BARRIER_SYNC_COMPUTE_SHADING, D3D12_BARRIER_ACCESS(after_access)),
             );
             list.SetComputeRootSignature(&self.arguments_root);
             list.SetPipelineState(&self.arguments);
@@ -471,9 +523,10 @@ impl Corners {
             let mut first = 0;
             for of_buffer in places.chunk_by(|a, b| a.0 == b.0) {
                 let count = of_buffer.len() as u32;
+                let constants = [count, self.room, self.max_groups];
                 list.SetComputeRootShaderResourceView(1, of_buffer[0].0);
                 list.SetComputeRootShaderResourceView(2, pairs + 8 * first);
-                list.SetComputeRoot32BitConstants(3, 1, std::ptr::from_ref(&count).cast(), 0);
+                list.SetComputeRoot32BitConstants(3, 3, constants.as_ptr().cast(), 0);
                 list.Dispatch(count.div_ceil(64), 1, 1);
                 first += u64::from(count);
             }
@@ -517,7 +570,7 @@ impl Corners {
         self.counts.numbers.fetch_add(u64::from(taken), Relaxed);
         self.counts.frames.fetch_add(1, Relaxed);
         self.counts.most.fetch_max(u64::from(taken), Relaxed);
-        self.counts.heavy.fetch_add(u64::from(taken > ROOM / 3), Relaxed);
+        self.counts.heavy.fetch_add(u64::from(taken > self.room / 3), Relaxed);
         // (With a reading missing, a list's numbers would count as the next one's.)
         if whole && seen.frame == Some(then - 1) {
             let most = self.limit.load(Relaxed);
@@ -526,14 +579,14 @@ impl Corners {
                 let words = sum - last;
                 last = sum;
                 self.counts.most_of_list.fetch_max(u64::from(words), Relaxed);
-                match cut(limit, draws, words) {
+                match cut(limit, draws, words, self.room) {
                     Some(fewer) => limit = fewer,
                     None if !self.off.swap(true, Relaxed) => {
                         tracing::warn!("PC renderer: {draws} draws wanted {} MiB of numbers of corners: mesh programs stay mesh programs from here on", words >> 18);
                     }
                     None => {}
                 }
-                if words > ROOM / 2 {
+                if words > self.room / 2 {
                     seen.calm = 0;
                 }
             }
@@ -648,10 +701,10 @@ pub(super) fn signature() -> Result<Vec<u8>, String> {
     serialize(&params, D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED | D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED)
 }
 
-/// Of the program that makes the arguments: the slots, a buffer of the engine's, the draws, their count.
+/// Of the program that makes the arguments: the slots, a buffer of the engine's, the draws, and (count, room, max_groups).
 fn signature_of_arguments(device: &ID3D12Device) -> Result<ID3D12RootSignature, String> {
     let read = |register| view(D3D12_ROOT_PARAMETER_TYPE_SRV, register);
-    let bytes = serialize(&[view(D3D12_ROOT_PARAMETER_TYPE_UAV, 0), read(0), read(1), constants(0, 7, 1)], D3D12_ROOT_SIGNATURE_FLAG_NONE)?;
+    let bytes = serialize(&[view(D3D12_ROOT_PARAMETER_TYPE_UAV, 0), read(0), read(1), constants(0, 7, 3)], D3D12_ROOT_SIGNATURE_FLAG_NONE)?;
     // SAFETY: a root signature D3D12 wrote itself.
     unsafe { device.CreateRootSignature(0, &bytes) }.map_err(err("a root signature for numbers of corners"))
 }
