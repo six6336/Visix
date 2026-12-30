@@ -156,12 +156,15 @@ fn a_list_is_cut_by_what_its_draws_took() {
 
 #[test]
 fn the_switch_says_which_mesh_programs_are_drawn_as_vertex_programs() {
-    assert_eq!([Vertices::of(""), Vertices::of("0"), Vertices::of(r"D:\programs")], [Vertices::default(), Vertices::Off, Vertices::Folder(r"D:\programs".into())]);
+    assert_eq!(
+        [Vertices::of_for("", false), Vertices::of_for("", true), Vertices::of_for("0", false), Vertices::of_for("1", true), Vertices::of_for(r"D:\programs", false)],
+        [Vertices::Packed(HashSet::new()), Vertices::Off, Vertices::Off, Vertices::Packed(HashSet::new()), Vertices::Folder(r"D:\programs".into())]
+    );
     let file = std::env::temp_dir().join(format!("slopfactory_pc_left_out_{}.txt", std::process::id()));
     let name = file.to_string_lossy().into_owned();
     // (Without the list of those to leave out, all are.)
-    assert_eq!(Vertices::of(&name), Vertices::Off);
+    assert_eq!(Vertices::of_for(&name, false), Vertices::Off);
     std::fs::write(&file, "00000000000000ff\r\n\r\n  1a  \r\nnot a hash\r\n").unwrap();
-    assert_eq!(Vertices::of(&name), Vertices::Packed([0xff, 0x1a].into()));
+    assert_eq!(Vertices::of_for(&name, false), Vertices::Packed([0xff, 0x1a].into()));
     let _ = std::fs::remove_file(&file);
 }

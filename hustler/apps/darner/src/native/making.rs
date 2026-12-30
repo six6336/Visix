@@ -59,7 +59,8 @@ pub(super) const STEPS: [Step; 1] = [
     // (7 for both: the six programs that cull far trees and plants, whose halves of a group did not wait for each other. All else is taken from 6's.)
     // (8 for both: what Darner's 5 changed: the programs that count in a buffer they also read by its format, those of the lists of lighting tiles, the
     // light grid's, the shadow mask builders, and our own programs. All else is taken from 7's.)
-    Step { file: "render.pack", tag: b"HUSTLER2", version: 8, nvidia: 8, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
+    // (9 for NVIDIA alone: mesh shaders also carry form 4 vertex + corners programs (`render/corners.rs`); non-mesh programs are taken from 8's.)
+    Step { file: "render.pack", tag: b"HUSTLER2", version: 8, nvidia: 9, label: "native.step.programs", room: 2 << 30, make: Some(super::programs::make) },
 ];
 
 /// The raw forms of the programs behind the reflections, for players who want those (`rr_raw`): the program does without. The other pack stays as it

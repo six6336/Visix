@@ -314,11 +314,15 @@ From **Tequila** 0.7.2 by **Xmarc** (`github.com/recompdev/tequila`, GPL-3.0-or-
 - From **VODKA Continued** (`git.gtahub.st/ClemEsBot1/vodka-continued`, PR #634, GPL-3.0-or-later), patch and tests by **awwab12** via **Shorty**: stop streamed textures looping endlessly between heaps when free stretches in other heaps are too fragmented (`render/files_card.rs`).
 - From **SlopFactory** (`git.gtahub.st/slopfactory/slopfactory`, v0.1.1, `74dad36`, GPL-3.0-or-later): opt-in `stays_as_compiled` (`D3D12_BACKGROUND_PROCESSING_MODE_DISABLE_BACKGROUND_WORK`) to disable driver background shader recompilation during play (`render/driver.rs`, `render/start.rs`), and opt-in mesh-to-vertex rendering (`render/corners.rs`, `shaders/corners_arguments.hlsl`, `pack.rs` form 4, `pipelines.rs`, `programs.rs`, `recorder.rs`, `submit.rs`).
 
-## 1.0.6 (29 December 2026)
+## 1.0.6 – 1.0.7 (29–30 December 2026)
 
-From **tequila** by **Ememas07** (`Ememas07/tequila`, commits `2e1260be` and `ecb045d3`, GPL-3.0-or-later; itself after Tequila's `coldtargets.rs`), adapted for Visix Hustler (opt-in via `DARNER_PC_RENDER_REST=1`, off by default):
+From **tequila** by **Ememas07** (`Ememas07/tequila`, commits `2e1260be` and `ecb045d3`, GPL-3.0-or-later; itself after Tequila's `coldtargets.rs`), adapted for Visix Hustler (enabled by default in 1.0.7, opt-out via `DARNER_PC_RENDER_REST=0`):
 
 - Evicting resting render-target pool textures whose pages have been overwritten when card memory is short (`card::short` / `card::tight`), keeping textures that came back until card memory is nearly exhausted, and deferring depth-texture UAV twin creation until shaders actually write them (`render/rest.rs`, `render/textures.rs`, `render/views.rs`, `render/layouts.rs`, `render/recorder.rs`, `render/transfer.rs`, `render/card.rs`, `system/memory.rs`).
+
+From **SlopFactory** (`git.gtahub.st/slopfactory/slopfactory`, v0.1.1, `74dad36`, GPL-3.0-or-later), adapted for Visix Hustler (enabled by default on NVIDIA in 1.0.7, opt-out via `DARNER_PC_RENDER_VERTEX=0`):
+
+- Pure-Rust port of `mesh2vertex.py` operating directly on `darner-shader`'s SSA `bitcode::Module` (`hustler/crates/darner-shader/src/emit/bitcode/mesh_vertex.rs`), packed as deduplicated form 4 (`VERTICES`) entries in `render.pack` (`hustler/crates/darner-pack/src/lib.rs`, NVIDIA pack version 9) and precompiled/rendered via a 64 MiB index ring (`render/corners.rs`, `render/programs.rs`, `render/prepare.rs`, `render/recorder.rs`).
 
 ## The PS5 Pro preset
 

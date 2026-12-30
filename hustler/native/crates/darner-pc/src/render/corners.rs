@@ -55,16 +55,16 @@ impl Default for Vertices {
 }
 
 impl Vertices {
-    /// What [`SWITCH`] says.
+    /// What [`SWITCH`] says: on by default on NVIDIA (using form 4 in `render.pack`), off by default on AMD.
     pub(super) fn asked() -> Vertices {
-        Vertices::of(&std::env::var(SWITCH).unwrap_or_default())
+        Vertices::of_for(&std::env::var(SWITCH).unwrap_or_default(), super::card::radeon().is_some())
     }
 
-    fn of(switch: &str) -> Vertices {
+    fn of_for(switch: &str, amd: bool) -> Vertices {
         match switch.trim() {
-            "" => Vertices::Off,
+            "" => if amd { Vertices::Off } else { Vertices::Packed(HashSet::new()) },
             "1" | "on" | "true" => Vertices::Packed(HashSet::new()),
-            "0" => Vertices::Off,
+            "0" | "off" | "false" => Vertices::Off,
             file if file.to_ascii_lowercase().ends_with(".txt") => match std::fs::read_to_string(file) {
                 Ok(text) => Vertices::Packed(text.lines().filter_map(|l| u64::from_str_radix(l.trim(), 16).ok()).collect()),
                 // (Somebody wants fewer of them: without knowing which, none.)
