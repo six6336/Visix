@@ -29,8 +29,14 @@ use super::desc::Stage;
 
 const AMD: u32 = 0x1002;
 
+/// Indirect-light temporal resolve (`0x34fb_51b8_a031_2e82`): `light_nearby` is for leaves alone, eliminating the dark ring/outline trailing behind moving vehicles (Darner #1252).
+const FIRST: [&[u8]; 2] = [
+    include_bytes!("../../shaders/programs/34fb51b8a0312e82.first.tabled.dxil"),
+    include_bytes!("../../shaders/programs/34fb51b8a0312e82.first.dxil"),
+];
+
 /// Compute programs by hash, each in the forms a pack may have it in.
-static RENEWED: [(u64, &[&[u8]]); 9] = [
+static RENEWED: [(u64, &[&[u8]]); 10] = [
     (0x002e_93a6_cc2a_a355, &[include_bytes!("../../shaders/programs/002e93a6cc2aa355.dxil")]),
     (0x07c9_3bfb_77fe_cebb, &[include_bytes!("../../shaders/programs/07c93bfb77fecebb.dxil")]),
     (0x0e64_f14f_ae06_0d04, &[include_bytes!("../../shaders/programs/0e64f14fae060d04.dxil")]),
@@ -40,6 +46,7 @@ static RENEWED: [(u64, &[&[u8]]); 9] = [
     (0xb1eb_5db3_61c1_0621, &[include_bytes!("../../shaders/programs/b1eb5db361c10621.tabled.dxil"), include_bytes!("../../shaders/programs/b1eb5db361c10621.dxil")]),
     (0xc078_2359_1d4c_66c0, &[include_bytes!("../../shaders/programs/c07823591d4c66c0.tabled.dxil"), include_bytes!("../../shaders/programs/c07823591d4c66c0.dxil")]),
     (0xf0c9_1b4d_2578_f5bf, &[include_bytes!("../../shaders/programs/f0c91b4d2578f5bf.tabled.dxil"), include_bytes!("../../shaders/programs/f0c91b4d2578f5bf.dxil")]),
+    (0x34fb_51b8_a031_2e82, &FIRST),
 ];
 
 /// For AMD cards under Wine alone. (Of the size of a wave it asks nothing: it goes by the group's own numbers, and has no operation on waves.)

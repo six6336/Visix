@@ -261,6 +261,43 @@ float3 weighted_gather_rgb(float4 w, float4 gR, float4 gG, float4 gB)
         dot(select(pos, gG, 0.0f), w),
         dot(select(pos, gB, 0.0f), w));
 }
+#ifdef DARNER_STEADY
+#include "gi_steady.hlsli"
+
+// Whether something in one place near this pixel moves by itself: its motion vector and the camera's matrices put it apart.
+// Which of the places it is goes by the pixel's own in its group.
+bool mover_near(uint2 pix, float z, float4 screenParams, float4 cam8, float4 cam24, float3 cam40, float2 mvScale)
+{
+    uint ring = pix.y & 3u;
+    float turn = ((float)(pix.x & 7u) + 0.5f * (float)(ring & 1u)) * 0.785398163f;
+    float away = MOVER_AWAY[ring] * max(screenParams.y / 1080.0f, 0.5f);
+    int2 q = int2(pix) + int2(round(float2(cos(turn), sin(turn)) * away));
+    bool moves = false;
+    [branch]
+    if (all(q >= 0) & all(q < int2(screenParams.xy)))
+    {
+        int3  p = int3(q, 0);
+        float d = depthTex.Load(p).x;
+        float qz = cam8.x / ((cam8.y + 1.0f) - d);
+        uint  flags = gbufMatTex.Load(p).y;
+        [branch]
+        if ((d != 0.0f) & (abs(qz - z) < MOVER_NEAR * min(qz, z)) & ((flags & 8u) == 0u) & (steady_class(flags) != 3u))
+        {
+            float2 uv = (float2(q) + 0.5f) * screenParams.zw;
+            float2 ndc = float2(mad(uv.x, 2.0f, -1.0f), mad(uv.y, -2.0f, 1.0f));
+            float3 pos = qz * float3(mad(cam8.z, ndc.x, mad(cam8.w, ndc.y, cam24.x)), mad(cam24.y, ndc.x, mad(cam24.z, ndc.y, cam24.w)),
+                                     mad(cam40.x, ndc.x, mad(cam40.y, ndc.y, cam40.z)));
+            float3 clip = pos.x * asfloat(cbPrevVP_d(26)).xyw + pos.y * asfloat(cbPrevVP_d(27)).xyw + pos.z * asfloat(cbPrevVP_d(28)).xyw +
+                          asfloat(cbPrevVP_d(29)).xyw;
+            float2 was = float2(mad(0.5f, clip.x / clip.z, 0.5f), mad(-0.5f, clip.y / clip.z, 0.5f));
+            float2 view = (was - uv) * screenParams.xy;
+            float2 own = mad(mvScale, mvTex.Load(p).xy, uv - was) * screenParams.xy;
+            moves = dot(own, own) >= max(HOLD_OWN * HOLD_OWN, PAN_OWN * PAN_OWN * dot(view, view));
+        }
+    }
+    return moves;
+}
+#endif
 
 #include "light_nearby.hlsli"
 
@@ -371,6 +408,9 @@ void main(uint3 dtid : SV_DispatchThreadID)
         mad(cam24.y, ndc.x, mad(cam24.z, ndc.y, cam24.w)),
         mad(cam40.x, ndc.x, mad(cam40.y, ndc.y, cam40.z)));
     float3 pos = rayDir * linearZ;
+    // What the ray is more by, a point further to the right and one further down.
+    const float3 rayRight = 2.0f * screenParams.z * float3(cam8.z, cam24.y, cam40.x);
+    const float3 rayDown = -2.0f * screenParams.w * float3(cam8.w, cam24.z, cam40.y);
 
     // Reprojected UV and gather coordinates.
     float2 prevUV = mad(mvScale, mv, uv);
@@ -389,6 +429,26 @@ void main(uint3 dtid : SV_DispatchThreadID)
     float  negMaxPrevDepth = asfloat(0x80000000u);
     float  prevExp = 0.0f;
     bool4  prevProbe = false;
+#ifdef DARNER_STEADY
+    bool   steadyBlended = false;
+    bool   held = false;
+    bool   panned = false;
+    float  panFrames = PAN_FRAMES;
+    bool   holdSpread = false;
+    int4   holdX = 0;
+    int4   holdY = 0;
+    int    holdStored = 1;
+    uint   holdMask = 0u;
+    float  holdBlend = 0.0f;
+    bool   glossKept = false;
+    float  glossFrames = GLOSS_LEAST;
+    float  histZ = 0.0f;
+    bool   glossYoung = true;
+    bool   along = false;
+    bool   glossFirm = false;
+    // (Here, before the points part ways: a group is one wave.)
+    bool   moverNear = WaveActiveAnyTrue(mover_near(pix, linearZ, screenParams, cam8, cam24, cam40, mvScale));
+#endif
 
     bool reprojInBounds = (enableReproj != 0u) &
         (abs(mad(prevUV.x, 2.0f, -1.0f)) < 1.0f) &
@@ -416,6 +476,17 @@ void main(uint3 dtid : SV_DispatchThreadID)
         float uvDiff = sqrt(du * du + dv * dv);
         float motionFactor = saturate(999.999939f * uvDiff);
         float normalMotionTerm = saturate(250.0f * uvDiff);
+#ifdef DARNER_STEADY
+        // A leaf by its sway in thousandths of the screen's height (see STEADY_MOTION); never stricter than motionFactor.
+        float swayRows = length(float2(du, dv) * screenParams.xy) * screenParams.w;
+        float steadyMotion = select((matFlags & 8u) != 0u,
+                                    min(motionFactor, saturate(swayRows * (1000.0f / LEAF_SWAY))), motionFactor);
+        // The view rests on this pixel: by the camera's matrices its point lay within HOLD_VIEW pixels of it in the
+        // last frame, and the motion vector puts it within HOLD_OWN pixels of where the matrices do.
+        float2 viewStep = (float2(mad(0.5f, clipNdc.x, 0.5f), mad(clipNdc.y, -0.5f, 0.5f)) - uv) * screenParams.xy;
+        float2 ownStep = float2(du, dv) * screenParams.xy;
+        held = (dot(viewStep, viewStep) < HOLD_VIEW * HOLD_VIEW) & (dot(ownStep, ownStep) < HOLD_OWN * HOLD_OWN);
+#endif
 
         float maxPrevDepth = max(max(gPrevDepth.w, gPrevDepth.z), max(gPrevDepth.x, gPrevDepth.y));
         negMaxPrevDepth = -maxPrevDepth;
@@ -442,6 +513,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
         float invSafeZ = 1.0f / max(9.99999975e-06f, linearZ);
         float4 dz = gPrevDepth - linearZ;
         float4 relDz = min(abs(dz), abs(dz + depthBias)) * invSafeZ;
+#ifdef DARNER_STEADY
+        // A turn of the view alone changes how deep a point lies: on a surface at rest the depth it had then counts as well.
+        along = dot(ownStep, ownStep) < max(HOLD_OWN * HOLD_OWN, PAN_OWN * PAN_OWN * dot(viewStep, viewStep));
+        bool   turned = !held & along;
+        histZ = select(turned, abs(clipXYW.z), linearZ);
+        relDz = select(turned, min(relDz, abs(gPrevDepth - histZ) * invSafeZ), relDz);
+#endif
         uint4  tapClass = gPrevMeta >> 6u;
         float4 tapRough2 = (float4)((gPrevMeta >> 4u) & 3u) * 0.333333343f;
         float4 tapHist = (float4)(gPrevMeta & 15u);
@@ -473,8 +551,76 @@ void main(uint3 dtid : SV_DispatchThreadID)
         reprojW = select(tapValid, bilinW * (1.0f - disocc), 0.0f);
 
         float wSum = reprojW.x + reprojW.y + reprojW.z + reprojW.w;
+#ifdef DARNER_STEADY
+        // None of the four taps is this surface: the pixels around them are looked through, and what is found stands in
+        // for the taps, with its own depth signs for the reflection history's test. Not while the view moves on: the road
+        // a car has just uncovered would take the history of the shade beside it.
+        bool searched = false;
+        [branch]
+        if (held & (wSum <= 0.0f) & (normalRejParam > 0.0f))
+        {
+            float4 foundW;
+            float4 foundRelDz;
+            float4 foundNdot;
+            uint4  foundMeta;
+            if (hold_search(prevDepthTex, prevNormTex, prevMetaTex, basePos, prevPixF, maxCoordI, linearZ, N, surfaceClass,
+                            depthRejScale, depthBias, holdX, holdY, foundW, foundRelDz, foundNdot, foundMeta))
+            {
+                holdSpread = true;
+                reprojW = foundW;
+                wSum = foundW.x + foundW.y + foundW.z + foundW.w;
+                relDz = foundRelDz;
+                tapHist = (float4)(foundMeta & 15u);
+                tapRough2 = (float4)((foundMeta >> 4u) & 3u) * 0.333333343f;
+                prevProbe = float4(prevDepthTex.Load(int3(holdX.x, holdY.x, 0)).x, prevDepthTex.Load(int3(holdX.y, holdY.y, 0)).x,
+                                   prevDepthTex.Load(int3(holdX.z, holdY.z, 0)).x, prevDepthTex.Load(int3(holdX.w, holdY.w, 0)).x) < 0.0f;
+                float4 foundNConf = select(foundW > 0.0f,
+                                           saturate(100.0f * ((0.00999999978f - normalRejParam * normalMotionTerm) + foundNdot)), 0.0f);
+                accNormalConf = select((surfaceClass - 1u) < 2u,
+                                       max(max(foundNConf.x, foundNConf.y), max(foundNConf.z, foundNConf.w)), 1.0f);
+                negMaxPrevDepth = min(negMaxPrevDepth, -1.0f);
+            }
+        }
+        [branch]
+        if (!held & (wSum <= 0.0f) & (normalRejParam > 0.0f) & (STEADY_MOTION < STEADY_STILL))
+        {
+            int2  foundAt;
+            float foundRelDz;
+            float foundNdot;
+            uint  foundMeta;
+            searched = steady_search(prevDepthTex, prevNormTex, prevMetaTex, basePos, prevPixF, maxCoordI, linearZ, N, surfaceClass,
+                                     depthRejScale, depthBias, foundAt, foundRelDz, foundNdot, foundMeta);
+            if (searched)
+            {
+                gatherUV = (float2(foundAt) + 1.0f) * screenParams.zw;
+                reprojW = float4(0.0f, 0.0f, 0.0f, 1.0f);
+                wSum = 1.0f;
+                relDz = foundRelDz;
+                tapHist = (float)(foundMeta & 15u);
+                tapRough2 = (float)((foundMeta >> 4u) & 3u) * 0.333333343f;
+                prevProbe = prevDepthTex.GatherRed(s0, gatherUV) < 0.0f;
+                float foundNConf = saturate(100.0f * ((0.00999999978f - normalRejParam * normalMotionTerm) + foundNdot));
+                accNormalConf = select((surfaceClass - 1u) < 2u, foundNConf, 1.0f);
+                // (only its direction is used, by the view alignment below: never a zero length)
+                negMaxPrevDepth = min(negMaxPrevDepth, -1.0f);
+            }
+        }
+#endif
+#ifndef DARNER_STEADY
+        if (!(wSum > 0.0f) && surfaceClass != LEAVES)
+        {
+            // This frame's light, evened out below (`light_nearby.hlsli` says why).
+        }
+        else
+#endif
         if (!(wSum > 0.0f))
         {
+#ifdef DARNER_STEADY
+            // Leaves alone: the search above and the neighbours' mean below serve the rest.
+            [branch]
+            if (surfaceClass == LEAVES)
+#endif
+            {
             float4 nearby = light_nearby(prevPixF, floor(prevPixF), screenParams.zw, maxCoord, surfaceClass, N, linearZ, depthRejScale, depthBias,
                 asfloat(prevExpBuf.Load(srv_bias(2u))));
             lightNearby = nearby.w > 0.0f;
@@ -483,6 +629,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
             {
                 lightFrames = clamp((int)(nearby.w + 0.5f) + 1, 2, max(2, min(select(isMat1Or2, maxHistB, maxHistA), NEARBY_KEEPS)));
                 diffOut = light_released(lerp(light_pressed(curDiff), nearby.xyz, 1.0f - 1.0f / (float)lightFrames));
+            }
             }
         }
         else
@@ -493,6 +640,14 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
             float histSum = dot(reprojW, tapHist);
             int histCount = (int)mad(histSum, 1.0f, 0.5f) + 1;
+#ifdef DARNER_STEADY
+            // A count cannot be averaged over the four pixels: the one with the most weight gives it.
+            float  topW = max(max(reprojW.x, reprojW.y), max(reprojW.z, reprojW.w));
+            int    holdTop = (int)select(reprojW.w == topW, tapHist.w,
+                                  select(reprojW.z == topW, tapHist.z, select(reprojW.x == topW, tapHist.x, tapHist.y)));
+            holdTop = select(moverNear & (surfaceClass != LEAVES), min(holdTop, MOVER_KEEPS), holdTop);
+            histCount = select(holdTop + 1 >= HOLD_WHOLE, HOLD_COUNT, holdTop + 1);
+#endif
 
             float4 depthPenalty = mad(-0.5f * saturate(64.0f * relDz), motionFactor, 1.0f);
             float reprojConf = dot(reprojW, depthPenalty) * accNormalConf;
@@ -500,9 +655,16 @@ void main(uint3 dtid : SV_DispatchThreadID)
             // Load previous exposure, previous diffuse history, and half-res bilateral AO.
             prevExp = asfloat(prevExpBuf.Load(srv_bias(2u)));
 
+#ifdef DARNER_STEADY
+            float4 gDiffR;
+            float4 gDiffG;
+            float4 gDiffB;
+            hold_taps(prevDiffTex, gatherUV, holdSpread, holdX, holdY, gDiffR, gDiffG, gDiffB);
+#else
             float4 gDiffR = prevDiffTex.GatherRed(s1, gatherUV);
             float4 gDiffG = prevDiffTex.GatherGreen(s1, gatherUV);
             float4 gDiffB = prevDiffTex.GatherBlue(s1, gatherUV);
+#endif
             float3 prevDiff = weighted_gather_rgb(reprojW, gDiffR, gDiffG, gDiffB) * prevExp;
 
             float3 cbMain512 = asfloat(cbMain_d(32).xyz);
@@ -548,24 +710,201 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
             specHistFactor = specHistScale * roughMod4;
             effHistCount = min((int)max(1.0f, 16.0f * conf * specHistFactor), histCount);
+#ifndef DARNER_STEADY
             int maxHist = select(isMat1Or2, maxHistB, maxHistA);
             int clampedHist = min(maxHist, effHistCount);
             blendFactor = 1.0f - (1.0f / (float)clampedHist);
             // Leaves keep their diffuse light for longer than the title says; all else is mixed as before.
             lightFrames = surfaceClass == LEAVES ? max(effHistCount, min(LEAVES_KEEP, histCount)) : effHistCount;
             float lightFactor = 1.0f - (1.0f / (float)min(maxHist, lightFrames));
+#else
+            // Where the last frame reprojects onto this surface, at least STEADY_FRAMES frames of it are kept (scaled by
+            // how well it reprojects, and never more than there are); on a surface that itself moves, STEADY_MOVING.
+            int titleHist = effHistCount;
+            float steadyFrames = lerp((float)STEADY_FRAMES, (float)STEADY_MOVING, saturate(STEADY_MOTION));
+            int steady = (int)(steadyFrames * saturate(reprojConf));
+            effHistCount = max(effHistCount, min(histCount, steady));
+            // A history the search found is a pixel or two off: the floor's frames of it at most.
+            effHistCount = select(searched, min(effHistCount, STEADY_FRAMES), effHistCount);
+            // The floor holds only a history that still matches this frame's light: where it lies outside the like
+            // pixels' gathers, the title's own length is used, with the history drawn into that range. Without this a
+            // moving car's shade stayed on the road as a trail.
+            steadyBlended = true;
+            float3 curUse = curDiff;
+            float3 prevUse = prevDiff;
+            bool floorUp = effHistCount > titleHist;
+            bool still = along;
+            bool panWhole = holdTop >= HOLD_WHOLE;
+            bool pan = !held & !searched & (holdTop >= 1) & (reprojConf >= PAN_CONF) & still;
+            glossKept = held | pan;
+            glossYoung = !panWhole;
+            // Light that jumps is the probes' chance: a whole history is kept through it, at rest or not.
+            glossFirm = glossKept & panWhole;
+            glossFrames = select(panWhole, GLOSS_FRAMES, (float)max(4, 2 * (holdTop + 1)));
+            [branch]
+            if (!held & (pan | floorUp | (effHistCount <= STEADY_FILL)))
+            {
+                float3 mean;
+                float3 spread;
+                float  n;
+                steady_moments(curDiffTex, depthTex, gbufMatTex, int2(pix), int2(maxCoord), curDiff, linearZ, cam8.xy, surfaceClass, expCur.x,
+                               mean, spread, n);
+                float3 prevC = steady_comp(prevDiff);
+                float  light = dot(mean, LUMA_WEIGHTS);
+                float  was = dot(prevC, LUMA_WEIGHTS);
+                panned = pan & panWhole & (n >= STEADY_CLIP_MIN) & (light <= mad(PAN_RATIO, was, 9.99999975e-05f)) &
+                         (was <= mad(PAN_RATIO, light, 9.99999975e-05f));
+                [branch]
+                if (!panned & still)
+                {
+                    float3 wideNow = mean;
+                    float3 wideHist = prevC;
+                    float3 fresh;
+                    float  alike;
+                    float  likes = hold_wide(curDiffTex, prevDiffTex, depthTex, gbufMatTex, prevDepthTex, int2(pix), int2(maxCoord),
+                                             linearZ, cam8.xy, surfaceClass, expCur.x, prevExp,
+                                             int2(floor(prevPixF + 0.5f)) - int2(pix), wideNow, wideHist, fresh, alike);
+                    float  a = dot(wideNow, LUMA_WEIGHTS);
+                    float  b = dot(wideHist, LUMA_WEIGHTS);
+                    panned = pan & (likes >= WIDE_MIN) & (a <= mad(WIDE_RATIO, b, 9.99999975e-05f)) &
+                             (b <= mad(WIDE_RATIO, a, 9.99999975e-05f));
+                    panFrames = select(panWhole, (float)PAN_CHANCE, (float)(holdTop + 1));
+                    float  limit = select(panned & panWhole, 1.0f, wide_limit(mean, fresh, alike));
+                    mean *= limit;
+                    curUse = steady_expand(steady_comp(curUse) * limit);
+                }
+                float3 room = mad(STEADY_CLIP * rsqrt(n), spread, mad(STEADY_CLIP_REL, mean, 9.99999975e-05f));
+                if (floorUp & (n >= STEADY_CLIP_MIN) & any(abs(prevC - mean) > room))
+                {
+                    effHistCount = titleHist;
+                    prevUse = steady_expand(clamp(prevC, mean - room, mean + room));
+                }
+                curUse = grain_smooth(curUse, mean, spread, n, (matFlags & 8u) != 0u);
+                // With next to no history even so, the gather is averaged over its neighbours.
+                if (effHistCount <= STEADY_FILL)
+                {
+                    curUse = steady_expand(mean);
+                }
+            }
+            bool holdLong = false;
+            [branch]
+            if (held)
+            {
+                // A light that changes: the like pixels' new light against their history.
+                float3 mean;
+                float3 spread;
+                float3 nowMean;
+                float3 histMean;
+                float  n;
+                hold_moments(curDiffTex, prevDiffTex, depthTex, gbufMatTex, prevDepthTex, int2(pix), int2(maxCoord), curDiff, prevDiff,
+                             linearZ, cam8.xy, surfaceClass, expCur.x, prevExp, mean, spread, nowMean, histMean, n, holdMask);
+                float light = dot(nowMean, LUMA_WEIGHTS);
+                float was = dot(histMean, LUMA_WEIGHTS);
+                bool  fails = (n >= 2.0f) & ((light > mad(HOLD_RATIO, was, 9.99999975e-05f)) |
+                                             (was > mad(HOLD_RATIO, light, 9.99999975e-05f)));
+                bool   agreed = false;
+                bool   alone = false;
+                float3 toNew = 1.0f;
+                [branch]
+                if ((n >= 2.0f) & ((light > mad(WIDE_RATIO, was, 9.99999975e-05f)) | (was > mad(WIDE_RATIO, light, 9.99999975e-05f))))
+                {
+                    float3 wideNow = nowMean;
+                    float3 wideHist = histMean;
+                    float3 fresh;
+                    float  alike;
+                    float  likes = hold_wide(curDiffTex, prevDiffTex, depthTex, gbufMatTex, prevDepthTex, int2(pix), int2(maxCoord),
+                                             linearZ, cam8.xy, surfaceClass, expCur.x, prevExp, int2(0, 0), wideNow, wideHist, fresh, alike);
+                    float  a = dot(wideNow, LUMA_WEIGHTS);
+                    float  b = dot(wideHist, LUMA_WEIGHTS);
+                    alone = likes < WIDE_MIN;
+                    [branch]
+                    if (likes >= WIDE_MIN)
+                    {
+                        fails = select(light > was, a > mad(WIDE_RATIO, b, 9.99999975e-05f), b > mad(WIDE_RATIO, a, 9.99999975e-05f));
+                        agreed = (a <= WIDE_MOST * b) & (b <= WIDE_MOST * a);
+                        toNew = clamp(wideNow / max(wideHist, 9.99999975e-06f), 1.0f / WIDE_MOST, WIDE_MOST);
+                    }
+                }
+                int   run = hold_run(holdTop);
+                run = select(fails, run + select(light > was, 1, -1), run - sign(run));
+                bool  whole = holdTop >= HOLD_WHOLE;
+                bool  opened = whole & fails & ((run >= HOLD_UP) | (run <= -HOLD_DOWN));
+
+                bool  brought = opened & agreed;
+                // A surface too small to ask further off (a far ceiling) does not start over: its history is only
+                // blended over fewer frames while the difference lasts.
+                bool  eased = opened & alone;
+                opened = opened & !agreed & !alone;
+                run = select(brought, 0, run);
+
+                // The history's own length, whatever the title's rule made of it.
+                effHistCount = clamp(select(opened, HOLD_OPEN, histCount), 1, HOLD_COUNT);
+                holdStored = select(opened, HOLD_OPEN, select(whole, hold_store(run), min(holdTop + 1, HOLD_WHOLE)));
+                holdStored = select((effHistCount < HOLD_WHOLE) & (holdStored > effHistCount), effHistCount, holdStored);
+                holdLong = (effHistCount >= HOLD_COUNT) & !eased;
+                prevUse = select(brought, steady_expand(steady_comp(prevDiff) * toNew), prevDiff);
+                curUse = select(effHistCount <= STEADY_FILL, steady_expand(mean),
+                                grain_smooth(curDiff, mean, spread, n, (matFlags & 8u) != 0u));
+            }
+            else
+            {
+                holdStored = select(pan, min(holdTop + 1, HOLD_WHOLE), min(effHistCount, HOLD_WHOLE));
+                // Leaves keep their matte light for longer than the title says here too (`light_nearby.hlsli`).
+                if (surfaceClass == LEAVES)
+                {
+                    lightFrames = max(effHistCount, min(LEAVES_KEEP, histCount));
+                    holdStored = max(holdStored, min(lightFrames, HOLD_WHOLE));
+                }
+            }
+            int maxHist = select(isMat1Or2, maxHistB, maxHistA);
+            int clampedHist = min(maxHist, effHistCount);
+            blendFactor = 1.0f - (1.0f / (float)clampedHist);
+            // The half-size picture keeps this length; the three lights of a whole history at rest are blended over
+            // HOLD_FRAMES.
+            holdBlend = blendFactor;
+            blendFactor = select(holdLong, max(blendFactor, 1.0f - 1.0f / (float)HOLD_FRAMES), blendFactor);
+            float lightFactor = max(blendFactor, 1.0f - (1.0f / (float)min(maxHist, lightFrames)));
+#endif
 
             // Perceptually compressed HDR temporal blend for diffuse GI.
+#ifdef DARNER_STEADY
+            float3 prevComp = steady_comp(select(panned, prevDiff, prevUse));
+            float3 curComp  = steady_comp(curUse);
+            float  matteBlend = select(panned, max(lightFactor, 1.0f - 1.0f / panFrames), lightFactor);
+#else
             float3 prevComp = select(prevDiff > 1.0f, sqrt(prevDiff), prevDiff);
             float3 curComp  = select(curDiff  > 1.0f, sqrt(curDiff),  curDiff);
-            float3 blended  = lerp(curComp, prevComp, lightFactor);
+            if (EARLY > 1 && surfaceClass != LEAVES && lightFrames <= EARLY)
+            {
+                curComp = light_round(int2(pix), int2(maxCoord), surfaceClass, N, pos, linearZ, rayDir, rayRight, rayDown, cam8.xy, curComp, expCur.x, lightFrames);
+            }
+            float  matteBlend = lightFactor;
+#endif
+            float3 blended  = lerp(curComp, prevComp, matteBlend);
             diffOut = select(blended > 1.0f, blended * blended, blended);
         }
     }
+#ifdef DARNER_STEADY
+    // No history at all (off screen last frame, or just uncovered): the neighbours' average.
+    [branch]
+    if (!steadyBlended & !lightNearby)
+    {
+        float3 near = steady_comp(steady_fill(curDiffTex, depthTex, gbufMatTex, int2(pix), int2(maxCoord), curDiff, linearZ, cam8.xy,
+                                              surfaceClass, expCur.x));
+        float3 wideNow = near;
+        float3 wideHist = near;
+        float3 fresh;
+        float  alike;
+        hold_wide(curDiffTex, prevDiffTex, depthTex, gbufMatTex, prevDepthTex, int2(pix), int2(maxCoord), linearZ, cam8.xy, surfaceClass,
+                  expCur.x, prevExp, int2(0, 0), wideNow, wideHist, fresh, alike);
+        diffOut = steady_expand(near * wide_limit(near, fresh, alike));
+    }
+#else
     if ((enableReproj != 0u) & !lightFound)
     {
-        diffOut = light_released(light_round(int2(pix), int2(maxCoord), surfaceClass, linearZ, cam8.xy, light_pressed(curDiff), expCur.x));
+        diffOut = light_released(light_round(int2(pix), int2(maxCoord), surfaceClass, N, pos, linearZ, rayDir, rayRight, rayDown, cam8.xy, light_pressed(curDiff), expCur.x, 1));
     }
+#endif
 
     // 6. Store diffuse GI, signed linear depth, octahedral normal, and packed history metadata.
     float3 diffFinal = diffOut * expCur.y;
@@ -576,7 +915,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (packFlag != 0u)
     {
         RWTexture2D<float4> outDiffP = uavTab1_736;
+#ifdef DARNER_STEADY
+        // Where held or panned: up or down by the remainder, so that a move of less than half a step a frame is not lost.
+        outDiffP[pix] = asfloat(select(held | panned, pack_rgb9e5_dice(diffFinal, hold_dice(uint2(pix), curDiff, linearZ)),
+                                       pack_rgb9e5(diffFinal))).xxxx;
+#else
         outDiffP[pix] = asfloat(pack_rgb9e5(diffFinal)).xxxx;
+#endif
     }
     else
     {
@@ -596,7 +941,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
     {
         lightFrames = min(lightFrames, NEARBY_KEEPS_MIRRORED);
     }
+#ifdef DARNER_STEADY
+    // (A light from nearby is not a whole history: that number has another meaning.)
+    holdStored = select(lightNearby, min(lightFrames, HOLD_WHOLE - 1), holdStored);
+    uint metaWord = (surfaceClass << 6u) | (rough2Packed << 4u) | (uint)clamp(holdStored, 1, 15);
+#else
     uint metaWord = (surfaceClass << 6u) | (rough2Packed << 4u) | (uint)min(15, lightFrames);
+#endif
     outMeta[pix] = asfloat(metaWord).xxxx;
 
     // Lazily compute shared tonemap parameters and view-ray alignment only when needed.
@@ -604,11 +955,31 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     float tonemapScale = 0.0f;
     float viewAlign = 0.0f;
+#ifdef DARNER_STEADY
+    // (A leaf's neighbours differ by themselves.)
+    bool gloss = (rough4 >= GLOSS_ROUGH) & ((matFlags & 8u) == 0u);
+    glossKept = glossKept & gloss;
+    bool glossHist = (blendFactor > 0.0f) | glossKept;
+    // (One just uncovered may still look at what those further off have had.)
+    bool glossSees = reprojInBounds & gloss;
+    [branch]
+    if (glossSees)
+    {
+        prevExp = asfloat(prevExpBuf.Load(srv_bias(2u)));
+    }
+    int2 glossShift = int2(floor(prevPixF + 0.5f)) - int2(pix);
+    if (hasSpec | (hasTrans & (glossHist | gloss)))
+#else
     if (hasSpec | (hasTrans & (blendFactor > 0.0f)))
+#endif
     {
         tonemapScale = asfloat(cbTonemap_d(9).x) * expLutTex.Load(int3(0, 0, 0)).x;
 
+#ifdef DARNER_STEADY
+        if (glossHist)
+#else
         if (blendFactor > 0.0f)
+#endif
         {
             float3 pr0 = asfloat(cbMain_d(21).xyz);
             float3 pr1 = asfloat(cbMain_d(22).xyz);
@@ -630,11 +1001,40 @@ void main(uint3 dtid : SV_DispatchThreadID)
         float3 curSpec = curSpecTex.Load(int3(pix, 0)).xyz * expCur.x;
         float3 tmSpec  = tonemap_fwd(curSpec, tonemapScale);
 
-        if (blendFactor > 0.0f)
+#ifdef DARNER_STEADY
+        // Under the hold, on a wide lobe: the like neighbours' mean while the history is short, as the matte light.
+        bool holdGloss = held & (rough4 >= HOLD_ROUGH);
+        [branch]
+        if (holdGloss & (effHistCount <= STEADY_FILL) & (holdMask != 0u))
         {
+            tmSpec = hold_fill(curSpecTex, int2(pix), int2(maxCoord), tmSpec, holdMask, expCur.x, tonemapScale);
+        }
+        float specFrames = glossFrames;
+        float specAround = 0.0f;
+        float specHad = 0.0f;
+        float3 specBeside = -1.0f;
+        [branch]
+        if (gloss)
+        {
+            tmSpec = gloss_smooth(curSpecTex, prevSpecTex, depthTex, gbufMatTex, gbufNormTex, prevDepthTex, int2(pix), int2(maxCoord),
+                                  tmSpec, N, linearZ, histZ, cam8.xy, surfaceClass, expCur.x, prevExp, tonemapScale, glossShift, glossSees,
+                                  true, glossYoung, specFrames, specAround, specHad, specBeside);
+        }
+        if (glossHist)
+#else
+        if (blendFactor > 0.0f)
+#endif
+        {
+#ifdef DARNER_STEADY
+            float4 gSpecR;
+            float4 gSpecG;
+            float4 gSpecB;
+            hold_taps(prevSpecTex, gatherUV, holdSpread, holdX, holdY, gSpecR, gSpecG, gSpecB);
+#else
             float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
+#endif
             // The previous depth's sign says whose colour the history holds: below 0 the probes', else
             // a ray's. Only the probes' may be blended here, or a ray's colour stays as a stain. Taps
             // that are all the probes' keep their weights; with none left the current sample is taken.
@@ -644,10 +1044,25 @@ void main(uint3 dtid : SV_DispatchThreadID)
             specW = select(all(prevProbe), specW, specW / select(anyProbe, specSum, 1.0f));
             float3 prevSpec = weighted_gather_rgb(specW, gSpecR, gSpecG, gSpecB) * prevExp;
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
+#ifdef DARNER_STEADY
+            // The matte light's own length, not cut by the title's factor for the glossy history.
+            float specKeep = (holdBlend * specHistFactor) * viewAlign;
+            specKeep = select(holdGloss, max(specKeep, blendFactor * viewAlign), specKeep);
+            tmPrevSpec = select(glossKept & (specBeside.x >= 0.0f), lerp(tmPrevSpec, specBeside, GLOSS_MIX), tmPrevSpec);
+            specFrames = select(glossFirm, GLOSS_FRAMES, gloss_trail(specFrames, dot(tmPrevSpec, LUMA_WEIGHTS), specAround, specHad));
+            specKeep = select(glossKept, max(specKeep * select(specFrames < GLOSS_LEAST, 0.0f, 1.0f), (1.0f - 1.0f / specFrames) * saturate(4.0f * viewAlign)), specKeep);
+            tmSpec = lerp(tmSpec, tmPrevSpec, select(anyProbe, specKeep, 0.0f));
+#else
             tmSpec = lerp(tmSpec, tmPrevSpec, select(anyProbe, (blendFactor * specHistFactor) * viewAlign, 0.0f));
+#endif
         }
 
         float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;
+#ifdef DARNER_STEADY
+        // Onto the 11/11/10-bit copy's grid by the remainder: the copy comes back as the next frame's history, and its
+        // own conversion would cut the value off downward every frame.
+        specFinal = select(holdGloss | glossKept, hold_round_copy(specFinal, hold_dice(uint2(pix), curSpec, linearZ)), specFinal);
+#endif
 
         if (packSpecFlag != 0u)
         {
@@ -666,15 +1081,48 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     // 8. Secondary specular / translucent GI temporal accumulation.
     float3 transFinal = 0.0f;
+#ifdef DARNER_STEADY
+    float  transDice = 0.5f;
+#endif
     if (hasTrans)
     {
         float3 transVal = curTransTex.Load(int3(pix, 0)).xyz * expCur.x;
 
-        if (blendFactor > 0.0f)
+#ifdef DARNER_STEADY
+        transDice = hold_dice(uint2(pix), transVal, linearZ);
+        [branch]
+        if (held & (effHistCount <= STEADY_FILL) & (holdMask != 0u) & (blendFactor > 0.0f))
         {
+            transVal = tonemap_inv(hold_fill(curTransTex, int2(pix), int2(maxCoord), tonemap_fwd(transVal, tonemapScale), holdMask,
+                                             expCur.x, tonemapScale), tonemapScale);
+        }
+        float transFrames = min(glossFrames, GLOSS_SECOND);
+        float transAround = 0.0f;
+        float transHad = 0.0f;
+        float3 transBeside = -1.0f;
+        [branch]
+        if (gloss)
+        {
+            transVal = tonemap_inv(gloss_smooth(curTransTex, prevTransTex, depthTex, gbufMatTex, gbufNormTex, prevDepthTex, int2(pix),
+                                                int2(maxCoord), tonemap_fwd(transVal, tonemapScale), N, linearZ, histZ, cam8.xy, surfaceClass,
+                                                expCur.x, prevExp, tonemapScale, glossShift, glossSees, false, glossYoung, transFrames,
+                                                transAround, transHad, transBeside), tonemapScale);
+        }
+        if (glossHist)
+#else
+        if (blendFactor > 0.0f)
+#endif
+        {
+#ifdef DARNER_STEADY
+            float4 gTR;
+            float4 gTG;
+            float4 gTB;
+            hold_taps(prevTransTex, gatherUV, holdSpread, holdX, holdY, gTR, gTG, gTB);
+#else
             float4 gTR = prevTransTex.GatherRed(s1, gatherUV);
             float4 gTG = prevTransTex.GatherGreen(s1, gatherUV);
             float4 gTB = prevTransTex.GatherBlue(s1, gatherUV);
+#endif
             float4 tw = select((gTR + gTG + gTB) > 0.0f, reprojW, 0.0f);
             float twSum = tw.x + tw.y + tw.z + tw.w;
             if (twSum > 0.0f)
@@ -684,7 +1132,16 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 {
                     float3 tmTrans     = tonemap_fwd(transVal, tonemapScale);
                     float3 tmPrevTrans = tonemap_fwd(prevTransRaw * prevExp, tonemapScale);
+#ifdef DARNER_STEADY
+                    float transKeep = (holdBlend * specHistFactor) * viewAlign;
+                    transKeep = select(held, max(transKeep, blendFactor * viewAlign), transKeep);
+                    tmPrevTrans = select(glossKept & (transBeside.x >= 0.0f), lerp(tmPrevTrans, transBeside, GLOSS_MIX), tmPrevTrans);
+                    transFrames = select(glossFirm, GLOSS_FRAMES, gloss_trail(transFrames, dot(tmPrevTrans, LUMA_WEIGHTS), transAround, transHad));
+                    transKeep = select(glossKept, max(transKeep * select(transFrames < GLOSS_LEAST, 0.0f, 1.0f), (1.0f - 1.0f / transFrames) * saturate(4.0f * viewAlign)), transKeep);
+                    tmTrans = lerp(tmTrans, tmPrevTrans, transKeep);
+#else
                     tmTrans = lerp(tmTrans, tmPrevTrans, (blendFactor * specHistFactor) * viewAlign);
+#endif
                     transVal = tonemap_inv(tmTrans, tonemapScale);
                 }
             }
@@ -696,7 +1153,13 @@ void main(uint3 dtid : SV_DispatchThreadID)
     if (packSpecFlag != 0u)
     {
         RWTexture2D<float4> outSpecP = uavTab1_640;
+#ifdef DARNER_STEADY
+        // Where held: by the remainder, as the matte light.
+        uint transPacked = select(held | glossKept, pack_rgb9e5_dice(transFinal, transDice), pack_rgb9e5(transFinal));
+        outSpecP[pix] = select(hasTrans, asfloat(transPacked).xxxx, 0.0f);
+#else
         outSpecP[pix] = select(hasTrans, asfloat(pack_rgb9e5(transFinal)).xxxx, 0.0f);
+#endif
     }
     else
     {
@@ -722,7 +1185,11 @@ void main(uint3 dtid : SV_DispatchThreadID)
                 saturate((float)(prev16 & 63u) * 0.0158730168f),
                 saturate((float)((prev16 >> 6u) & 31u) * 0.0322580636f),
                 saturate((float)((prev16 >> 11u) & 31u) * 0.0322580636f));
+#ifdef DARNER_STEADY
+            c = lerp(c, p, holdBlend);
+#else
             c = lerp(c, p, blendFactor);
+#endif
         }
 
         uint p0 = (uint)(63.0f * saturate(c.x));

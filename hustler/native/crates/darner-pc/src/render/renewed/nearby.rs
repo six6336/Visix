@@ -26,7 +26,7 @@ const PREV_LIGHT: usize = 1;
 const PREV_THROUGH: usize = 2;
 const PREV_NORMAL: usize = 5;
 const KIND: usize = 7;
-const MOTION: usize = 8;
+pub(super) const MOTION: usize = 8;
 const DEPTH: usize = 9;
 const PREV_DEPTH: usize = 10;
 const NORMAL: usize = 11;
@@ -42,8 +42,8 @@ const LIGHT: usize = 19;
 const SAYS_LIGHT: usize = 8;
 const SAYS_META: usize = 4;
 
-const OTHER: u32 = 0;
-const LEAVES: u32 = 3;
+pub(super) const OTHER: u32 = 0;
+pub(super) const LEAVES: u32 = 3;
 
 fn words(format: DXGI_FORMAT) -> usize {
     match format {
@@ -55,34 +55,34 @@ fn words(format: DXGI_FORMAT) -> usize {
 
 /// A point now: how far away, of what kind, how bright, how steady its probe's light is (of 15), and whether it mirrors.
 #[derive(Clone, Copy)]
-struct Now {
-    away: f32,
-    kind: u32,
-    light: f32,
-    steady: u32,
-    mirrors: bool,
+pub(super) struct Now {
+    pub(super) away: f32,
+    pub(super) kind: u32,
+    pub(super) light: f32,
+    pub(super) steady: u32,
+    pub(super) mirrors: bool,
 }
 
 /// And what the frame before says at its place.
 #[derive(Clone, Copy)]
-struct Before {
-    away: f32,
-    kind: u32,
-    light: f32,
-    frames: u32,
-    turned: bool,
+pub(super) struct Before {
+    pub(super) away: f32,
+    pub(super) kind: u32,
+    pub(super) light: f32,
+    pub(super) frames: u32,
+    pub(super) turned: bool,
 }
 
-const NOW: Now = Now { away: 10.0, kind: OTHER, light: 9.0, steady: 15, mirrors: false };
-const BEFORE: Before = Before { away: 10.0, kind: OTHER, light: 1.0, frames: 7, turned: false };
+pub(super) const NOW: Now = Now { away: 10.0, kind: OTHER, light: 9.0, steady: 15, mirrors: false };
+pub(super) const BEFORE: Before = Before { away: 10.0, kind: OTHER, light: 1.0, frames: 7, turned: false };
 
-struct Scene {
+pub(super) struct Scene {
     size: [u32; 2],
     read: Vec<Vec<u32>>,
 }
 
 impl Scene {
-    fn of(size: [u32; 2], now: impl Fn(u32, u32) -> Now, before: impl Fn(u32, u32) -> Before) -> Scene {
+    pub(super) fn of(size: [u32; 2], now: impl Fn(u32, u32) -> Now, before: impl Fn(u32, u32) -> Before) -> Scene {
         let count = (size[0] * size[1]) as usize;
         let mut s = Scene { size, read: READ.iter().map(|&f| vec![0; count * words(f)]).collect() };
         for i in 0..count {
@@ -103,13 +103,13 @@ impl Scene {
         s
     }
 
-    fn put(&mut self, texture: usize, at: usize, texel: &[u32]) {
+    pub(super) fn put(&mut self, texture: usize, at: usize, texel: &[u32]) {
         let n = words(READ[texture]);
         self.read[texture][at * n..][..texel.len()].copy_from_slice(texel);
     }
 
     /// What `code` makes of it, run `times`: each texture it writes, and the milliseconds a run took.
-    fn run(&self, gpu: &Gpu, code: &[u8], times: u32) -> (Vec<Vec<u32>>, f32) {
+    pub(super) fn run(&self, gpu: &Gpu, code: &[u8], times: u32) -> (Vec<Vec<u32>>, f32) {
         let buffer = |words: &[u32]| {
             let b = committed(&gpu.device, D3D12_HEAP_TYPE_DEFAULT, words.len().max(64) as u64 * 4, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
             gpu.write_buffer(&b, 0, &words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>());
@@ -158,7 +158,7 @@ impl Scene {
     }
 
     /// The light of a point, and of how many frames it is said to be.
-    fn says(&self, said: &[Vec<u32>], [x, y]: [u32; 2]) -> (f32, u32) {
+    pub(super) fn says(&self, said: &[Vec<u32>], [x, y]: [u32; 2]) -> (f32, u32) {
         let i = (y * self.size[0] + x) as usize;
         (f32::from_bits(said[SAYS_LIGHT][i * 4]), said[SAYS_META][i] & 15)
     }
@@ -253,7 +253,7 @@ fn launch(
 }
 
 /// The program with its views at registers, compiled here.
-fn ours() -> Option<Vec<u8>> {
+pub(super) fn ours() -> Option<Vec<u8>> {
     let shared = include_str!("../../../../../../shaders/replace/view_heap_layout.hlsli");
     let nearby = include_str!("../../../../../../shaders/replace/light_nearby.hlsli");
     let program = include_str!("../../../../../../shaders/replace/34fb51b8a0312e82.compute.hlsl");
@@ -261,7 +261,7 @@ fn ours() -> Option<Vec<u8>> {
     compiled("cs_6_6", &format!("#define DARNER_PACK_TABLES\n{program}"))
 }
 
-const SIZE: [u32; 2] = [64, 32];
+pub(super) const SIZE: [u32; 2] = [64, 32];
 
 #[track_caller]
 fn about((light, frames): (f32, u32), want: f32, of: u32, what: &str) {
@@ -294,7 +294,8 @@ fn a_light_that_fits_is_kept_as_the_title_keeps_it_and_longer_on_leaves() {
 #[test]
 fn a_point_whose_own_light_is_gone_takes_it_from_nearby() {
     let (Some(gpu), Some(code)) = (Gpu::get(), ours()) else { return };
-    for kind in [OTHER, LEAVES] {
+    {
+        let kind = LEAVES;
         let strip = |x: u32, b: Before| if x / 2 == 10 { Before { away: 20.0, light: 50.0, ..b } } else { b };
         let s = Scene::of(SIZE, |_, y| Now { kind, mirrors: y > 20, ..NOW }, |x, _| strip(x, Before { kind, ..BEFORE }));
         let said = s.run(&gpu, &code, 1).0;
@@ -305,10 +306,25 @@ fn a_point_whose_own_light_is_gone_takes_it_from_nearby() {
         about(s.says(&said, [20, 25]), mixed(8.0), 4, "a mirroring one");
         about(s.says(&said, [10, 25]), mixed(8.0), 8, "a mirroring one that has its own");
     }
-    // One that has turned: the light of its other side is not its own, but for leaves.
+    // One that has turned: the light of a leaf's other side will do.
     for (kind, want, frames) in [(OTHER, 9.0, 1), (LEAVES, mixed(8.0), 8)] {
         let s = Scene::of(SIZE, |_, _| Now { kind, ..NOW }, |_, _| Before { kind, turned: true, ..BEFORE });
         about(s.says(&s.run(&gpu, &code, 1).0, [20, 10]), want, frames, "turned");
+    }
+}
+
+/// Something stood before the ground a frame ago, sixteen points wide, and the ground beside it was dark: its edge as it was is not to be seen.
+#[test]
+fn what_drives_on_leaves_no_ring_on_the_ground() {
+    let (Some(gpu), Some(code)) = (Gpu::get(), ours()) else { return };
+    for kind in [OTHER, 1, 2] {
+        let was = |x: u32| if (20..36).contains(&x) { Before { away: 5.0, light: 50.0, kind, ..BEFORE } } else { Before { kind, ..BEFORE } };
+        let s = Scene::of(SIZE, |_, _| Now { kind, ..NOW }, |x, _| was(x));
+        let said = s.run(&gpu, &code, 1).0;
+        for x in 20..36 {
+            about(s.says(&said, [x, 10]), 9.0, 1, "where it stood");
+        }
+        about(s.says(&said, [10, 10]), mixed(8.0), 8, "beside it");
     }
 }
 
@@ -316,20 +332,158 @@ fn a_point_whose_own_light_is_gone_takes_it_from_nearby() {
 fn where_none_is_near_this_frames_light_is_evened_out() {
     let (Some(gpu), Some(code)) = (Gpu::get(), ours()) else { return };
     // Stripes of 0 and 16 two points wide, and further down something far behind that is very bright.
-    let now = |x: u32, y: u32| Now { away: if y < 16 { 10.0 } else { 30.0 }, light: if y >= 16 { 400.0 } else { (x / 2 % 2 * 16) as f32 }, ..NOW };
+    let now = |x: u32, y: u32| Now { away: if y < 16 { 10.0 } else { 30.0 }, light: if y >= 16 { 400.0 } else { (x / 2 % 2 * 16) as f32 }, kind: LEAVES, ..NOW };
     let s = Scene::of(SIZE, now, |_, _| Before { away: 100.0, ..BEFORE });
     let said = s.run(&gpu, &code, 1).0;
     about(s.says(&said, [20, 8]), (6.0f32 * 4.0 / 9.0).powi(2), 1, "a dark one");
     about(s.says(&said, [22, 8]), (3.0f32 * 4.0 / 9.0).powi(2), 1, "a bright one");
     about(s.says(&said, [20, 15]), (4.0f32 * 4.0 / 6.0).powi(2), 1, "at an edge, without what is behind");
     // What is of another kind does not count either.
-    let s = Scene::of(SIZE, |x, y| Now { kind: x / 2 % 2 * LEAVES, ..now(x, y) }, |_, _| Before { away: 100.0, ..BEFORE });
+    let s = Scene::of(SIZE, |x, y| Now { kind: (x / 2 + 1) % 2 * LEAVES, ..now(x, y) }, |_, _| Before { away: 100.0, ..BEFORE });
     let said = s.run(&gpu, &code, 1).0;
-    about(s.says(&said, [20, 8]), 0.0, 1, "among leaves");
-    about(s.says(&said, [22, 8]), 16.0, 1, "leaves");
+    about(s.says(&said, [20, 8]), 0.0, 1, "leaves");
+    about(s.says(&said, [22, 8]), 16.0, 1, "what is among them");
 }
 
-/// Where the title finds a light and it is not on leaves, all the program writes is what the title's own does; and what both take of the card.
+/// One of a few numbers from 0 to 1, by place and frame: the grain of a light of few rays.
+fn grain(x: u32, y: u32, frame: u32) -> f32 {
+    let n = (x * 7919 + y * 104_729 + frame * 1_299_709).wrapping_mul(2_654_435_761);
+    ((n ^ n >> 15) % 5) as f32 / 4.0
+}
+
+/// How rough some points' lights are: their standard deviation.
+fn roughness(lights: impl Iterator<Item = f32>) -> f32 {
+    let (n, sum, squares) = lights.fold((0.0f32, 0.0f32, 0.0f32), |(n, a, b), l| (n + 1.0, a + l, b + l * l));
+    (squares / n - (sum / n).powi(2)).max(0.0).sqrt()
+}
+
+/// A light of six frames or fewer still shows this frame's few rays, not that of the first frame alone: those are evened out. One of more is left alone.
+#[test]
+fn a_light_of_few_frames_is_evened_out() {
+    let (Some(gpu), Some(code)) = (Gpu::get(), ours()) else { return };
+    for kind in [OTHER, 1, 2] {
+        // (The share this frame's light has is one in so many frames. The last two are evened out less and less.)
+        for (frames, part) in [(1, 0.3), (2, 0.3), (3, 0.45), (4, 0.45), (5, 0.65), (6, 0.85), (7, 1.0), (12, 1.0)] {
+            let was = move |_, _| if frames == 1 { Before { away: 100.0, kind, ..BEFORE } } else { Before { kind, light: 0.5, frames: frames - 1, ..BEFORE } };
+            let s = Scene::of(SIZE, |x, y| Now { kind, light: grain(x, y, 0), ..NOW }, was);
+            let said = s.run(&gpu, &code, 1).0;
+            let inside = || (8..56).flat_map(|x| (8..24).map(move |y| [x, y]));
+            let got = roughness(inside().map(|at| s.says(&said, at).0));
+            let raw = roughness(inside().map(|[x, y]| grain(x, y, 0))) / frames as f32;
+            println!("kind {kind}, {frames} frames: {got:.3} of {raw:.3}");
+            assert_eq!(s.says(&said, [20, 10]).1, frames, "kind {kind}");
+            assert!(got <= raw * part + 0.001, "kind {kind}, {frames} frames: {got}, of {raw}");
+            assert!(frames <= 6 || got > raw * 0.99, "kind {kind}, {frames} frames: {got}, of {raw}");
+        }
+    }
+}
+
+/// The test's form (`DARNER_LIGHT_EARLY=0`): the first frame is evened out by nine points, and from the second on the light is as it was found.
+#[test]
+fn the_tests_form_evens_out_the_first_frame_alone() {
+    let Some(gpu) = Gpu::get() else { return };
+    for (frames, least, most) in [(1, 0.25, 0.5), (2, 0.99, 1.01), (3, 0.99, 1.01), (6, 0.99, 1.01), (12, 0.99, 1.01)] {
+        let was = move |_, _| if frames == 1 { Before { away: 100.0, ..BEFORE } } else { Before { light: 0.5, frames: frames - 1, ..BEFORE } };
+        let s = Scene::of(SIZE, |x, y| Now { light: grain(x, y, 0), ..NOW }, was);
+        let said = s.run(&gpu, super::FIRST[0], 1).0;
+        let inside = || (8..56).flat_map(|x| (8..24).map(move |y| [x, y]));
+        let got = roughness(inside().map(|at| s.says(&said, at).0)) * frames as f32 / roughness(inside().map(|[x, y]| grain(x, y, 0)));
+        println!("{frames} frames: {got:.3}");
+        assert_eq!(s.says(&said, [20, 10]).1, frames);
+        assert!((least..=most).contains(&got), "{frames} frames: {got}");
+    }
+}
+
+/// What is thin or small keeps its own light in its first frames, and gives none of it to what is behind or beside it.
+#[test]
+fn what_is_thin_keeps_its_own_light_while_that_is_young() {
+    let (Some(gpu), Some(code)) = (Gpu::get(), ours()) else { return };
+    for frames in [1, 2, 4, 6] {
+        let was = move |away: f32| if frames == 1 { Before { away: 100.0, ..BEFORE } } else { Before { away, light: 0.8, frames: frames - 1, ..BEFORE } };
+        let of = |now: f32| 0.8 + (now - 0.8) / frames as f32;
+        // A railing of posts one point wide, before a road.
+        let post = |x: u32| x % 8 == 4;
+        let away = |x: u32| if post(x) { 9.0 } else { 10.0 };
+        let s = Scene::of(SIZE, |x, _| Now { away: away(x), light: if post(x) { 0.1 } else { 0.8 }, ..NOW }, |x, _| was(away(x)));
+        let said = s.run(&gpu, &code, 1).0;
+        for x in 16..48 {
+            about(s.says(&said, [x, 10]), if post(x) { of(0.1) } else { 0.8 }, frames, "a railing");
+        }
+        // The side of a kerb, three points high, at the depth of the road and facing another way.
+        let side = |y: u32| (14..17).contains(&y);
+        let mut s = Scene::of(SIZE, |_, y| Now { light: if side(y) { 0.1 } else { 0.8 }, ..NOW }, |_, _| was(10.0));
+        for i in (0..(SIZE[0] * SIZE[1]) as usize).filter(|&i| side(i as u32 / SIZE[0])) {
+            s.put(NORMAL, i, &[255.25f32, 15.25, 128.25].map(|v| (v / 255.0).to_bits()));
+            s.put(PREV_NORMAL, i, &[1.0f32, 0.5].map(f32::to_bits));
+        }
+        let said = s.run(&gpu, &code, 1).0;
+        for y in 8..24 {
+            about(s.says(&said, [20, y]), if side(y) { of(0.1) } else { 0.8 }, frames, "a kerb");
+        }
+    }
+}
+
+/// Something dark drives over a road, frame after frame: behind it is neither a ring, darker or brighter than the road, nor the grain of its light.
+#[test]
+fn behind_what_drives_is_neither_a_ring_nor_grain() {
+    let (Some(gpu), Some(code)) = (Gpu::get(), ours()) else { return };
+    let size = [96u32, 64];
+    for kind in [OTHER, 1, 2] {
+        let car = |x: u32, frame: u32| (4 + 4 * frame..28 + 4 * frame).contains(&x);
+        let mut before: Option<Vec<Vec<u32>>> = None;
+        let mut roughest = 0.0f32;
+        for frame in 0..16 {
+            let now = |x, y| if car(x, frame) { Now { away: 7.0, light: 0.02, kind, ..NOW } } else { Now { light: 0.6 + 0.4 * grain(x, y, frame), kind, ..NOW } };
+            let mut s = Scene::of(size, now, |_, _| Before { away: 100.0, ..BEFORE });
+            // (What the frame before wrote is what this one reads.)
+            for (reads, wrote) in before.iter().flat_map(|w| [(PREV_LIGHT, SAYS_LIGHT), (PREV_DEPTH, 2), (PREV_NORMAL, 3), (PREV_META, SAYS_META)].map(|(r, n)| (r, &w[n]))) {
+                s.read[reads].clone_from(wrote);
+            }
+            let said = s.run(&gpu, &code, 1).0;
+            if frame > 7 {
+                for x in 8..4 + 4 * frame {
+                    let column = || (0..size[1]).map(|y| s.says(&said, [x, y]).0);
+                    let mean = column().sum::<f32>() / size[1] as f32;
+                    assert!((mean - 0.8).abs() < 0.06, "kind {kind}, frame {frame}, column {x}: {mean}");
+                    roughest = roughest.max(roughness(column()));
+                }
+            }
+            before = Some(said);
+        }
+        println!("kind {kind}: {roughest:.4} at the roughest");
+        assert!(roughest < 0.06, "kind {kind}: {roughest} of grain");
+    }
+}
+
+/// What the program takes of the card at 2560x1440 by how much of the picture is new, as in a turn of the camera.
+#[test]
+#[ignore = "a measurement"]
+fn what_new_light_takes_of_the_card() {
+    let (Some(gpu), Some(code)) = (Gpu::get(), ours()) else { return };
+    let [w, h] = [2560u32, 1440];
+    let cases: [(&str, fn(u32) -> u32); 6] = [
+        ("all of it old", |_| 12),
+        ("a tenth new", |x| if x < 256 { 1 } else { 12 }),
+        ("a turn, a twentieth of the picture a frame", |x| (x / 128 + 1).min(12)),
+        ("a fast turn, a sixth a frame", |x| x / 427 + 1),
+        ("all of it four frames old", |_| 4),
+        ("all of it new", |_| 1),
+    ];
+    for (what, frames) in cases {
+        let was = move |x: u32, _| match frames(x) {
+            1 => Before { away: 100.0, ..BEFORE },
+            n => Before { frames: n - 1, ..BEFORE },
+        };
+        let s = Scene::of([w, h], |x, y| Now { light: grain(x, y, 0), ..NOW }, was);
+        s.run(&gpu, &code, 200);
+        let mut took = [0; 7].map(|_| s.run(&gpu, &code, 400).1);
+        took.sort_by(f32::total_cmp);
+        println!("{what}: {:.3} ms ({:.3} to {:.3})", took[3], took[0], took[6]);
+    }
+}
+
+/// Where there are no leaves, all the program writes is what the title's own does, also behind what moved away and at the edges, but for a light of six
+/// frames or fewer; and what both take of the card.
 #[test]
 #[ignore = "needs the pack (a player's own)"]
 fn all_else_is_as_the_titles_own_program_has_it() {
@@ -358,7 +512,9 @@ fn all_else_is_as_the_titles_own_program_has_it() {
         s.put(PREV_THROUGH, i, &once);
         s.put(MOTION, i, &[0; 2].map(|_| ((unit() - 0.5) * 0.02).to_bits()));
         let sign = if unit() < 0.5 { -1.0 } else { 1.0 };
-        s.put(PREV_DEPTH, i, &[(sign * (10.0 + unit() * 0.2)).to_bits()]);
+        // (Something stood before a part of it.)
+        let front = (100..140).contains(&(i as u32 % size[0]));
+        s.put(PREV_DEPTH, i, &[(sign * (if front { 5.0 } else { 10.0 } + unit() * 0.2)).to_bits()]);
         s.put(STEADY, i, &[(unit() * 128.0) as u32]);
         s.put(FLAGS, i, &[0, (unit() * 16.0) as u32]);
         let [kind, frames] = [s.read[KIND][i * 2 + 1], (unit() * 15.0) as u32 + 1];
@@ -370,9 +526,8 @@ fn all_else_is_as_the_titles_own_program_has_it() {
     for (n, &f) in WRITTEN.iter().enumerate() {
         let (mut off, mut all) = (0, 0);
         for i in 0..(size[0] * size[1]) as usize {
-            let (x, y) = (i as u32 % size[0], i as u32 / size[0]);
-            // (Away from the borders of the picture and of the kinds: there nothing may fit.)
-            if [x, y].iter().any(|v| !(6..26).contains(&(v % 32))) {
+            // (A light of few frames is evened out: that is meant to differ.)
+            if n == SAYS_LIGHT && b[SAYS_META][i] & 15 <= 6 {
                 continue;
             }
             let k = words(f);
@@ -384,7 +539,7 @@ fn all_else_is_as_the_titles_own_program_has_it() {
             });
         }
         println!("written {n}: {off} of {all} points differ");
-        assert!(off * 200 < all, "written {n}: {off} of {all}");
+        assert!(all > 1000 && off * 200 < all, "written {n}: {off} of {all}");
     }
     // The time at 2560x1440: all fits, a fifth of the picture is leaves without a light of their own, and none has one.
     for (share, what) in [(0, "all fits"), (5, "a fifth has none, and finds some"), (1, "there is none")] {
